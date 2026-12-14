@@ -1266,9 +1266,9 @@ func TestRecommended(t *testing.T) {
 		}
 		switch q.Get("max_cursor") {
 		case "0":
-			return `{"status_code":0,"max_cursor":18,"has_more":1,"aweme_list":[{"aweme_id":"a","video":{"play_addr":{"url_list":["https://example.org/aweme/v1/play?id=a"]}}}]}`
+			return `{"status_code":0,"max_cursor":18,"has_more":true,"aweme_list":[{"aweme_id":"a","video":{"play_addr":{"url_list":["https://example.org/aweme/v1/play?id=a"]}}}]}`
 		case "18":
-			return `{"status_code":0,"max_cursor":36,"has_more":0,"aweme_list":[{"aweme_id":"b","video":{"play_addr":{"url_list":["https://example.org/aweme/v1/play?id=b"]}}}]}`
+			return `{"status_code":0,"max_cursor":36,"has_more":false,"aweme_list":[{"aweme_id":"b","video":{"play_addr":{"url_list":["https://example.org/aweme/v1/play?id=b"]}}}]}`
 		default:
 			t.Fatalf("wrong cursor %q", q.Get("max_cursor"))
 			return ""
@@ -1288,6 +1288,30 @@ func TestRecommended(t *testing.T) {
 	}
 	if q := (*reqs)[1].URL.Query(); q.Get("max_cursor") != "18" {
 		t.Fatalf("second request %s", (*reqs)[1].URL)
+	}
+}
+
+func TestFlexBool(t *testing.T) {
+	var r struct {
+		HasMore flexBool `json:"has_more"`
+	}
+	for _, tc := range []struct {
+		body string
+		want bool
+	}{
+		{`{"has_more":true}`, true},
+		{`{"has_more":false}`, false},
+		{`{"has_more":1}`, true},
+		{`{"has_more":0}`, false},
+		{`{"has_more":"1"}`, true},
+		{`{"has_more":null}`, false},
+	} {
+		if err := json.Unmarshal([]byte(tc.body), &r); err != nil {
+			t.Fatalf("%s: %v", tc.body, err)
+		}
+		if bool(r.HasMore) != tc.want {
+			t.Fatalf("%s: got %v, want %v", tc.body, bool(r.HasMore), tc.want)
+		}
 	}
 }
 

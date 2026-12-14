@@ -4,10 +4,10 @@ on:
   workflow_dispatch:
   push:
     tags:
-      - "1.1.0"
+      - "1.*"
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   windows-amd64:
@@ -22,6 +22,10 @@ jobs:
           go-version-file: go.mod
           cache: true
 
+      - name: Test douyin client
+        shell: pwsh
+        run: go test -short -count=1 ./internal/dy
+
       - name: Build MyDouyin
         shell: pwsh
         run: go tool mygo build -platform windows/amd64 -skip-installer -o build
@@ -29,6 +33,22 @@ jobs:
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: MyDouyin-1.1.0-windows-amd64
+          name: MyDouyin-1.1.1-windows-amd64
           path: build/**
           if-no-files-found: error
+
+      - name: Publish GitHub release
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $asset = "MyDouyin-$tag-windows-amd64.exe"
+          Copy-Item "build/windows-amd64/MyDouyin.exe" $asset
+          $notes = "更新报告/$tag.md"
+          if (Test-Path $notes) {
+            gh release create $tag $asset --title "MyDouyin $tag" --notes-file $notes --latest
+          } else {
+            gh release create $tag $asset --title "MyDouyin $tag" --generate-notes --latest
+          }

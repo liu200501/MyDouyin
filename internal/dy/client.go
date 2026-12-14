@@ -1613,6 +1613,21 @@ type status struct {
 
 func (s status) code() int { return s.Code }
 
+// flexBool decodes a flag Douyin answers either as true/false or as 1/0.
+type flexBool bool
+
+func (b *flexBool) UnmarshalJSON(data []byte) error {
+	switch strings.TrimSpace(string(data)) {
+	case "true", "1", `"true"`, `"1"`:
+		*b = true
+	case "false", "0", `"false"`, `"0"`, "null":
+		*b = false
+	default:
+		return fmt.Errorf("invalid boolean %s", data)
+	}
+	return nil
+}
+
 type awemeList struct {
 	status
 	List []aweme `json:"aweme_list"`
@@ -3186,14 +3201,14 @@ func (c *Client) Recommended(secUID string) Pager[Video] {
 	return pager(func() ([]Video, bool, error) {
 		var r struct {
 			awemeList
-			Cursor  int64 `json:"max_cursor"`
-			HasMore int   `json:"has_more"`
+			Cursor  int64    `json:"max_cursor"`
+			HasMore flexBool `json:"has_more"` // this endpoint returns true/false
 		}
 		q := fmt.Sprintf("sec_user_id=%s&max_cursor=%d&min_cursor=0&count=18&from=1", url.QueryEscape(secUID), cursor)
 		if err := c.getJSON("/aweme/v1/web/familiar/recommend/feed/", q, &r); err != nil {
 			return nil, false, err
 		}
-		more := r.HasMore != 0 && len(r.List) > 0
+		more := bool(r.HasMore) && len(r.List) > 0
 		switch {
 		case r.Cursor > cursor:
 			cursor = r.Cursor
