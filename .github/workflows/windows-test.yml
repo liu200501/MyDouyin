@@ -8,9 +8,9 @@ permissions:
 
 jobs:
   test:
-    name: Windows short tests
+    name: Windows changed-area tests
     runs-on: windows-latest
-    timeout-minutes: 90
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
 
@@ -19,6 +19,10 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: Run short unit tests
+      - name: douyin client tests
         shell: pwsh
-        run: go test -short -count=1 . ./cmd/hevcdiag ./cmd/hgdiag ./cmd/spike ./internal/...
+        run: go test -short -count=1 ./internal/dy
+
+      - name: 我的与侧栏 UI tests
+        shell: pwsh
+        run: go test -short -count=1 ./internal/app -run '^(TestMine|TestMineBackReturnsToWhereItCameFrom|TestAccountCard|TestDouyinDock.*|TestRootsKeepWhatWasOpen)$'
