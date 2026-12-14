@@ -139,7 +139,8 @@ type Video struct {
 	Live             *Live  // a live room in the list, which has no PlayURL
 	Ad               bool   // Douyin marks it a paid ad (is_ads): 千川's 带货 promotions, games' and apps' ads
 	Created          time.Time
-	Pinned           bool // the author pinned it atop their posts
+	Pinned           bool   // the author pinned it atop their posts
+	MusicTitle       string // Douyin's music title, when it names one
 
 	Liked, Saved bool // whether the user logged in has liked it and saved it (收藏)
 	Recommended  bool // whether the user logged in has recommended it to friends
@@ -1403,7 +1404,11 @@ func videos(list []aweme) []Video {
 			mix = Mix{a.Mix.ID, a.Mix.Name, a.Mix.Statis.Episode, a.Mix.Statis.Updated}
 		}
 		public := a.Visibility.Private == "0" && (a.Visibility.Part == "" || a.Visibility.Part == "0" || a.Visibility.Part == "false")
-		v := Video{Mix: mix, Public: public, ID: a.ID, AwemeType: a.Type, Ad: a.Ads, Desc: a.Desc, Author: a.Author.Nickname, AuthorID: a.Author.SecUID, AuthorUID: a.Author.UID, AuthorFollow: a.Author.FollowStatus,
+		musicTitle := ""
+		if a.Music != nil {
+			musicTitle = a.Music.Title
+		}
+		v := Video{Mix: mix, Public: public, ID: a.ID, AwemeType: a.Type, Ad: a.Ads, Desc: a.Desc, Author: a.Author.Nickname, AuthorID: a.Author.SecUID, AuthorUID: a.Author.UID, AuthorFollow: a.Author.FollowStatus, MusicTitle: musicTitle,
 			Likes: a.Stats.Likes, Comments: a.Stats.Comments, Collects: a.Stats.Collects, Shares: a.Stats.Shares,
 			Cover: a.Video.Cover.first(), Poster: firstNonEmpty(a.Video.Origin.first(), a.Video.Cover.first()), WideCover: a.Video.Wide.first(),
 			Avatar: a.Author.Avatar.first(), Created: time.Unix(a.Created, 0),
@@ -1607,6 +1612,21 @@ type status struct {
 }
 
 func (s status) code() int { return s.Code }
+
+// flexBool decodes a flag Douyin answers either as true/false or as 1/0.
+type flexBool bool
+
+func (b *flexBool) UnmarshalJSON(data []byte) error {
+	switch strings.TrimSpace(string(data)) {
+	case "true", "1", `"true"`, `"1"`:
+		*b = true
+	case "false", "0", `"false"`, `"0"`, "null":
+		*b = false
+	default:
+		return fmt.Errorf("invalid boolean %s", data)
+	}
+	return nil
+}
 
 type awemeList struct {
 	status
@@ -3171,6 +3191,35 @@ func (c *Client) Collected() Pager[Video] {
 		more := r.HasMore != 0 && r.Cursor != cursor
 		cursor = r.Cursor
 		return videos(r.List), more, nil
+	})
+}
+
+// Recommended pages through the videos the signed-in user recommended to
+// friends (推荐给朋友), the latest first, as the profile's 推荐 tab shows them.
+func (c *Client) Recommended(secUID string) Pager[Video] {
+	var cursor int64
+	return pager(func() ([]Video, bool, error) {
+		var r struct {
+			awemeList
+			Cursor  int64    `json:"max_cursor"`
+			HasMore flexBool `json:"has_more"` // this endpoint returns true/false
+		}
+		q := fmt.Sprintf("sec_user_id=%s&max_cursor=%d&min_cursor=0&count=18&from=1", url.QueryEscape(secUID), cursor)
+		if err := c.getJSON("/aweme/v1/web/familiar/recommend/feed/", q, &r); err != nil {
+			return nil, false, err
+		}
+		more := bool(r.HasMore) && len(r.List) > 0
+		switch {
+		case r.Cursor > cursor:
+			cursor = r.Cursor
+		case more:
+			cursor += int64(len(r.List))
+		}
+		vs := videos(r.List)
+		for i := range vs { // the list is what the account recommended, whatever the status says
+			vs[i].Recommended = true
+		}
+		return vs, more, nil
 	})
 }
 

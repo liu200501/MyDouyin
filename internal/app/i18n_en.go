@@ -19,6 +19,7 @@ var enText = mergeEnText(
 	enTextRenren,
 	enTextSettings,
 	enTextMedia,
+	enTextVideoFilter,
 )
 
 func mergeEnText(tables ...map[string]string) map[string]string {

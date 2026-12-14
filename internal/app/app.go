@@ -670,22 +670,31 @@ type app struct {
 	historyFilter  string // 观看历史 filter: "" (全部), "live" (直播), "video" (视频)
 
 	settingsOpen             bool            // the settings dialog (settings.go)
-	settingsPage             settingsPage    // the page of it shown
-	settingsModeGroup        modeGroupID     // active group in 各模式专属
-	settingsCollapsedMode    [modeCount]bool // sibling mode cards collapsed in 各模式专属
-	settingsCollapsedPlugins map[string]bool // plugin cards collapsed in 各模式专属
-	settingsQuery            string          // live global search query in settings nav
-	settingsSearchBox        ui.Handle       // focus handle for global settings search input
-	settingsKeyQuery         string          // live search query on 快捷键
-	settingsKeyBox           ui.Handle       // focus handle for 快捷键 search input
-	settingsKeyScope         string          // active scope filter pill on 快捷键 ("", "all", "window", "player", "short", "hongguo", "bili", "fanqie")
-	settingsAISubOpen        bool            // collapsible AI 实时字幕接口 panel
-	settingsTVAdvOpen        bool            // collapsible MyTV 高级 · TMDB 与安卓源引擎 panel
-	settingsExtAdvOpen       bool            // collapsible 外部播放器高级选项 panel
-	settingsCompOpen         bool            // collapsible 客厅电视伴侣 panel
-	settingsDAVOpen          bool            // collapsible WebDAV 云同步 panel
-	settingsSponsorOpen      bool            // collapsible B 站空降助手 panel (#278)
-	settingsFQTTSOpen        bool            // collapsible 番茄小说听书 panel (#355)
+	videoFilterOpen          bool            // the 视频过滤 rules dialog (video_filter_ui.go)
+	videoFilterEdit          int             // -1 lists rules, -2 adds one, >=0 edits that index
+	videoFilterDraft         videoFilterRule // the rule the form is editing
+	videoFilterErr           string          // why the form cannot save
+	videoFilterNameBox       ui.Handle       // focus handles of the form's fields
+	videoFilterValueBox      ui.Handle
+	videoFilterRemarksBox    ui.Handle
+	videoFilterOn            bool              // the master switch
+	videoFilterRules         []videoFilterRule // user rules, persisted in settings
+	settingsPage             settingsPage      // the page of it shown
+	settingsModeGroup        modeGroupID       // active group in 各模式专属
+	settingsCollapsedMode    [modeCount]bool   // sibling mode cards collapsed in 各模式专属
+	settingsCollapsedPlugins map[string]bool   // plugin cards collapsed in 各模式专属
+	settingsQuery            string            // live global search query in settings nav
+	settingsSearchBox        ui.Handle         // focus handle for global settings search input
+	settingsKeyQuery         string            // live search query on 快捷键
+	settingsKeyBox           ui.Handle         // focus handle for 快捷键 search input
+	settingsKeyScope         string            // active scope filter pill on 快捷键 ("", "all", "window", "player", "short", "hongguo", "bili", "fanqie")
+	settingsAISubOpen        bool              // collapsible AI 实时字幕接口 panel
+	settingsTVAdvOpen        bool              // collapsible MyTV 高级 · TMDB 与安卓源引擎 panel
+	settingsExtAdvOpen       bool              // collapsible 外部播放器高级选项 panel
+	settingsCompOpen         bool              // collapsible 客厅电视伴侣 panel
+	settingsDAVOpen          bool              // collapsible WebDAV 云同步 panel
+	settingsSponsorOpen      bool              // collapsible B 站空降助手 panel (#278)
+	settingsFQTTSOpen        bool              // collapsible 番茄小说听书 panel (#355)
 	sponsor                  sponsorSettings
 	settingsFile             string      // where the settings are kept, "" not to keep them
 	dl                       dyDownloads // 抖音 and TikTok's 下载列表 (dy_download.go)
@@ -1161,7 +1170,17 @@ func (a *app) moreNotes() {
 }
 
 // mineTabs are 我的's tabs, in order.
-var mineTabs = []string{"作品", "喜欢", "收藏", "观看历史", "稍后再看"}
+var mineTabs = []string{"作品", "推荐", "喜欢", "收藏", "观看历史", "稍后再看"}
+
+// mineTabLabel is a 我的 tab's name as the window shows it: 推荐 is the
+// profile's 推荐给朋友 list, not the For You feed, so English names it
+// Recommended.
+func mineTabLabel(name string) string {
+	if name == "推荐" && uiEnglish.Load() {
+		return "Recommended"
+	}
+	return tl(name)
+}
 
 // isMine tells whether p is one of 我的's tabs.
 func (a *app) isMine(p *page) bool {
@@ -3338,6 +3357,10 @@ func (a *app) escape() {
 		a.upd.dialogOpen = false
 		return
 	}
+	if a.videoFilterOpen {
+		a.videoFilterOpen = false
+		return
+	}
 	if a.settingsOpen {
 		a.settingsOpen = false
 		return
@@ -3564,13 +3587,14 @@ func (a *app) skipsAds(p *page) bool {
 
 // skips reports whether p leaves v out of its list.
 func (a *app) skips(p *page, v dy.Video) bool {
-	return (v.Live != nil && a.skipsLive(p)) || (v.Ad && a.skipsAds(p))
+	return (v.Live != nil && a.skipsLive(p)) || (v.Ad && a.skipsAds(p)) || a.videoFilterSkips(p, v)
 }
 
 // filters reports whether p leaves anything out, which can empty a batch:
-// 推荐 always leaves out what it showed before (feed_seen.go).
+// 推荐 always leaves out what it showed before (feed_seen.go), and user
+// rules may leave out every video of any list.
 func (a *app) filters(p *page) bool {
-	return a.skipsLive(p) || a.skipsAds(p) || (p != nil && p == a.feed)
+	return a.skipsLive(p) || a.skipsAds(p) || (p != nil && p == a.feed) || a.videoFilterActive(p)
 }
 
 // setSkipLive enables or disables automatic skipping of live rooms across mixed
@@ -3849,6 +3873,8 @@ func (a *app) more(p *page) {
 					what := "看过的视频"
 					switch {
 					case skipped == 0 && isFeed:
+					case a.videoFilterActive(p):
+						what = "视频过滤规则"
 					case a.skipsAds(p):
 						what = onOff(a.skipsLive(p), "直播和广告", "广告")
 					default:
@@ -4252,6 +4278,7 @@ func (a *app) loadAccount() {
 				hist.watchHistory, hist.allowLive = true, true
 				a.mine = map[string]*page{
 					"作品":   posts,
+					"推荐":   list("推荐", func() dy.Pager[dy.Video] { return a.c.Recommended(me.ID) }),
 					"喜欢":   list("喜欢", func() dy.Pager[dy.Video] { return a.c.Liked(me.ID) }),
 					"收藏":   list("收藏", a.c.Collected),
 					"观看历史": hist,

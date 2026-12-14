@@ -8,18 +8,19 @@ import (
 )
 
 const (
-	dyDockHist      = "hist"
-	dyDockDownloads = "downloads"
-	dyDockHome      = "home"
-	dyDockPicks     = "picks"
-	dyDockFeed      = "feed"
-	dyDockFollow    = "follow"
-	dyDockFriends   = "friends"
-	dyDockLive      = "live"
-	dyDockDrama     = "drama"
-	dyDockLikes     = "likes"
-	dyDockSaves     = "saves"
-	dyDockLocal     = "local"
+	dyDockHist       = "hist"
+	dyDockDownloads  = "downloads"
+	dyDockHome       = "home"
+	dyDockPicks      = "picks"
+	dyDockFeed       = "feed"
+	dyDockFollow     = "follow"
+	dyDockFriends    = "friends"
+	dyDockLive       = "live"
+	dyDockDrama      = "drama"
+	dyDockLikes      = "likes"
+	dyDockSaves      = "saves"
+	dyDockRecommends = "recommends"
+	dyDockLocal      = "local"
 )
 
 type dyDockGroup int
@@ -54,6 +55,7 @@ var dyDockSpecs = []dyDockSpec{
 	{id: dyDockDrama, label: "短剧", note: "抖音小剧场与短剧合集", icon: iconDrama, group: dyDockGroupMedia, isPage: true},
 	{id: dyDockLikes, label: "我的喜欢", note: "当前登录账号点赞过的视频", icon: iconHeart, group: dyDockGroupMine, isPage: true},
 	{id: dyDockSaves, label: "我的收藏", note: "当前登录账号收藏的视频", icon: iconStar, group: dyDockGroupMine, isPage: true},
+	{id: dyDockRecommends, label: "我的推荐", note: "当前登录账号推荐给朋友的视频", icon: iconSpark, group: dyDockGroupMine, isPage: true},
 	{id: dyDockLocal, label: "本地", note: "本地视频文件夹中的内容", icon: iconFolder, group: dyDockGroupLocal, isPage: true},
 }
 
@@ -295,7 +297,7 @@ func (a *app) dyDockEntryAvailable(id string) bool {
 	switch id {
 	case dyDockHist, dyDockDownloads:
 		return true
-	case dyDockLikes, dyDockSaves:
+	case dyDockLikes, dyDockSaves, dyDockRecommends:
 		// Visible signed out for discovery and signed in once mine tabs exist;
 		// mirrors orbit.go's top-right account pill gate when me.Name is set before mine.
 		return a.mine != nil || a.me.Name == ""
@@ -374,6 +376,9 @@ func (a *app) dyDockRenderItems() (items []dyDockRenderItem, divs int) {
 		case dyDockSaves:
 			it.active = a.mine != nil && a.mine["收藏"] != nil && root == a.mine["收藏"]
 			it.onClick = func() { a.openDyMineFromDock("收藏", "登录后可查看我的收藏") }
+		case dyDockRecommends:
+			it.active = a.mine != nil && a.mine["推荐"] != nil && root == a.mine["推荐"]
+			it.onClick = func() { a.openDyMineFromDock("推荐", "登录后可查看我的推荐") }
 		default:
 			p := a.dyDockPage(id)
 			it.active = p == root

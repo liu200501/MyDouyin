@@ -176,6 +176,7 @@ var enTextCore = map[string]string{
 	"抖音号 %s":         "Douyin ID %s",
 	"IP属地 %s":        "IP location %s",
 	"我的收藏":           "My favorites",
+	"我的推荐":           "My recommendations",
 	"30天内":           "Last 30 days",
 	"我的作品":           "My videos",
 	"粉丝":             "Followers",

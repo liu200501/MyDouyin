@@ -651,6 +651,7 @@ func (a *app) accountCardBody(c *ui.Context) {
 		a.accountLikeBlock(c, p)
 	}
 	a.accountRow(c, "收藏", "我的收藏", iconStar, count(a.me.Saves))
+	a.accountRow(c, "推荐", "我的推荐", iconSpark, "")
 	a.accountRow(c, "观看历史", "观看历史", iconHistory, "30天内")
 	a.accountRow(c, "稍后再看", "稍后再看", iconLater, "")
 	a.accountRow(c, "作品", "我的作品", iconGrid, count(a.me.Works))

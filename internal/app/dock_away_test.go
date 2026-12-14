@@ -224,7 +224,7 @@ func TestDouyinFullscreenLeftEdgeShowsDouyinSidebar(t *testing.T) {
 			tt.Frame()
 			tt.Advance(300 * time.Millisecond)
 			tt.Frame()
-			for _, label := range []string{"引力场", "精选", "推荐", "关注", "朋友", "直播", "短剧", "我的喜欢", "我的收藏", "本地"} {
+			for _, label := range []string{"引力场", "精选", "推荐", "关注", "朋友", "直播", "短剧", "我的喜欢", "我的收藏", "我的推荐", "本地"} {
 				r := railButton(t, tt, label)
 				if r.W == 0 || r.X < dockLeft {
 					t.Fatalf("left-edge hover in %s: Douyin sidebar item %q at %+v", tc.name, label, r)
@@ -294,6 +294,7 @@ func TestDouyinFullscreenLeftEdgeShowsDouyinSidebar(t *testing.T) {
 			{"短剧", a.drama},
 			{"我的喜欢", a.mine["喜欢"]},
 			{"我的收藏", a.mine["收藏"]},
+			{"我的推荐", a.mine["推荐"]},
 			{"本地", a.lv.page},
 		} {
 			a.root(a.feed)

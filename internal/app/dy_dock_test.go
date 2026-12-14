@@ -39,6 +39,7 @@ func fullDouyinDockApp(t *testing.T, signedIn bool) *app {
 		a.me = dy.User{ID: "u_me", Name: "测试用户"}
 		a.mine = map[string]*page{
 			"作品":   stub("作品", 1),
+			"推荐":   stub("推荐", 1),
 			"喜欢":   stub("喜欢", 2),
 			"收藏":   stub("收藏", 2),
 			"观看历史": stub("观看历史", 1),
@@ -59,7 +60,7 @@ func TestDouyinDockDefaultShowsLikesAndSaves(t *testing.T) {
 		tt := newTesterSized(a, 1280, 900)
 		tt.Frame()
 
-		wantOrder := []string{"历史", "下载列表", "引力场", "精选", "推荐", "关注", "朋友", "直播", "短剧", "我的喜欢", "我的收藏", "本地"}
+		wantOrder := []string{"历史", "下载列表", "引力场", "精选", "推荐", "关注", "朋友", "直播", "短剧", "我的喜欢", "我的收藏", "我的推荐", "本地"}
 		var prevY float32 = -1
 		for _, label := range wantOrder {
 			r, ok := tt.Find(label)
@@ -101,6 +102,14 @@ func TestDouyinDockDefaultShowsLikesAndSaves(t *testing.T) {
 		if a.cur() != a.mine["收藏"] || a.mineTab != "收藏" {
 			t.Fatalf("after clicking 我的收藏: cur=%q mineTab=%q", a.cur().title, a.mineTab)
 		}
+
+		if err := tt.Click("我的推荐"); err != nil {
+			t.Fatalf("click 我的推荐: %v", err)
+		}
+		tt.Frame()
+		if a.cur() != a.mine["推荐"] || a.mineTab != "推荐" {
+			t.Fatalf("after clicking 我的推荐: cur=%q mineTab=%q", a.cur().title, a.mineTab)
+		}
 	})
 
 	t.Run("signed out", func(t *testing.T) {
@@ -119,6 +128,7 @@ func TestDouyinDockDefaultShowsLikesAndSaves(t *testing.T) {
 		}{
 			{"我的喜欢", "登录后可查看我的喜欢"},
 			{"我的收藏", "登录后可查看我的收藏"},
+			{"我的推荐", "登录后可查看我的推荐"},
 		} {
 			a.loginOpen = false
 			tt.Frame()
@@ -133,8 +143,8 @@ func TestDouyinDockDefaultShowsLikesAndSaves(t *testing.T) {
 				t.Fatalf("click %s missing toast %q in %q", tc.label, tc.toast, tt.Texts())
 			}
 		}
-		if loginCalls != 2 {
-			t.Fatalf("loginCalls = %d, want 2", loginCalls)
+		if loginCalls != 3 {
+			t.Fatalf("loginCalls = %d, want 3", loginCalls)
 		}
 	})
 }
@@ -152,9 +162,9 @@ func TestDouyinDockCustomizationAndPersistence(t *testing.T) {
 	// and never allow every root page to be hidden.
 	parsed := parseDyDockLayout(
 		[]string{"likes", "bogus", "likes", "saves"},
-		[]string{"bogus", dyDockHome, dyDockPicks, dyDockFeed, dyDockFollow, dyDockFriends, dyDockLive, dyDockDrama, dyDockLikes, dyDockSaves, dyDockLocal},
+		[]string{"bogus", dyDockHome, dyDockPicks, dyDockFeed, dyDockFollow, dyDockFriends, dyDockLive, dyDockDrama, dyDockLikes, dyDockSaves, dyDockRecommends, dyDockLocal},
 	)
-	wantOrder := []string{dyDockLikes, dyDockSaves, dyDockHist, dyDockDownloads, dyDockHome, dyDockPicks, dyDockFeed, dyDockFollow, dyDockFriends, dyDockLive, dyDockDrama, dyDockLocal}
+	wantOrder := []string{dyDockLikes, dyDockSaves, dyDockHist, dyDockDownloads, dyDockHome, dyDockPicks, dyDockFeed, dyDockFollow, dyDockFriends, dyDockLive, dyDockDrama, dyDockRecommends, dyDockLocal}
 	if got := parsed.ordered(); !slices.Equal(got, wantOrder) {
 		t.Fatalf("normalized order = %v, want %v", got, wantOrder)
 	}
@@ -192,7 +202,7 @@ func TestDouyinDockCustomizationAndPersistence(t *testing.T) {
 	// Try hiding every available root page: the last one must stay visible.
 	for _, label := range []string{
 		"显示 引力场", "显示 精选", "显示 推荐", "显示 关注", "显示 朋友",
-		"显示 直播", "显示 短剧", "显示 我的喜欢", "显示 我的收藏", "显示 本地",
+		"显示 直播", "显示 短剧", "显示 我的喜欢", "显示 我的收藏", "显示 我的推荐", "显示 本地",
 	} {
 		if err := tt.Click(label); err == nil {
 			tt.Frame()
@@ -297,7 +307,7 @@ func TestDouyinDockTikTokUnchanged(t *testing.T) {
 			t.Fatalf("TikTok dock missing %q: %q", want, tt.Texts())
 		}
 	}
-	if tt.HasText("我的喜欢") || tt.HasText("我的收藏") {
+	if tt.HasText("我的喜欢") || tt.HasText("我的收藏") || tt.HasText("我的推荐") {
 		t.Fatalf("TikTok dock should not render Douyin-only items: %q", tt.Texts())
 	}
 }
@@ -317,10 +327,13 @@ func TestDouyinDockEnglishLabels(t *testing.T) {
 	if _, ok := ttDY.Find("My favorites"); !ok {
 		t.Fatalf("English dock missing My favorites: %q", ttDY.Texts())
 	}
+	if _, ok := ttDY.Find("My recommendations"); !ok {
+		t.Fatalf("English dock missing My recommendations: %q", ttDY.Texts())
+	}
 	ttDY.Move(r.X+r.W/2, r.Y+r.H/2)
 	ttDY.Advance(400 * time.Millisecond)
 	ttDY.Frame()
-	if !ttDY.HasText("My likes") || !ttDY.HasText("My favorites") {
+	if !ttDY.HasText("My likes") || !ttDY.HasText("My favorites") || !ttDY.HasText("My recommendations") {
 		t.Fatalf("expanded English dock missing translated labels: %q", ttDY.Texts())
 	}
 }

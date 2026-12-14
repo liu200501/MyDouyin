@@ -1926,10 +1926,12 @@ func TestMineBackReturnsToWhereItCameFrom(t *testing.T) {
 	}
 	tt.Frame()
 	// A root pressed from 我的 still restores what was over it: the page 我的
-	// was opened from, author above it.
+	// was opened from, author above it. The dock's 推荐, left of 我的's own
+	// 推荐 tab and so the one railButton finds.
 	tt.Click("我的")
 	tt.Frame()
-	tt.Click("推荐")
+	r := railButton(t, tt, "推荐")
+	tt.ClickAt(r.X+r.W/2, r.Y+r.H/2)
 	tt.Frame()
 	if a.pages[0] != a.feed || a.cur() != author || len(a.pages) != 2 {
 		t.Fatalf("推荐 from 我的: %q, %d pages", a.cur().title, len(a.pages))
@@ -4028,7 +4030,7 @@ func TestAccountCard(t *testing.T) {
 		tt.Advance(40 * time.Millisecond)
 		tt.Frame()
 	}
-	if !tt.HasText("退出登录") || !tt.HasText("我的喜欢") {
+	if !tt.HasText("退出登录") || !tt.HasText("我的喜欢") || !tt.HasText("我的推荐") {
 		t.Fatalf("the card did not open: %q", tt.Texts())
 	}
 	// leaving it fades it out

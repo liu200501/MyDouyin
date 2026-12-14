@@ -263,6 +263,11 @@ func TestShownTextGoesThroughTl(t *testing.T) {
 			return true
 		case *ast.CallExpr:
 			pkg, name := selName(x.Fun)
+			// mineTabLabel translates a 我的 tab with its own English name where
+			// the Chinese word alone would be ambiguous (推荐 vs the For You feed).
+			if pkg == "" && name == "mineTabLabel" {
+				return true
+			}
 			// rawStr intentionally bypasses tl() for external novel prose, book
 			// titles, author names, and user bookmarks so Chinese prose matching
 			// enText keys is never corrupted and trSeen is not churned in English UI.
