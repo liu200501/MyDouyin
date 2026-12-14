@@ -1,0 +1,24 @@
+name: Windows Test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Windows short tests
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Run short unit tests
+        shell: pwsh
+        run: go test -short -count=1 . ./cmd/hevcdiag ./cmd/hgdiag ./cmd/spike ./internal/...
