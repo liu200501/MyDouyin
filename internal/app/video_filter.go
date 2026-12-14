@@ -183,7 +183,7 @@ func (a *app) videoFilterPageKind(p *page) string {
 		switch {
 		case q == a.feed:
 			return videoFilterScopeFeed
-		case q == a.picks:
+		case q == a.picks, q == a.orbitPicks:
 			return videoFilterScopePicks
 		case q == a.follow:
 			return videoFilterScopeFollow
