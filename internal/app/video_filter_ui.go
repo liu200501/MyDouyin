@@ -157,9 +157,11 @@ func (a *app) videoFilterForm(c *ui.Context) {
 		}
 	})
 
-	ui.Text(c, tl("规则名称")).FontSize(12).TextColor(pal.muted)
-	ui.TextInputBase(c.Key("vf-form-name"), &rule.Name).Bind(&a.videoFilterNameBox).Grow(1).
-		Placeholder(tl("例如：不想看的作者")).FontSize(12.5).Label(tl("规则名称"))
+	ui.Row(c.Key("vf-form-name-row")).Gap(8).AlignItems(ui.Center).Children(func() {
+		ui.Text(c, tl("规则名称")).FontSize(12).TextColor(pal.muted).Width(70)
+		ui.TextInputBase(c.Key("vf-form-name"), &rule.Name).Bind(&a.videoFilterNameBox).Grow(1).
+			Placeholder(tl("例如：不想看的作者")).FontSize(12.5).Label(tl("规则名称"))
+	})
 
 	ui.Row(c.Key("vf-form-scope-row")).Gap(8).AlignItems(ui.Center).Children(func() {
 		ui.Text(c, tl("作用范围")).FontSize(12).TextColor(pal.muted).Width(70)
@@ -225,18 +227,22 @@ func (a *app) videoFilterForm(c *ui.Context) {
 			}
 		})
 	} else {
-		ui.Text(c, tl("值")).FontSize(12).TextColor(pal.muted)
-		placeholder := "关键词或正则"
-		if videoFilterKind(rule.Field) == "number" {
-			placeholder = "数字，例如 10000"
-		}
-		ui.TextInputBase(c.Key("vf-form-value"), &rule.Value).Bind(&a.videoFilterValueBox).Grow(1).
-			Placeholder(tl(placeholder)).FontSize(12.5).Label(tl("值"))
+		ui.Row(c.Key("vf-form-value-row2")).Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, tl("值")).FontSize(12).TextColor(pal.muted).Width(70)
+			placeholder := "关键词或正则"
+			if videoFilterKind(rule.Field) == "number" {
+				placeholder = "数字，例如 10000"
+			}
+			ui.TextInputBase(c.Key("vf-form-value"), &rule.Value).Bind(&a.videoFilterValueBox).Grow(1).
+				Placeholder(tl(placeholder)).FontSize(12.5).Label(tl("值"))
+		})
 	}
 
-	ui.Text(c, tl("备注")).FontSize(12).TextColor(pal.muted)
-	ui.TextInputBase(c.Key("vf-form-remarks"), &rule.Remarks).Bind(&a.videoFilterRemarksBox).Grow(1).
-		Placeholder(tl("可选")).FontSize(12.5).Label(tl("备注"))
+	ui.Row(c.Key("vf-form-remarks-row")).Gap(8).AlignItems(ui.Center).Children(func() {
+		ui.Text(c, tl("备注")).FontSize(12).TextColor(pal.muted).Width(70)
+		ui.TextInputBase(c.Key("vf-form-remarks"), &rule.Remarks).Bind(&a.videoFilterRemarksBox).Grow(1).
+			Placeholder(tl("可选")).FontSize(12.5).Label(tl("备注"))
+	})
 
 	if a.videoFilterErr != "" {
 		ui.Text(c, tl(a.videoFilterErr)).FontSize(11.5).TextColor(ui.Hex("#d9534f"))
