@@ -3174,6 +3174,35 @@ func (c *Client) Collected() Pager[Video] {
 	})
 }
 
+// Recommended pages through the videos the signed-in user recommended to
+// friends (推荐给朋友), the latest first, as the profile's 推荐 tab shows them.
+func (c *Client) Recommended(secUID string) Pager[Video] {
+	var cursor int64
+	return pager(func() ([]Video, bool, error) {
+		var r struct {
+			awemeList
+			Cursor  int64 `json:"max_cursor"`
+			HasMore int   `json:"has_more"`
+		}
+		q := fmt.Sprintf("sec_user_id=%s&max_cursor=%d&min_cursor=0&count=18&from=1", url.QueryEscape(secUID), cursor)
+		if err := c.getJSON("/aweme/v1/web/familiar/recommend/feed/", q, &r); err != nil {
+			return nil, false, err
+		}
+		more := r.HasMore != 0 && len(r.List) > 0
+		switch {
+		case r.Cursor > cursor:
+			cursor = r.Cursor
+		case more:
+			cursor += int64(len(r.List))
+		}
+		vs := videos(r.List)
+		for i := range vs { // the list is what the account recommended, whatever the status says
+			vs[i].Recommended = true
+		}
+		return vs, more, nil
+	})
+}
+
 // History pages through the videos the user watched (观看历史), the latest first.
 func (c *Client) History() Pager[Video] {
 	var cursor int64

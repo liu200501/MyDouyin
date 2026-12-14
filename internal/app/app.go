@@ -1161,7 +1161,17 @@ func (a *app) moreNotes() {
 }
 
 // mineTabs are 我的's tabs, in order.
-var mineTabs = []string{"作品", "喜欢", "收藏", "观看历史", "稍后再看"}
+var mineTabs = []string{"作品", "推荐", "喜欢", "收藏", "观看历史", "稍后再看"}
+
+// mineTabLabel is a 我的 tab's name as the window shows it: 推荐 is the
+// profile's 推荐给朋友 list, not the For You feed, so English names it
+// Recommended.
+func mineTabLabel(name string) string {
+	if name == "推荐" && uiEnglish.Load() {
+		return "Recommended"
+	}
+	return tl(name)
+}
 
 // isMine tells whether p is one of 我的's tabs.
 func (a *app) isMine(p *page) bool {
@@ -4252,6 +4262,7 @@ func (a *app) loadAccount() {
 				hist.watchHistory, hist.allowLive = true, true
 				a.mine = map[string]*page{
 					"作品":   posts,
+					"推荐":   list("推荐", func() dy.Pager[dy.Video] { return a.c.Recommended(me.ID) }),
 					"喜欢":   list("喜欢", func() dy.Pager[dy.Video] { return a.c.Liked(me.ID) }),
 					"收藏":   list("收藏", a.c.Collected),
 					"观看历史": hist,

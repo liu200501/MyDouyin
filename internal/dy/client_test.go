@@ -1256,6 +1256,41 @@ func TestSelf(t *testing.T) {
 	}
 }
 
+// 推荐给朋友 pages by max_cursor, each page shaped like a posts page.
+func TestRecommended(t *testing.T) {
+	c, reqs := fakeDouyin(func(r *http.Request) string {
+		q := r.URL.Query()
+		if r.Method != "GET" || r.URL.Path != "/aweme/v1/web/familiar/recommend/feed/" ||
+			q.Get("sec_user_id") != "sec" || q.Get("min_cursor") != "0" || q.Get("count") != "18" || q.Get("from") != "1" {
+			t.Fatalf("unexpected request %s", r.URL)
+		}
+		switch q.Get("max_cursor") {
+		case "0":
+			return `{"status_code":0,"max_cursor":18,"has_more":1,"aweme_list":[{"aweme_id":"a","video":{"play_addr":{"url_list":["https://example.org/aweme/v1/play?id=a"]}}}]}`
+		case "18":
+			return `{"status_code":0,"max_cursor":36,"has_more":0,"aweme_list":[{"aweme_id":"b","video":{"play_addr":{"url_list":["https://example.org/aweme/v1/play?id=b"]}}}]}`
+		default:
+			t.Fatalf("wrong cursor %q", q.Get("max_cursor"))
+			return ""
+		}
+	})
+	next := c.Recommended("sec")
+	first, err := next()
+	if err != nil || len(first) != 1 || first[0].ID != "a" || !first[0].Recommended {
+		t.Fatalf("first: %+v %v", first, err)
+	}
+	second, err := next()
+	if err != nil || len(second) != 1 || second[0].ID != "b" || !second[0].Recommended {
+		t.Fatalf("second: %+v %v", second, err)
+	}
+	if more, err := next(); err != nil || len(more) > 0 {
+		t.Fatalf("end: %+v %v", more, err)
+	}
+	if q := (*reqs)[1].URL.Query(); q.Get("max_cursor") != "18" {
+		t.Fatalf("second request %s", (*reqs)[1].URL)
+	}
+}
+
 func TestCollectedMixes(t *testing.T) {
 	c, _ := fakeDouyin(func(r *http.Request) string {
 		q := r.URL.Query()

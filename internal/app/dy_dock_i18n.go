@@ -14,10 +14,12 @@ func init() {
 	enText["抖音小剧场与短剧合集"] = "Douyin mini-dramas and series"
 	enText["当前登录账号点赞过的视频"] = "Videos liked by your account"
 	enText["当前登录账号收藏的视频"] = "Videos saved by your account"
+	enText["当前登录账号推荐给朋友的视频"] = "Videos you recommended to friends"
 	enText["本地视频文件夹中的内容"] = "Videos from local folders"
 	enText["重置侧栏"] = "Reset sidebar"
 	enText["恢复抖音左侧栏默认顺序与显示状态，至少保留一个页面入口"] = "Restore default Douyin sidebar order and visibility (keeps at least one page)"
 	enText["登录后可查看我的喜欢"] = "Sign in to view your likes"
 	enText["登录后可查看我的收藏"] = "Sign in to view your favorites"
+	enText["登录后可查看我的推荐"] = "Sign in to view your recommendations"
 	enText["正在载入账号数据，请稍候"] = "Loading account data, please wait"
 }

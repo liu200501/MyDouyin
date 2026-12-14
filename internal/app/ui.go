@@ -1228,7 +1228,7 @@ func (a *app) mineHeader(c *ui.Context) {
 				continue
 			}
 			on := name == a.mineTab
-			b := ui.ButtonBase(c.Key("mine:" + name)).Column().Gap(5).AlignItems(ui.Center).FocusRing(false).Label(tl(name))
+			b := ui.ButtonBase(c.Key("mine:" + name)).Column().Gap(5).AlignItems(ui.Center).FocusRing(false).Label(mineTabLabel(name))
 			b.Children(func() {
 				color, weight := pal.muted, 500
 				switch {
@@ -1237,7 +1237,7 @@ func (a *app) mineHeader(c *ui.Context) {
 				case b.Hovered():
 					color = pal.text
 				}
-				ui.Text(c, tl(name)).FontSize(15).FontWeight(weight).TextColor(color).SingleLine()
+				ui.Text(c, mineTabLabel(name)).FontSize(15).FontWeight(weight).TextColor(color).SingleLine()
 				bar := ui.Box(c).Width(16).Height(3).Radius(2)
 				if on {
 					bar.Background(pal.accent)
