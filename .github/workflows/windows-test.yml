@@ -23,6 +23,6 @@ jobs:
         shell: pwsh
         run: go test -short -count=1 ./internal/dy
 
-      - name: 我的与侧栏 UI tests
+      - name: 我的、侧栏与视频过滤 UI tests
         shell: pwsh
-        run: go test -short -count=1 ./internal/app -run '^(TestMine|TestMineBackReturnsToWhereItCameFrom|TestAccountCard|TestDouyinDock.*|TestRootsKeepWhatWasOpen)$'
+        run: go test -short -count=1 ./internal/app -run '^(TestMine|TestMineBackReturnsToWhereItCameFrom|TestAccountCard|TestDouyinDock.*|TestRootsKeepWhatWasOpen|TestVideoFilter.*|TestEnglishHasEveryString)$'
