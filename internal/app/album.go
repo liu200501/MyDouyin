@@ -799,9 +799,18 @@ func (a *app) albumControls(c *ui.Context, s *slot, w, alpha float32, active boo
 		room -= need
 		return true
 	}
-	col := ui.Column(c.Key("controls")).Absolute().Left(0).Right(0).Bottom(0).
+	// The caption's scrim ends at 0.55 on the bar's top edge; carry it on so
+	// the two read as one, as controls do. 清屏 shows no caption to meet.
+	top := ui.RGBA(0, 0, 0, 0.55)
+	if a.clear {
+		top = ui.RGBA(0, 0, 0, 0)
+	}
+	// The column covers the whole 62 DIP reserve, even without a progress bar,
+	// so its scrim starts where the caption's ends instead of leaving a bright
+	// un-scrimmed strip below a hard edge.
+	col := ui.Column(c.Key("controls")).Absolute().Left(0).Right(0).Bottom(0).Height(62).Justify(ui.End).
 		Opacity(alpha).Translate(0, (1-alpha)*8).
-		Gradient(ui.RGBA(0, 0, 0, 0), ui.RGBA(0, 0, 0, 0.5), 180)
+		Gradient(top, ui.RGBA(0, 0, 0, 0.5), 180)
 	if !active {
 		col.PassThrough()
 	}

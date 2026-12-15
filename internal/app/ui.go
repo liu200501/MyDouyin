@@ -2214,6 +2214,16 @@ func (a *app) stage(c *ui.Context, p *page) {
 			box.Cursor(ui.CursorNone)
 			picture.Cursor(ui.CursorNone)
 		}
+		// 画面停在进度条上方: keep the picture above the progress bar and the
+		// bottom bar while they show, rather than above the whole caption too.
+		barInset := float32(0)
+		if a.avoidCaption && !a.clear && !a.listen && !a.pipOn && (wantControls || alpha > 0.01) {
+			if barH > 0 && barH < bounds.H {
+				barInset = barH
+			}
+		}
+		barInset = box.AnimateTo("bar-inset", barInset, ui.Animation{Duration: 200 * time.Millisecond, Ease: smoothstep})
+		picture.Bottom(barInset)
 
 		picture.Children(func() {
 			if s.opened() && a.listen { // 听抖音: the sound goes on, the picture gives way to the cover
@@ -2240,7 +2250,7 @@ func (a *app) stage(c *ui.Context, p *page) {
 					a.playbackCover(c, a.img.get(s.v.Poster), a.dyScale.fit())
 				}
 			}
-			a.slideInFit(c, s, s.v.Poster, a.img, bounds.H, a.dyScale.fit())
+			a.slideInFit(c, s, s.v.Poster, a.img, bounds.H-barInset, a.dyScale.fit())
 			a.drawLikeHeart(c, s, bounds)
 			if a.paused && s.opened() {
 				ui.Column(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().Children(func() {
@@ -2791,22 +2801,27 @@ func (a *app) controls(c *ui.Context, s *slot, at time.Duration, w, alpha float3
 			a.progress(c, s, at, of, true)
 		}
 		gap, padX := float32(6), float32(10)
-		row := ui.Row(c).WrapReverse().MinHeight(44).Padding(5.5, padX).AlignItems(ui.Center).Justify(ui.End)
 		if w > 0 && w < 500 {
 			gap, padX = 2, 6
-			row.Padding(2, padX)
 		}
-		row.Gap(gap)
 		// The controls wrap a whole group at a time. When one line cannot hold
-		// the groups, playback and the window buttons take the bottom line. The
-		// widths come from the frame before; none depends on that choice, so it
-		// cannot flip back and forth.
+		// the groups, the danmaku group gives way and the rest tighten into a
+		// single compact row. The widths come from the frame before; the hidden
+		// group keeps its last width, so the choice cannot flip back and forth.
 		widths := ui.Local(col, "group-widths", func() [5]float32 { return [5]float32{} })
 		need, inner := gap*4, w-2*padX
 		for _, v := range widths {
 			need += v
 		}
 		compact := widths[0] > 0 && need > inner
+		if compact {
+			gap, padX = 4, 6
+		}
+		row := ui.Row(c).MinHeight(44).Padding(5.5, padX).AlignItems(ui.Center).Justify(ui.End)
+		if !compact {
+			row.WrapReverse()
+		}
+		row.Gap(gap)
 		var groups [5]ui.Element
 		group := func(key string) ui.Element {
 			return ui.Row(c.Key(key)).Gap(gap).AlignItems(ui.Center)
@@ -2843,57 +2858,55 @@ func (a *app) controls(c *ui.Context, s *slot, at time.Duration, w, alpha float3
 					ui.Text(c, tl(clock(shown)+" / "+clock(of))).FontSize(12).FontWeight(500).TextColor(ui.RGBA(255, 255, 255, 0.85)).Margin(0, 6, 0, 2).SingleLine()
 				}
 			})
-			if compact {
-				// Filling the rest of the bottom line keeps the other groups off it.
-				ui.Box(c.Key("play-fill")).MinWidth(max(0, inner-widths[0]-widths[4]-2*gap-0.5)).Grow(1)
-				windowButtons()
+			// In the one-row compact bar the danmaku group gives way.
+			if !compact {
+				groups[1] = group("danmaku-group").Children(func() {
+					if live {
+						if chat := a.liveChat; chat != nil {
+							if chip(c.Key("live-danmaku"), "弹幕", !a.dmOff).Clicked() {
+								a.dmOff = !a.dmOff
+								s.clearDanmaku()
+							}
+							a.danmakuSettingsButton(c, "live-dm-set", &a.dmSettingsOpen, func() {
+								a.qualityOpen, a.speedOpen, a.volumeOpen, a.chaptersOpen, a.scaleOpen = false, false, false, false, false
+							})
+							if !a.theater && chip(c.Key("live-chat"), "互动", !chat.hidden && !a.clear).Clicked() {
+								chat.hidden = !chat.hidden && !a.clear
+								if !chat.hidden {
+									a.clear = false
+									a.notes, a.dms, a.sheet = nil, nil, nil
+								}
+							}
+						}
+					} else {
+						if !a.isTikTok() && !local {
+							if chip(c.Key("danmaku"), "弹幕", !a.dmOff).Clicked() {
+								a.dmOff = !a.dmOff
+							}
+							a.danmakuSettingsButton(c, "dm-set", &a.dmSettingsOpen, func() {
+								a.qualityOpen, a.speedOpen, a.volumeOpen, a.chaptersOpen, a.scaleOpen = false, false, false, false, false
+							})
+							danmakuField(c, "dm", &a.dmText, &a.dmBox, func() { a.sendBullet(s) }).
+								Width(min(260, max(144, w*0.2)))
+						}
+						if len(s.v.Chapters) > 0 {
+							// Only the input gives way; the group wraps before the pill is squeezed.
+							ui.Row(c.Key("chapters-slot")).Shrink(0).Children(func() {
+								chWas := a.chaptersOpen
+								a.chaptersMenu(c, s, shown, w)
+								if !chWas && a.chaptersOpen {
+									a.scaleOpen = false
+								}
+							})
+						}
+					}
+				})
 			}
-			groups[1] = group("danmaku-group").Children(func() {
-				if live {
-					if chat := a.liveChat; chat != nil {
-						if chip(c.Key("live-danmaku"), "弹幕", !a.dmOff).Clicked() {
-							a.dmOff = !a.dmOff
-							s.clearDanmaku()
-						}
-						a.danmakuSettingsButton(c, "live-dm-set", &a.dmSettingsOpen, func() {
-							a.qualityOpen, a.speedOpen, a.volumeOpen, a.chaptersOpen, a.scaleOpen = false, false, false, false, false
-						})
-						if !a.theater && chip(c.Key("live-chat"), "互动", !chat.hidden && !a.clear).Clicked() {
-							chat.hidden = !chat.hidden && !a.clear
-							if !chat.hidden {
-								a.clear = false
-								a.notes, a.dms, a.sheet = nil, nil, nil
-							}
-						}
-					}
-				} else {
-					if !a.isTikTok() && !local {
-						if chip(c.Key("danmaku"), "弹幕", !a.dmOff).Clicked() {
-							a.dmOff = !a.dmOff
-						}
-						a.danmakuSettingsButton(c, "dm-set", &a.dmSettingsOpen, func() {
-							a.qualityOpen, a.speedOpen, a.volumeOpen, a.chaptersOpen, a.scaleOpen = false, false, false, false, false
-						})
-						danmakuField(c, "dm", &a.dmText, &a.dmBox, func() { a.sendBullet(s) }).
-							Width(min(260, max(144, w*0.2)))
-					}
-					if len(s.v.Chapters) > 0 {
-						// Only the input gives way; the group wraps before the pill is squeezed.
-						ui.Row(c.Key("chapters-slot")).Shrink(0).Children(func() {
-							chWas := a.chaptersOpen
-							a.chaptersMenu(c, s, shown, w)
-							if !chWas && a.chaptersOpen {
-								a.scaleOpen = false
-							}
-						})
-					}
-				}
-			})
 			// It keeps the danmaku group left on its line. A growing group would be
 			// measured too narrow to wrap; one DIP keeps it off the filled bottom line.
 			ui.Box(c).MinWidth(1).Grow(1)
 			groups[2] = group("toggle-group").Children(func() {
-				if !live && toggleChip(c.Key("next"), "连播", a.autoNext).Clicked() {
+				if !compact && !live && toggleChip(c.Key("next"), "连播", a.autoNext).Clicked() {
 					a.autoNext = !a.autoNext
 				}
 				if !live && ordered && toggleChip(c.Key("reverse"), "倒序", a.reverseNext).Clicked() {
@@ -2911,39 +2924,44 @@ func (a *app) controls(c *ui.Context, s *slot, at time.Duration, w, alpha float3
 				if !local && (!live || len(s.v.Qualities) > 0) {
 					a.qualityMenu(c, s)
 				}
-				a.scaleMenu(c, w-fit.width(), live)
-				subWas := a.subtitleOpen
-				a.subtitleMenu(c, s)
-				if !subWas && a.subtitleOpen {
-					a.scaleOpen = false
-					a.chaptersOpen = false
-				}
-				if !live {
-					a.speedMenu(c)
-				}
-				if !live && !a.isTikTok() && !local { // 稍后再看 is Douyin's own
-					on := a.later[s.v.ID]
-					b := iconButton(c.Key("later"), onOff(on, iconLaterOn, iconLater), 17, onOff(on, vid.accent, white), onOff(on, "移出稍后再看", "稍后再看"))
-					if a.laterBusy[s.v.ID] {
-						b.Opacity(0.5)
-					} else if b.Clicked() {
-						a.toggleLater(s.v)
+				if !compact {
+					a.scaleMenu(c, w-fit.width(), live)
+					subWas := a.subtitleOpen
+					a.subtitleMenu(c, s)
+					if !subWas && a.subtitleOpen {
+						a.scaleOpen = false
+						a.chaptersOpen = false
+					}
+					if !live {
+						a.speedMenu(c)
+					}
+					if !live && !a.isTikTok() && !local { // 稍后再看 is Douyin's own
+						on := a.later[s.v.ID]
+						b := iconButton(c.Key("later"), onOff(on, iconLaterOn, iconLater), 17, onOff(on, vid.accent, white), onOff(on, "移出稍后再看", "稍后再看"))
+						if a.laterBusy[s.v.ID] {
+							b.Opacity(0.5)
+						} else if b.Clicked() {
+							a.toggleLater(s.v)
+						}
 					}
 				}
 				if iconButton(c.Key("pip"), iconPip, 17, onOff(a.pipOn, vid.accent, white), onOff(a.pipOn, "关闭小窗", "小窗")).Clicked() {
 					a.setPip(!a.pipOn)
 				}
-				if iconButton(c.Key("stealth"), iconEyeOff, 17, onOff(a.stealth.on, vid.accent, white), onOff(a.stealth.on, "关闭隐身模式", "隐身模式")).Clicked() {
+				if !compact && iconButton(c.Key("stealth"), iconEyeOff, 17, onOff(a.stealth.on, vid.accent, white), onOff(a.stealth.on, "关闭隐身模式", "隐身模式")).Clicked() {
 					a.toggleStealth()
 				}
 				a.extPlayerButton(c, "dy-ext", a.dyHandoff)
 			})
-			if !compact {
-				windowButtons()
-			}
+			windowButtons()
 		})
-		for i, g := range groups {
-			widths[i] = g.LayoutBounds().W
+		if !compact {
+			// Keep the one-row layout's widths while compact: the compact bar
+			// hides groups and items, so measuring it would lower the need and
+			// flip the bar back and forth near the boundary.
+			for i, g := range groups {
+				widths[i] = g.LayoutBounds().W
+			}
 		}
 	})
 }

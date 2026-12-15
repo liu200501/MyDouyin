@@ -1,7 +1,6 @@
 package app
 
 import (
-	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -110,49 +109,77 @@ func TestDouyinCaptionClearance(t *testing.T) {
 	}
 }
 
-// A narrow window wraps the controls a group at a time: playback keeps the
-// bottom line, and 弹幕 stays beside its input. Widened again, the controls
-// return to one line.
-func TestNarrowControlsWrapByGroup(t *testing.T) {
-	for _, width := range []int{400, 640, 960} {
-		t.Run(fmt.Sprint(width), func(t *testing.T) {
-			p := stub("推荐", 1)
-			p.list[0].v.Duration = 22 * time.Minute
-			p.list[0].v.Qualities = []dy.Quality{{Name: "1080P"}, {Name: "720P"}}
-			a := withRoots(&app{pages: []*page{p}, theater: true})
-			tt := newTesterSized(a, width, 900)
-			settle := func() {
-				for range 3 {
-					tt.Frame()
-					tt.Advance(300 * time.Millisecond)
-				}
+// A narrow window drops the danmaku group and tightens the rest into a
+// single row instead of two; widened again, the danmaku group returns.
+func TestNarrowControlsCompactSingleRow(t *testing.T) {
+	p := stub("推荐", 1)
+	p.list[0].v.Duration = 22 * time.Minute
+	p.list[0].v.Qualities = []dy.Quality{{Name: "1080P"}, {Name: "720P"}}
+	a := withRoots(&app{pages: []*page{p}, theater: true, keepOverlay: true})
+	tt := newTesterSized(a, 960, 900)
+	settle := func() {
+		for range 3 {
+			tt.Frame()
+			tt.Advance(300 * time.Millisecond)
+		}
+	}
+	settle()
+	find := func(label string) ui.Rect {
+		t.Helper()
+		r, ok := tt.Find(label)
+		if !ok {
+			t.Fatalf("missing %q", label)
+		}
+		return r
+	}
+	mid := func(r ui.Rect) float32 { return r.Y + r.H/2 }
+	sameRow := func(want ui.Rect, others ...ui.Rect) {
+		t.Helper()
+		for _, r := range others {
+			if d := mid(r) - mid(want); d < -1 || d > 1 {
+				t.Errorf("compact bar is not one row: %+v vs %+v", want, r)
 			}
-			settle()
-			find := func(label string) ui.Rect {
-				t.Helper()
-				r, ok := tt.Find(label)
-				if !ok {
-					t.Fatalf("missing %q", label)
-				}
-				return r
-			}
-			mid := func(r ui.Rect) float32 { return r.Y + r.H/2 }
-			pause, full := find("暂停"), find("全屏")
-			chip, field, clear := find("弹幕"), find("弹幕内容"), find("清屏")
-			if d := mid(pause) - mid(full); d < -1 || d > 1 {
-				t.Errorf("playback split across lines: 暂停 %+v 全屏 %+v", pause, full)
-			}
-			if d := mid(chip) - mid(field); d < -1 || d > 1 {
-				t.Errorf("弹幕 %+v left its input %+v", chip, field)
-			}
-			if mid(chip) >= mid(pause) || mid(clear) >= mid(pause) {
-				t.Errorf("playback should own the bottom line: 暂停 %+v 弹幕 %+v 清屏 %+v", pause, chip, clear)
-			}
-			tt.SetSize(1600, 900)
-			settle()
-			if pause, chip, full := find("暂停"), find("弹幕"), find("全屏"); mid(chip) != mid(pause) || mid(full) != mid(pause) {
-				t.Errorf("widened controls stay wrapped: 暂停 %+v 弹幕 %+v 全屏 %+v", pause, chip, full)
-			}
-		})
+		}
+	}
+	pause, full := find("暂停"), find("全屏")
+	clear, quality := find("清屏"), find("清晰度：智能")
+	sameRow(pause, full, clear, quality)
+	if full.X+full.W > 960 {
+		t.Errorf("compact bar overflows the window: 全屏 %+v", full)
+	}
+	find("小窗")
+	for _, label := range []string{"弹幕", "弹幕内容", "连播", "画面：适应", "字幕：字幕", "倍速：倍速", "稍后再看", "隐身模式"} {
+		if r, ok := tt.Find(label); ok {
+			t.Errorf("compact bar should hide %q, found %+v", label, r)
+		}
+	}
+	tt.SetSize(1600, 900)
+	settle()
+	pause, chip, field, full := find("暂停"), find("弹幕"), find("弹幕内容"), find("全屏")
+	sameRow(pause, chip, field, full)
+	for _, label := range []string{"连播", "画面：适应", "字幕：字幕", "倍速：倍速", "稍后再看", "隐身模式"} {
+		find(label)
+	}
+	// Resizing around the compact boundary must not flicker between layouts.
+	for _, width := range []int{960, 992, 1016, 1040, 1064, 1088, 1112, 1160, 960} {
+		tt.SetSize(width, 900)
+		settle()
+		_, fullBar := tt.Find("弹幕")
+		for range 5 {
+			tt.Frame()
+			tt.Advance(50 * time.Millisecond)
+		}
+		tt.Frame()
+		_, again := tt.Find("弹幕")
+		if fullBar != again {
+			t.Fatalf("width %d flickers between compact and full layouts", width)
+		}
+		pause, full := find("暂停"), find("全屏")
+		sameRow(pause, full)
+		if fullBar {
+			find("连播")
+		} else if r, ok := tt.Find("连播"); ok {
+			t.Fatalf("width %d: compact bar still shows 连播: %+v", width, r)
+		}
 	}
 }

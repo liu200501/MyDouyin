@@ -1349,3 +1349,117 @@ func TestLivePhotoPreloadAutoNextLastSlide(t *testing.T) {
 		t.Fatalf("autoNext=false on last slide preloaded %q (asset=%v)", urls, a.clipPreload.asset != nil)
 	}
 }
+
+// The caption's scrim and the 图文 bar's scrim meet at the bar's top edge with
+// no hard seam: a white picture behind stays evenly darkened across it, with
+// or without a progress bar.
+func TestAlbumBottomScrimContinuous(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		n    int
+	}{{"single", 1}, {"slideshow", 2}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			a, tt, _ := newAlbumApp(t, albumVideo("p", tc.n, ""))
+			s := a.cur().list[0]
+			ph, _ := s.photoAt()
+			pic := a.photos.m[ph.URL]
+			if pic == nil {
+				t.Fatalf("photo %q not loaded", ph.URL)
+			}
+			white := image.NewRGBA(image.Rect(0, 0, 300, 400))
+			for i := range white.Pix {
+				white.Pix[i] = 255
+			}
+			pic.bmp = ui.NewBitmap(white)
+			stage := a.pictureBounds
+			tt.Move(stage.X+stage.W/2, stage.Y+stage.H-20) // on the bar: keeps it shown
+			run(a, tt, 300*time.Millisecond)
+			img := tt.Image()
+			x := int(stage.X + stage.W/2)
+			seam := int(stage.Y + stage.H - 62)
+			above := int(img.RGBAAt(x, seam-2).R)
+			below := int(img.RGBAAt(x, seam+2).R)
+			diff := above - below
+			if diff < 0 {
+				diff = -diff
+			}
+			if diff > 16 {
+				t.Fatalf("hard scrim edge at bar top (y=%d): above=%d below=%d", seam, above, below)
+			}
+			if above > 140 {
+				t.Fatalf("caption scrim missing above the bar: above=%d", above)
+			}
+		})
+	}
+}
+
+// 画面停在进度条上方: while the controls show, the picture stops above the
+// progress bar and bottom bar (behind the caption's text as usual), and fills
+// the stage again when the setting is off.
+func TestAvoidCaptionStopsAboveBottomBar(t *testing.T) {
+	t.Parallel()
+	v := albumVideo("p", 1, "")
+	v.Desc = "这是一段较长的测试简介，用来确认开启设置后画面会缩小并让出底部文字空间"
+	a, tt, _ := newAlbumAppWith(t, func(a *app) { a.avoidCaption = true }, v)
+	s := a.cur().list[0]
+	ph, _ := s.photoAt()
+	pic := a.photos.m[ph.URL]
+	if pic == nil {
+		t.Fatalf("photo %q not loaded", ph.URL)
+	}
+	// A red picture tells its pixels from the white caption text: only the
+	// picture has red far above green.
+	red := image.NewRGBA(image.Rect(0, 0, 300, 400))
+	for i := 0; i < len(red.Pix); i += 4 {
+		red.Pix[i] = 255
+		red.Pix[i+3] = 255
+	}
+	pic.bmp = ui.NewBitmap(red)
+	if !a.current().AvoidCaption {
+		t.Fatal("AvoidCaption not saved in settings")
+	}
+	stage := a.pictureBounds
+	tt.Move(stage.X+stage.W/2, stage.Y+stage.H-20) // on the bar: keeps the caption shown
+	run(a, tt, 500*time.Millisecond)
+	author, ok := tt.Find("@作者")
+	if !ok || author.H <= 0 {
+		t.Fatal("caption author not shown")
+	}
+	x0, x1 := int(stage.X+stage.W/2-80), int(stage.X+stage.W/2+80)
+	rowChroma := func(img *image.RGBA, y int) float32 {
+		var sum int
+		for x := x0; x < x1; x++ {
+			c := img.RGBAAt(x, y)
+			sum += int(c.R) - int(c.G)
+		}
+		return float32(sum) / float32(x1-x0)
+	}
+	lastPictureRow := func() int {
+		img := tt.Image()
+		for y := int(stage.Y+stage.H) - 1; y >= int(stage.Y); y-- {
+			if rowChroma(img, y) > 40 {
+				return y
+			}
+		}
+		return -1
+	}
+	withInset := lastPictureRow()
+	barTop := int(stage.Y + stage.H - 62) // top of the bar's 62 DIP reserve (progress + controls)
+	if withInset < barTop-8 || withInset > barTop+4 {
+		t.Fatalf("picture bottom %d should sit just above the bar at %d", withInset, barTop)
+	}
+	if withInset <= int(author.Y)+10 {
+		t.Fatalf("picture bottom %d should still cover the caption area behind author %v", withInset, author.Y)
+	}
+	a.avoidCaption = false
+	for range 8 {
+		tt.Frame()
+		tt.Advance(50 * time.Millisecond)
+	}
+	tt.Frame()
+	if got := lastPictureRow(); got <= int(stage.Y+stage.H)-8 {
+		t.Fatalf("picture with setting off should fill the stage to its bottom: bottom=%d", got)
+	}
+}
