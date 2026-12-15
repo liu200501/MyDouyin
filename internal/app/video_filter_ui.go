@@ -134,7 +134,7 @@ func (a *app) videoFilterRuleRow(c *ui.Context, i int) bool {
 			}
 			ui.Column(c).Gap(2).Grow(1).Shrink(1).MinWidth(0).Children(func() {
 				ui.Text(c, rawStr(rule.Name)).FontSize(13).FontWeight(600).TextColor(pal.text).MaxLines(1)
-				ui.Text(c, videoFilterRuleSummary(rule)).FontSize(11.5).TextColor(pal.muted).MaxLines(2)
+				ui.Text(c, tl(videoFilterRuleSummary(rule))).FontSize(11.5).TextColor(pal.muted).MaxLines(2)
 			})
 			if ui.Button(c.Key(fmt.Sprintf("vf-rule-edit-%d", i)), tl("编辑")).Clicked() {
 				a.editVideoFilterRule(i)

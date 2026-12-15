@@ -31,8 +31,12 @@ import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 
+// Pre-N TV decoders fall behind on 1080p HEVC whatever the SoC (Amlogic #734, HiSilicon #735).
+internal val legacyHevcDecoder: Boolean
+    get() = Build.VERSION.SDK_INT <= Build.VERSION_CODES.M
+
 internal val legacyAmlogic: Boolean
-    get() = Build.VERSION.SDK_INT <= Build.VERSION_CODES.M && Build.HARDWARE.equals("amlogic", ignoreCase = true)
+    get() = legacyHevcDecoder && Build.HARDWARE.equals("amlogic", ignoreCase = true)
 
 /** A non-2xx reply from the core, carrying the contract's error body (§4). */
 class CoreException(val status: Int, val detail: ErrorDetail) :
@@ -100,6 +104,17 @@ class CoreClient(
     suspend fun modes(): List<ModeInfo> = get<ModesResponse>(v1("modes")).modes
     suspend fun channels(mode: Mode): List<ChannelTab> = get<ChannelsResponse>(v1("modes", mode.id, "channels")).channels
 
+    /** Every tab [mode] has, hidden ones too (#753). */
+    suspend fun allChannels(mode: Mode): List<ChannelTab> = get<ChannelsResponse>(v1("modes", mode.id, "channels")).all
+
+    /** 抖音私信 (#703); [refresh] reads the inbox again rather than the last read's. */
+    suspend fun dmInbox(refresh: Boolean): DmInbox =
+        get(v1("douyin", "dms").apply { if (refresh) addQueryParameter("refresh", "1") })
+
+    /** Conversation [id]'s messages; reading them marks it read. */
+    suspend fun dmThread(id: String, refresh: Boolean): DmThread =
+        get(v1("douyin", "dms", id).apply { if (refresh) addQueryParameter("refresh", "1") })
+
     suspend fun feed(mode: Mode, channel: String, cursor: String = "", filter: Map<String, String> = emptyMap()): FeedPage =
         get(
             v1("modes", mode.id, "feed")
@@ -118,6 +133,13 @@ class CoreClient(
 
     suspend fun comments(mode: Mode, id: String, cursor: String = ""): CommentPage =
         get(v1("modes", mode.id, "comments").addQueryParameter("id", id).addQueryParameter("cursor", cursor))
+
+    /** One page of second-level replies under [replyId]; items carry replyTo when they answer a sub-reply. */
+    suspend fun commentReplies(mode: Mode, id: String, replyId: String, cursor: String = ""): CommentPage =
+        get(
+            v1("modes", mode.id, "comments").addQueryParameter("id", id)
+                .addQueryParameter("replyId", replyId).addQueryParameter("cursor", cursor),
+        )
 
     // --- search ---
 
@@ -139,7 +161,7 @@ class CoreClient(
     // --- playback ---
 
     suspend fun play(request: PlayRequest): PlaySession {
-        val body = if (request.source == Mode.HONGGUO && legacyAmlogic) {
+        val body = if (request.source == Mode.HONGGUO && legacyHevcDecoder) {
             request.copy(extra = JsonObject(request.extra + ("legacyHevc" to JsonPrimitive(true))))
         } else request
         return post(v1("play"), body)
@@ -217,6 +239,15 @@ class CoreClient(
 
     suspend fun logout(mode: Mode) { post<Map<String, String>, Unit>(v1("auth", mode.id, "logout"), emptyMap()) }
 
+    /** Tells the core the user passed the [VerifyChallenge] of a `need_verify` error. */
+    suspend fun verified(mode: Mode) { post<Map<String, String>, Unit>(v1("auth", mode.id, "verified"), emptyMap()) }
+
+    suspend fun accounts(mode: Mode): List<SavedAccount> = get<AccountsResponse>(v1("auth", mode.id, "accounts")).accounts
+    suspend fun switchAccount(mode: Mode, id: String): List<SavedAccount> =
+        post<Map<String, String>, AccountsResponse>(v1("auth", mode.id, "accounts", id, "switch"), emptyMap()).accounts
+    suspend fun removeAccount(mode: Mode, id: String): List<SavedAccount> =
+        send<AccountsResponse>("DELETE", v1("auth", mode.id, "accounts", id)).accounts
+
     // --- settings & native ---
 
     suspend fun settings(): TvSettings = get(v1("settings"))
@@ -235,6 +266,14 @@ class CoreClient(
     suspend fun removeSavedCompanion(peerId: String) {
         send<Unit>("DELETE", v1("companion", "saved", peerId))
     }
+
+    // --- WebDAV logins (#779) ---
+
+    suspend fun webdav(): WebDavView = get(v1("webdav"))
+    suspend fun saveWebDav(patch: WebDavPatch): WebDavView = send("PUT", v1("webdav"), json(patch))
+    suspend fun webdavTest() { post<Map<String, String>, Unit>(v1("webdav", "test"), emptyMap()) }
+    suspend fun webdavUpload(): WebDavResult = post(v1("webdav", "upload"), emptyMap<String, String>())
+    suspend fun webdavRestore(): WebDavResult = post(v1("webdav", "restore"), emptyMap<String, String>())
 
     // --- events ---
 

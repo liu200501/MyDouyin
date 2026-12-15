@@ -306,6 +306,7 @@ var enTextCore = map[string]string{
 	"听音频":          "Listen to audio",
 	"听抖音":          "Listen on Douyin",
 	"更多":           "More",
+	"更多播放选项":       "More playback options",
 	"搜索朋友":         "Search friends",
 	"分享给朋友":        "Share with friends",
 	"群聊":           "Group chat",
@@ -348,8 +349,11 @@ var enTextCore = map[string]string{
 	"播放中":              "Playing",
 	"关闭通知":             "Close notifications",
 	"查看视频":             "View video",
+	"未找到这条评论":          "Couldn’t find this comment",
 	"更多通知":             "More notifications",
 	"没有通知":             "No notifications",
+	"通知分类：%s":          "Notifications: %s",
+	"等 %d 人":           "and %d people",
 	"返回私信列表":           "Back to messages",
 	"关闭私信":             "Close messages",
 	"没有私信":             "No messages",
@@ -437,6 +441,11 @@ var enTextCore = map[string]string{
 	"稍后再看: %v":                                      "Watch later: %v",
 	"pick a video neither liked, saved nor in 稍后再看": "pick a video neither liked, saved nor in Watch later",
 	"稍后再看 %v: %v":                                   "Watch later %v: %v",
+
+	// web.go verification panel (#754)
+	"重新载入": "Reload",
+	"验证页没有响应，已重新载入；仍然没有验证码可以点「重新载入」": "The verification page didn't respond, so it was reloaded. If no captcha shows, click Reload",
+	"抖音页面正在登录或验证，请完成后再试":             "Douyin's page is busy signing in or verifying. Finish that, then try again",
 	// ../hub/hub.go
 	"人人视频": "Renren Video",
 	"请求超时": "Request timed out",

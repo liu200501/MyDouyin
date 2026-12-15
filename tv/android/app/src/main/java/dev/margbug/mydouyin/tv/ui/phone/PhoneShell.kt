@@ -106,7 +106,15 @@ internal fun PhoneShell(
                     .weight(1f)
                     .fillMaxWidth(),
             ) {
-                CompositionLocalProvider(LocalCompactTouch provides true, content = content)
+                // Always composed, so switching pages keeps ContentPane's saved feed scroll positions.
+                PhoneFeedGestures(
+                    enabled = vm.page == Page.FEED,
+                    refreshing = vm.page == Page.FEED && vm.browseRefreshing,
+                    onRefresh = vm::refreshCurrentBrowseList,
+                    onSwipeTab = { vm.stepChannel(it) },
+                ) {
+                    CompositionLocalProvider(LocalCompactTouch provides true, content = content)
+                }
             }
         }
 
@@ -135,6 +143,8 @@ internal fun PhoneShell(
                 .navigationBarsPadding()
                 .padding(horizontal = 14.dp, vertical = 8.dp),
         )
+
+        vm.dm?.let { PhoneDmScreen(vm, it) }
     }
 }
 
@@ -249,6 +259,15 @@ private fun PhoneBrowseHeader(vm: AppViewModel) {
                             maxLines = 1,
                         )
                     }
+                }
+                if (vm.mode == Mode.DOUYIN) {
+                    PhoneIconButton(
+                        icon = PhoneIcons.Message,
+                        contentDescription = "私信",
+                        onClick = vm::openDms,
+                        size = 34.dp,
+                        iconSize = 16.dp,
+                    )
                 }
                 PhoneIconButton(
                     icon = PhoneIcons.Refresh,

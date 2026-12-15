@@ -46,10 +46,16 @@ func contractFixtures() map[string]any {
 	settings.DanmakuBlock = []string{"剧透"}
 	settings.PreferredQuality = "1080P"
 	settings.BiliAudioQuality = "flac"
-	settings.HideDouyinPicks = true
+	settings.YouTubeQuality = 1440
+	settings.DefaultSpeed = 2.5
+	settings.HiddenDouyinChannels = []string{"picks"}
+	settings.HiddenDouyinPickTabs = []int{0}
+	settings.HideDouyinHot = true
 	settings.HiddenModes = []Mode{ModeTikTok}
 	settings.NewModesDisabled = true
 	settings.KnownModes = append([]Mode(nil), AllModes...)
+	settings.TapToPause = TapToPauseSingle
+	settings.BackgroundPlayback = true
 	return map[string]any{
 		"startCoreConfig": Config{
 			DeviceID:        "android-tv-uuid",
@@ -72,6 +78,17 @@ func contractFixtures() map[string]any {
 				Code:    "need_login",
 				Message: "需要登录哔哩哔哩后查看动态",
 				Action:  ActionLogin,
+			},
+		},
+		"errorVerifyBody": map[string]any{
+			"error": Error{
+				Code:    "need_verify",
+				Message: "抖音要求先完成验证",
+				Action:  ActionCompanion,
+				Verify: &VerifyChallenge{
+					PageURL:  "https://www.douyin.com/user/self",
+					ProbeURL: "https://www.douyin.com/aweme/v1/web/comment/list/reply/?device_platform=webapp&aid=6383&channel=channel_pc_web&item_id=1&comment_id=2&cut_version=1&cursor=0&count=20&item_type=0",
+				},
 			},
 		},
 		"modeInfo": ModeInfo{
@@ -108,6 +125,24 @@ func contractFixtures() map[string]any {
 			"channels": []ChannelTab{
 				{ID: "discover", Title: "发现", Kind: "shelves"},
 				{ID: "live", Title: "直播", Kind: "live"},
+			},
+			"all": []ChannelTab{
+				{ID: "discover", Title: "发现", Kind: "shelves"},
+				{ID: "picks", Title: "精选", Kind: "grid"},
+				{ID: "live", Title: "直播", Kind: "live"},
+			},
+		},
+		"dmInbox": DMInbox{Conversations: []DMConversation{
+			{ID: "0:1:111:222", Name: "小明", Avatar: "http://127.0.0.1:43210/api/v1/image?source=douyin&url=a", LastText: "看这个", LastAt: 1765764000000, Unread: 2},
+			{ID: "group-1", Name: "家人群", Group: true, LastText: "妈妈：吃饭了", LastAt: 1765763000000},
+		}},
+		"dmThread": DMThread{
+			Conversation: DMConversation{ID: "0:1:111:222", Name: "小明", LastText: "看这个", LastAt: 1765764000000},
+			Messages: []DMMessage{
+				{Kind: "text", Text: "在吗", At: 1765763900000},
+				{Kind: "text", Mine: true, Text: "在", At: 1765763950000},
+				{Kind: "share", Text: "看这个", At: 1765764000000, Share: &MediaCard{Source: ModeDouyin, ID: "v42", Title: "猫猫视频", Aspect: Aspect9x16, IsVertical: true}},
+				{Kind: "tip", Text: "对方回复或关注你之前，只能发送一条文字消息", At: 1765764001000},
 			},
 		},
 		"feedPage": FeedPage{
@@ -153,7 +188,7 @@ func contractFixtures() map[string]any {
 					ID:   "route-0",
 					Name: "主线路",
 					Episodes: []Episode{
-						{Index: 0, ID: "ep1", Title: "第1集", Ref: 1001, DurationSec: 2700, URL: "", Extra: map[string]any{}},
+						{Index: 0, ID: "ep1", Title: "第1集", Ref: 1001, DurationSec: 2700, URL: "", Extra: map[string]any{}, Watched: true},
 					},
 				},
 			},
@@ -174,6 +209,7 @@ func contractFixtures() map[string]any {
 			EpisodeID:    "",
 			Quality:      "",
 			AudioQuality: "30280",
+			AudioTrack:   "ja.3",
 			Extra:        map[string]any{},
 		},
 		"playSession": PlaySession{
@@ -200,7 +236,8 @@ func contractFixtures() map[string]any {
 			SkipOutroSec:      0,
 			Qualities:         []Quality{{ID: "80", Label: "1080P 高清", Active: true}},
 			AudioQualities:    []Quality{{ID: "30251", Label: "Hi-Res 无损"}, {ID: "30280", Label: "高音质 192K", Active: true}},
-			Routes:            []RouteRef{{ID: "route-0", Name: "主线路", Active: true}},
+			AudioTracks:       []Quality{{ID: "ja.3", Label: "日本語（原声）", Active: true}, {ID: "en.4", Label: "English"}},
+			Routes:            []RouteRef{{ID: "route-0", Name: "主线路", Active: true}, {ID: "season", Name: "合集", Episodes: []Episode{{Index: 0, ID: "BV1", Title: "合集第一个"}}}},
 			Episodes:          []Episode{},
 			Chapters:          []Chapter{{Title: "正文", StartSec: 15, EndSec: 90, Cover: "https://example.com/chapter.jpg"}},
 			Subtitles: []Subtitle{
@@ -300,7 +337,7 @@ func contractFixtures() map[string]any {
 			Account:  "",
 			Message:  "等待扫码",
 		},
-		"settings": settings,
+		"settings": settingsResponse{settings, []FilterOption{{Value: "", Label: "全部"}, {Value: "100000", Label: "公开课"}}},
 		"eventRemoteSearch": Event{
 			Type:    EvRemoteSearch,
 			Payload: map[string]any{"query": "三体", "mode": "all"},
@@ -391,8 +428,13 @@ func contractFixtures() map[string]any {
 			"modes": map[Mode]AuthState{
 				ModeBili: {SignedIn: true, Account: "user1", CanQR: true, CanImport: false},
 				ModeLive: {SignedIn: false, Account: "", CanQR: false, CanImport: true},
+				ModeYouTube: {SignedIn: true, Account: "Alice", CanQR: true, MultiAccount: true},
 			},
 		},
+		"authAccounts": accountsResponse{Accounts: []SavedAccount{
+			{ID: "dev-a", Name: "Alice", Handle: "@alice", Avatar: "http://127.0.0.1:43210/api/v1/image?url=a", Active: true},
+			{ID: "dev-b", Name: "Bob"},
+		}},
 		"proxyUpdate": map[string]any{
 			"proxyUrl": "http://127.0.0.1:7890",
 		},
@@ -466,6 +508,18 @@ func contractFixtures() map[string]any {
 			AppliedSnapshot: true,
 			LastSyncAt:      "2026-12-02T10:00:00Z",
 		},
+		"webdavView": WebDAVView{
+			URL:           "https://dav.jianguoyun.com/dav/MyDouyin/",
+			Dir:           "home",
+			User:          "me@example.com",
+			PasswordSet:   true,
+			PassphraseSet: true,
+		},
+		"webdavPatch": WebDAVPatch{
+			URL:        new("https://dav.jianguoyun.com/dav/MyDouyin/"),
+			Passphrase: new("correct horse"),
+		},
+		"webdavResult": WebDAVResult{Logins: 3},
 		"diagnosticsSnapshot": DiagnosticsSnapshot{
 			Report:    "MyDouyin 0.3.12-tv (312)\n设备  Dangbei B3\nAndroid 9  SDK=28",
 			Version:   "0.3.12",

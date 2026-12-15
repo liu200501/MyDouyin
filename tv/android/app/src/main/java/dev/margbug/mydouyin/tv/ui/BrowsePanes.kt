@@ -116,6 +116,7 @@ internal fun ModeSearchBar(vm: AppViewModel, info: ModeInfo, tab: ChannelTab) {
             modifier = Modifier.weight(1f).padding(end = 12.dp),
         )
         if (vm.mode == Mode.HONGGUO) HongguoLayoutButton(vm, Modifier.padding(end = 8.dp))
+        if (vm.mode == Mode.YOUTUBE) YouTubeLayoutButton(vm, Modifier.padding(end = 8.dp))
         PillButton(
             text = modeSearchButtonLabel(info),
             onClick = { vm.openModeSearch() },
@@ -130,6 +131,16 @@ internal fun HongguoLayoutButton(vm: AppViewModel, modifier: Modifier = Modifier
     PillButton(
         text = if (vm.hongguoList) "网格" else "列表",
         onClick = vm::toggleHongguoLayout,
+        modifier = modifier,
+        onFocus = { if (it) vm.onNonCardContentFocused() },
+    )
+}
+
+@Composable
+internal fun YouTubeLayoutButton(vm: AppViewModel, modifier: Modifier = Modifier) {
+    PillButton(
+        text = if (vm.youtubeList) "网格" else "列表",
+        onClick = vm::toggleYouTubeLayout,
         modifier = modifier,
         onFocus = { if (it) vm.onNonCardContentFocused() },
     )
@@ -285,6 +296,25 @@ internal fun hongguoColumns(width: Dp, isTv: Boolean, list: Boolean): Int {
     return tabletColumns(width, minWidth, 12.dp)
 }
 
+/**
+ * How many columns a channel's grid has: one in YouTube's list view (#758). A phone's 9:16 grid has three
+ * unless [shortCoversLarge]: Douyin's feed covers are 330 px on their short side, which two columns blew up
+ * past twice their size (#813).
+ */
+internal fun feedGridColumns(
+    mode: Mode, width: Dp, inset: Dp, aspect: Aspect, isTv: Boolean, hongguoList: Boolean, youtubeList: Boolean, spacing: Dp,
+    shortCoversLarge: Boolean = false,
+): Int = when {
+    mode == Mode.HONGGUO -> hongguoColumns(width - inset * 2, isTv, hongguoList)
+    mode == Mode.YOUTUBE && youtubeList -> 1
+    isTv -> if (aspect == Aspect.LANDSCAPE) 4 else 6
+    aspect == Aspect.VERTICAL && !shortCoversLarge && width >= DenseShortGridMinWidth && width < CompactTouchWidth -> 3
+    else -> touchGridColumns(width, aspect, spacing)
+}
+
+/** Below this a phone keeps two columns of 9:16 covers: three would leave a title too few characters a line. */
+internal val DenseShortGridMinWidth = 300.dp
+
 internal fun touchGridColumns(availableWidth: Dp, aspect: Aspect, spacing: Dp): Int = when {
     availableWidth < 240.dp -> 1
     availableWidth < CompactTouchWidth -> 2
@@ -359,9 +389,16 @@ private fun GridFeed(
     val hongguo = mode == Mode.HONGGUO
     val shortLandscape = hongguo && !isTv && !LocalCompactTouch.current && LocalConfiguration.current.screenHeightDp < 480
     val compact = LocalCompactTouch.current
+    val youtubeList = mode == Mode.YOUTUBE && vm.youtubeList
     Column(Modifier.fillMaxSize()) {
         if (compact) {
             PhoneContinueResumeStrip(vm, Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
+        }
+        // The phone's top bar is PhoneShell's; YouTube's grid/list switch sits over its grid instead.
+        if (compact && mode == Mode.YOUTUBE) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.End) {
+                YouTubeLayoutButton(vm)
+            }
         }
         GridFilters(page.filters, state.filter, filtersExpanded, toggleFilters, sideBySide = shortLandscape, onSelect = vm::setFilter)
         if (mode == Mode.HONGGUO && tab.id == "track" && state.filter["track"] == "reservations" && items.isNotEmpty()) {
@@ -393,12 +430,9 @@ private fun GridFeed(
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val inset = if (LocalCompactTouch.current) 0.dp else 6.dp
             val list = hongguo && vm.hongguoList
-            val spacing = if (hongguo) 12.dp else 16.dp
-            val columns = when {
-                hongguo -> hongguoColumns(maxWidth - inset * 2, isTv, list)
-                isTv -> if (aspect == Aspect.LANDSCAPE) 4 else 6
-                else -> touchGridColumns(maxWidth, aspect, spacing)
-            }
+            val columns = feedGridColumns(mode, maxWidth, inset, aspect, isTv, vm.hongguoList, vm.youtubeList, if (hongguo) 12.dp else 16.dp, vm.shortCoversLarge)
+            val dense = !isTv && aspect == Aspect.VERTICAL && columns >= 3 && maxWidth < CompactTouchWidth
+            val spacing = if (hongguo) 12.dp else if (dense) 8.dp else 16.dp
             val grid = rememberLazyGridState()
             if (!isTv && page.hasMore) {
                 LaunchedEffect(grid, key, page.nextCursor, columns, items.size) {
@@ -422,7 +456,7 @@ private fun GridFeed(
                         end = if (compact) 12.dp else inset,
                     ),
                     horizontalArrangement = Arrangement.spacedBy(spacing),
-                    verticalArrangement = Arrangement.spacedBy(if (hongguo) 12.dp else 18.dp),
+                    verticalArrangement = Arrangement.spacedBy(if (hongguo || dense) 12.dp else 18.dp),
                 ) {
                     itemsIndexed(items, key = { i, c -> "${c.source.id}:${c.id}:$i" }) { i, card ->
                         val focusKey = "$key/grid/${card.id}/$i"
@@ -439,9 +473,10 @@ private fun GridFeed(
                         }
                         MediaCardView(
                             card = card,
-                            aspect = aspect,
+                            aspect = if (youtubeList) Aspect.LANDSCAPE else aspect,
                             width = null,
                             compactRow = list,
+                            listRow = youtubeList,
                             onClick = { vm.openCard(card, items, key) },
                             onLongClick = cardLongClick,
                             onFocused = {
