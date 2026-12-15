@@ -205,7 +205,12 @@ func (a *app) preloadNextVideo(p *page) {
 // vodOptions is videoOptions with the loudness v was measured at and 音量均衡.
 func (a *app) vodOptions(v dy.Video) media.StreamOptions {
 	opts := a.videoOptions(v)
-	opts.SplitMP4Audio = a.mode == modeDouyin && v.Live == nil && !v.IsAlbum()
+	// 2026-12-16: 抖音模式下关掉音画分离。SplitMP4Audio 让声音走 mygo/audio，
+	// 播放器常驻 WSOLA（SetPreservesPitch(true)）且同步逻辑持续小幅变速
+	// （split_sync.go 的 ±8% nudge），每个 hop 的交叉淡化/相位对齐产生
+	// 类似电流声的嘶嘶底噪。改回 Media Foundation 单路播放后声音与画面一起解。
+	_ = v
+	opts.SplitMP4Audio = false
 	opts.Loudness, opts.LoudnessNorm = v.Loudness, loudnessNormNow.Load()
 	return opts
 }
