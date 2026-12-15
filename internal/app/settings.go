@@ -106,6 +106,7 @@ type settings struct {
 	BlurAction            string            `json:"blurAction,omitempty"`            // 切走窗口时: "", "pause" or "pip" (#220)
 	KeepOverlays          bool              `json:"keepOverlays,omitempty"`          // 沉浸播放 off: Douyin's overlays stay while it plays (#143)
 	ClearScreen           bool              `json:"clearScreen,omitempty"`           // 清屏模式: video alone, no title/rail/danmaku or bar flash on switch (#247)
+	AvoidCaption          bool              `json:"avoidCaption,omitempty"`          // 画面避开简介文字: shrink the picture above the author and description
 	CommentsBelow         bool              `json:"commentsBelow,omitempty"`         // 互动面板位置 下方: every mode's comments and live chat open under the video (#207, #325)
 	CommentsHeight        float32           `json:"commentsHeight,omitempty"`        // their height there, as the divider left it; 0 for the default
 	CommentsWidth         float32           `json:"commentsWidth,omitempty"`         // 抖音's comments' width beside the video, as its divider left it; 0 for the default (#226)
@@ -291,6 +292,7 @@ func (s settings) equal(other settings) bool {
 		s.BiliRightDouble == other.BiliRightDouble &&
 		s.KeepOverlays == other.KeepOverlays &&
 		s.ClearScreen == other.ClearScreen &&
+		s.AvoidCaption == other.AvoidCaption &&
 		s.CommentsBelow == other.CommentsBelow &&
 		s.CommentsHeight == other.CommentsHeight &&
 		s.CommentsWidth == other.CommentsWidth &&
@@ -710,6 +712,7 @@ func (a *app) loadSettings(file string) {
 	a.biliRight = [2]biliRightAction{parseBiliRightAction(s.BiliRightClick), parseBiliRightAction(s.BiliRightDouble)}
 	a.keepOverlay = s.KeepOverlays
 	a.setClear(s.ClearScreen)
+	a.avoidCaption = s.AvoidCaption
 	a.commentsBelow, a.commentsH, a.commentsW = s.CommentsBelow, max(0, s.CommentsHeight), max(0, s.CommentsWidth)
 	a.biliDrawerW = max(0, s.BiliDrawerWidth)
 	a.dockLabels = s.DockLabels
@@ -919,6 +922,7 @@ func (a *app) current() settings {
 		BiliRightDouble:       string(a.biliRight[1]),
 		KeepOverlays:          a.keepOverlay,
 		ClearScreen:           a.clear,
+		AvoidCaption:          a.avoidCaption,
 		CommentsBelow:         a.commentsBelow,
 		CommentsHeight:        a.commentsH,
 		CommentsWidth:         a.commentsW,
@@ -2361,6 +2365,9 @@ func (a *app) settingsWatchBody(s *settingsUI) {
 			if ui.Switch(c.Key("immersive"), &on).Label(tl("沉浸播放开关")).Changed() {
 				a.keepOverlay = !on
 			}
+		})
+		s.row("画面停在进度条上方", "开启后缩小画面，底边停在进度条上方，不再盖住进度条与底部控制栏（短视频、图文与本地视频）", func() {
+			ui.Switch(c.Key("avoidCaption"), &a.avoidCaption).Label(tl("画面停在进度条上方开关"))
 		})
 		s.row("互动面板位置", "评论区和直播互动展开的位置，下方支持拖动调高", func() {
 			cur := onOff(a.commentsBelow, "下方", "右侧")

@@ -495,6 +495,7 @@ type app struct {
 	volume         float64 // 0 to 1
 	muted          bool
 	clear          bool    // 清屏: the video alone, without its text, rail or bullet comments
+	avoidCaption   bool    // 画面避开简介文字: shrink the picture above the caption
 	keepOverlay    bool    // 沉浸播放 off: Douyin's bar, caption and rail stay while it plays (#143)
 	dockLabels     bool    // 侧栏显示文字: the dock's names stay under its icons (#151)
 	theater        bool    // 网页全屏: the video fills the window, the dock and bars away
