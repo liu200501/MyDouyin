@@ -54,6 +54,7 @@ type dyAPI interface {
 	Posts(secUID string) dy.Pager[dy.Video]
 	SetFollowed(uid, secUID string, on bool) (int, error)
 	PublishComment(req dy.PublishCommentReq) (dy.Comment, error)
+	Chats() ([]dy.Chat, error)
 }
 
 type dyQRStage int
@@ -108,10 +109,12 @@ type dyMode struct {
 	mu             sync.Mutex
 	account        string
 	selfSecUID     string
+	selfAvatar     string
 	cookieFileInfo os.FileInfo
 	cookieSignedIn bool
 	qr             dyQRSession
 	disliked       []string // newest first, replaced only after a successful write
+	dm             dyDMState
 
 	usersVerifyUntil atomic.Int64
 	liveVerifyUntil  atomic.Int64
@@ -231,22 +234,46 @@ var dyChannels = []ChannelTab{
 	{ID: "mine", Title: "我的", Kind: "mine"},
 }
 
-func (m *dyMode) Channels(context.Context) ([]ChannelTab, error) {
-	if m.e != nil && m.e.settings != nil && m.e.settings.Get().HideDouyinPicks {
-		out := make([]ChannelTab, 0, len(dyChannels)-1)
-		for _, ch := range dyChannels {
-			if ch.ID != "picks" {
-				out = append(out, ch)
-			}
+// dyHiddenChannels is hidden as dyChannels IDs, once each, in their order. It
+// fails on an ID dyChannels lacks or on hiding them all (#753).
+func dyHiddenChannels(hidden []string) ([]string, error) {
+	var out []string
+	for _, ch := range dyChannels {
+		if slices.Contains(hidden, ch.ID) {
+			out = append(out, ch.ID)
 		}
-		return out, nil
 	}
-	return append([]ChannelTab(nil), dyChannels...), nil
+	var err error
+	for _, id := range hidden {
+		if !slices.ContainsFunc(dyChannels, func(ch ChannelTab) bool { return ch.ID == id }) {
+			err = errBadRequest("未知抖音栏目：" + id)
+			break
+		}
+	}
+	if len(out) == len(dyChannels) {
+		out = out[1:]
+		if err == nil {
+			err = errBadRequest("至少保留一个抖音栏目")
+		}
+	}
+	return out, err
 }
 
-func dyPicksFilter() FilterGroup {
-	opts := make([]FilterOption, 0, len(dy.Tabs))
-	for _, t := range dy.Tabs {
+func (m *dyMode) settings() Settings {
+	if m.e == nil || m.e.settings == nil {
+		return defaultSettings
+	}
+	return m.e.settings.Get()
+}
+
+func (m *dyMode) Channels(context.Context) ([]ChannelTab, error) {
+	hidden := m.settings().HiddenDouyinChannels
+	return slices.DeleteFunc(slices.Clone(dyChannels), func(ch ChannelTab) bool { return slices.Contains(hidden, ch.ID) }), nil
+}
+
+func dyPicksFilter(tabs []dy.Tab) FilterGroup {
+	opts := make([]FilterOption, 0, len(tabs))
+	for _, t := range tabs {
 		v := ""
 		if t.ID != 0 {
 			v = strconv.Itoa(t.ID)
@@ -256,21 +283,12 @@ func dyPicksFilter() FilterGroup {
 	return FilterGroup{Key: "tab", Label: "分类", Options: opts}
 }
 
-func dyPicksTab(raw string) int {
-	raw = strings.TrimSpace(raw)
-	if raw == "" || raw == "0" {
-		return 0
+func dyPicksTab(tabs []dy.Tab, raw string) int {
+	id, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err == nil && slices.ContainsFunc(tabs, func(tab dy.Tab) bool { return tab.ID == id }) {
+		return id
 	}
-	id, err := strconv.Atoi(raw)
-	if err != nil {
-		return 0
-	}
-	for _, t := range dy.Tabs {
-		if t.ID == id {
-			return id
-		}
-	}
-	return 0
+	return tabs[0].ID
 }
 
 func (m *dyMode) Feed(ctx context.Context, q FeedQuery) (FeedPage, error) {
@@ -299,9 +317,13 @@ func (m *dyMode) Feed(ctx context.Context, q FeedQuery) (FeedPage, error) {
 	case "", "recommend":
 		start = func() dy.Pager[dy.Video] { return m.api().Feed }
 	case "picks":
-		tabID := dyPicksTab(q.Filter.Get("tab"))
+		tabs := dy.VisibleTabs(m.settings().HiddenDouyinPickTabs)
+		tabID := dyPicksTab(tabs, q.Filter.Get("tab"))
 		pageKey = fmt.Sprintf("picks:%d", tabID)
-		filters = []FilterGroup{dyPicksFilter()}
+		if strings.HasPrefix(q.Cursor, "picks:") && !strings.HasPrefix(q.Cursor, pageKey+"#") {
+			q.Cursor = "" // A hidden category's pager cannot supply the fallback category.
+		}
+		filters = []FilterGroup{dyPicksFilter(tabs)}
 		start = func() dy.Pager[dy.Video] { return m.api().Picks(tabID) }
 	case "follow":
 		if !m.signedIn() {
@@ -407,7 +429,13 @@ func (m *dyMode) selfSecUIDForFeed(ctx context.Context) (string, error) {
 		if m.account == "" && a.user.Name != "" {
 			m.account = a.user.Name
 		}
+		if m.selfAvatar == "" {
+			m.selfAvatar = a.user.Avatar
+		}
 		m.mu.Unlock()
+		if m.c != nil {
+			_ = m.keepCurrentLogin() // known now: whose it is, for the account list (#787)
+		}
 		return a.user.ID, nil
 	case <-ctx.Done():
 		return "", ctx.Err()
@@ -908,6 +936,9 @@ func (m *dyMode) authorFeed(ctx context.Context, secUID, cursor string) (FeedPag
 func (m *dyMode) Suggest(_ context.Context, q string) ([]string, error) { return m.c.Suggest(q) }
 
 func (m *dyMode) Hot(context.Context) ([]string, error) {
+	if m.settings().HideDouyinHot {
+		return nil, nil
+	}
 	hs, err := m.c.HotSearch()
 	if err != nil {
 		return nil, err
@@ -1077,10 +1108,38 @@ func (m *dyMode) Detail(ctx context.Context, q DetailQuery) (Detail, error) {
 	return shortDetail(m.e, ModeDouyin, v, m.signedIn()), nil
 }
 
+// readErr is dyErr, except that a read Douyin held back for its
+// verification, asked by this device's own page, can be passed here: the
+// app shows the verification and retries (#761). Pointing the user at a
+// desktop or the official app left them nowhere to pass it.
+func (m *dyMode) readErr(err error) error {
+	if ve, ok := errors.AsType[*dy.VerifyError](err); ok && m.e.dyPageHere() {
+		return &Error{
+			Status:  http.StatusServiceUnavailable,
+			Code:    "need_verify",
+			Message: "抖音要求先完成验证：在本机打开抖音页面完成验证后会自动重试，也可以在配对的电脑上打开 MyDouyin 刷一下抖音再试",
+			Action:  ActionCompanion,
+			Verify:  &VerifyChallenge{PageURL: dy.LoginURL, ProbeURL: ve.URL},
+		}
+	}
+	return dyErr(err)
+}
+
+// Verified is told the user passed Douyin's verification in the app's
+// page: its cookies are kept, and reads go through the page for a while,
+// as Douyin keeps holding back the client's own right after (#761).
+func (m *dyMode) Verified(context.Context) error {
+	if m.c != nil {
+		m.c.SyncCookies()
+		m.c.KeepReplyPage()
+	}
+	return nil
+}
+
 func (m *dyMode) Comments(ctx context.Context, id, cursor string) (CommentPage, error) {
 	cs, next, err := m.notes.page(ctx, "comments:"+id, cursor, func() dy.Pager[dy.Comment] { return m.c.Comments(id) })
 	if err != nil {
-		return CommentPage{}, dyErr(err)
+		return CommentPage{}, m.readErr(err)
 	}
 	out := shortComments(m.e, ModeDouyin, cs, next)
 	out.CanPost = true
@@ -1093,7 +1152,7 @@ func (m *dyMode) Comments(ctx context.Context, id, cursor string) (CommentPage, 
 func (m *dyMode) CommentReplies(ctx context.Context, id, replyID, cursor string) (CommentPage, error) {
 	cs, next, err := m.notes.page(ctx, "replies:"+id+":"+replyID, cursor, func() dy.Pager[dy.Comment] { return m.c.Replies(id, replyID) })
 	if err != nil {
-		return CommentPage{}, dyErr(err)
+		return CommentPage{}, m.readErr(err)
 	}
 	return shortComments(m.e, ModeDouyin, cs, next), nil
 }
@@ -1199,6 +1258,7 @@ func (m *dyMode) Play(ctx context.Context, scope *PlayScope, req PlayRequest) (P
 		// Let short-feed viewers opt in without fetching an entire series on every swipe.
 		s.Routes = []RouteRef{{ID: "mix:" + v.Mix.ID, Name: adaptFirst(v.Mix.Name, "合集")}}
 	}
+	resumeShort(m.e, ModeDouyin, &s)
 	s.Danmaku = DanmakuInfo{Supported: true, Mode: "vod", Endpoint: "/api/v1/danmaku?source=douyin&id=" + v.ID}
 	return s, nil
 }
@@ -1387,7 +1447,7 @@ func (m *dyMode) Auth(context.Context) AuthState {
 	m.mu.Lock()
 	acc := m.account
 	m.mu.Unlock()
-	return AuthState{SignedIn: m.signedIn(), Account: acc, CanQR: m.e.bridge != nil && m.e.bridge.Connected(), CanImport: true}
+	return AuthState{SignedIn: m.signedIn(), Account: acc, CanQR: m.e.bridge != nil && m.e.bridge.Connected(), CanImport: true, MultiAccount: true}
 }
 
 func (m *dyMode) evalQR(ctx context.Context, pageURL, js string) (WebResult, error) {
@@ -1674,6 +1734,9 @@ func (m *dyMode) confirmWebCookies(ctx context.Context, id string) (QRPoll, bool
 	if !dy.LoggedIn(cs) {
 		return QRPoll{Status: QRWaiting, Message: "正在同步抖音主站登录态…"}, true
 	}
+	if m.c != nil {
+		_ = m.keepCurrentLogin() // a second login adds an account (#787)
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if id != m.qr.id || m.now().After(m.qr.expiresAt) {
@@ -1684,7 +1747,7 @@ func (m *dyMode) confirmWebCookies(ctx context.Context, id string) (QRPoll, bool
 			return QRPoll{Status: QRFailed, Message: "无法保存抖音登录态：" + err.Error()}, true
 		}
 	}
-	m.qr, m.account, m.selfSecUID = dyQRSession{}, "", ""
+	m.qr, m.account, m.selfSecUID, m.selfAvatar = dyQRSession{}, "", "", ""
 	m.resetAuxVerify()
 	return QRPoll{Status: QRConfirmed, Message: "抖音登录成功"}, true
 }
@@ -1729,26 +1792,44 @@ func (m *dyMode) ImportAuth(_ context.Context, raw []byte) (AuthState, error) {
 	if ok, err := m.c.CheckLogin(cs); err == nil && !ok {
 		return AuthState{}, ErrNeedLogin("这份抖音 Cookie 已失效，请重新登录后再导出")
 	}
+	if dy.SessionOf(cs) != dy.SessionOf(m.c.CurrentCookies()) {
+		if err := m.keepCurrentLogin(); err != nil { // a second login adds an account (#787)
+			return AuthState{}, err
+		}
+	}
 	if err := m.c.SaveCookies(cs); err != nil {
 		return AuthState{}, err
 	}
-	acc, secUID := "", ""
+	var self dy.User
 	if u, err := m.c.Self(); err == nil {
-		acc = u.Name
-		secUID = u.ID
+		self = u
 	}
 	m.mu.Lock()
-	m.account = acc
-	m.selfSecUID = secUID
+	m.account, m.selfSecUID, m.selfAvatar = self.Name, self.ID, self.Avatar
 	m.mu.Unlock()
+	if self.ID != "" {
+		_ = m.keepCurrentLogin() // a login made here is an account to switch back to (#787)
+	}
 	m.resetAuxVerify()
-	return AuthState{SignedIn: true, Account: acc, CanImport: true}, nil
+	return AuthState{SignedIn: true, Account: self.Name, CanImport: true}, nil
 }
 
+// Logout signs the account in use out and forgets it; the first other
+// account kept, if any, takes its place, as on the desktop (#787).
 func (m *dyMode) Logout(context.Context) error {
+	list, active := m.logins()
+	if active >= 0 {
+		list = slices.Delete(list, active, active+1)
+		if err := m.c.SaveLogins(list); err != nil {
+			return err
+		}
+	}
+	if len(list) > 0 {
+		return m.useLogin(list[0])
+	}
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.account, m.selfSecUID, m.qr = "", "", dyQRSession{}
+	m.account, m.selfSecUID, m.selfAvatar, m.qr = "", "", "", dyQRSession{}
+	m.mu.Unlock()
 	m.resetAuxVerify()
 	return m.c.Logout()
 }
@@ -2172,6 +2253,17 @@ func shortComment(e *env, mode Mode, c dy.Comment) Comment {
 		ID: c.ID, Author: c.Author, Avatar: e.ImageURL(mode, c.Avatar), Text: c.Text, Images: images,
 		TimeText: when, Location: c.Place, ReplyTo: c.ReplyTo, LikeCount: int64(c.Likes), ReplyCount: int64(c.Replies),
 	}
+}
+
+// resumeShort has a short video go on where the hub says it stopped: the
+// sites keep no position, so one swiped back to or opened again from 观看历史
+// would start over (#783). A 合集 resumes only the episode it stopped in.
+func resumeShort(e *env, mode Mode, s *PlaySession) {
+	it, ok := e.hub.Get(hubSource(mode), s.ID)
+	if !ok || len(s.Episodes) > 0 && it.Episode != s.CurrentEpisodeIndex+1 {
+		return
+	}
+	s.ResumePositionSec = int(it.ResumeAt().Seconds())
 }
 
 func shortSession(e *env, mode Mode, v dy.Video, signed bool) PlaySession {

@@ -217,6 +217,7 @@ private fun ReadyRoot(vm: AppViewModel, onExit: () -> Unit) {
         }
     }
     WebLoginDialog(vm)
+    VerifyDialog(vm)
     DiagnosticsDialog(vm)
     if (sleepExpired) {
         SleepExpiredOverlay(
@@ -657,10 +658,29 @@ private fun ModalFrame(title: String, onClose: () -> Unit, content: @Composable 
 @Composable
 private fun AccountModal(vm: AppViewModel) {
     val mode = vm.accountMode
+    val isTv = LocalIsTv.current
     ModalFrame(vm.modeInfo(mode).label, vm::closeModal) {
-        val account = vm.auth.modes[mode.id]?.account.orEmpty()
-        Text(account.ifBlank { "已登录" }, color = TvColors.text)
-        PillButton("退出登录", { vm.logout(mode) })
+        val saved = vm.savedAccounts
+        if (saved.isEmpty()) {
+            val account = vm.auth.modes[mode.id]?.account.orEmpty()
+            Text(account.ifBlank { "已登录" }, color = TvColors.text)
+            PillButton("退出登录", { vm.logout(mode) })
+            return@ModalFrame
+        }
+        // Several logins kept (#758): one tap switches, 移除 forgets one, 添加账号 signs another in.
+        Text("点账号即可切换，切换后重新加载推荐与媒体库", style = MaterialTheme.typography.bodySmall, color = TvColors.textDim)
+        saved.forEach { a ->
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                PillButton(
+                    listOf(a.name, a.handle).filter { it.isNotBlank() }.distinct().joinToString(" · "),
+                    { if (!a.active) vm.switchAccount(mode, a) },
+                    selected = a.active,
+                    leading = if (a.active) "✓" else null,
+                )
+                PillButton("移除", { vm.removeAccount(mode, a) })
+            }
+        }
+        PillButton("添加账号", { vm.addAccount(mode, preferWeb = !isTv) }, leading = "+")
     }
 }
 
@@ -914,6 +934,14 @@ fun ErrorPane(vm: AppViewModel, error: dev.margbug.mydouyin.tv.core.ErrorDetail,
         StatusMessage(
             error.message.ifEmpty { "还没有添加片源" }, Modifier.fillMaxWidth().height(240.dp),
             "去片源管理", vm::openSources, autoFocus, secondLabel = "用手机添加", onSecond = vm::openPhoneRemote,
+        )
+        return
+    }
+    if (error.code == NEED_LOCAL_T3) {
+        StatusMessage(
+            error.message + "\n" + LOCAL_T3_OFFER, Modifier.fillMaxWidth().height(240.dp),
+            "本机解析 T3", { vm.enableLocalT3(retry) }, autoFocus,
+            secondLabel = "连接桌面伴侣", onSecond = { vm.showPage(Page.COMPANION) },
         )
         return
     }

@@ -198,14 +198,62 @@ enum class ChannelKind {
     @SerialName("disk") DISK,
 }
 
+/** A 抖音私信 conversation as its list shows it (#703); [lastAt] is Unix ms. */
+@Serializable
+data class DmConversation(
+    val id: String,
+    val name: String = "",
+    val avatar: String = "",
+    val group: Boolean = false,
+    val lastText: String = "",
+    val lastAt: Long = 0,
+    val unread: Int = 0,
+)
+
+@Serializable
+enum class DmKind {
+    @SerialName("text") TEXT,
+    @SerialName("tip") TIP,
+    @SerialName("sticker") STICKER,
+    @SerialName("share") SHARE,
+    @SerialName("picture") PICTURE,
+}
+
+/** One 私信: [image] a sticker's, [share] the work a share opens (#703). */
+@Serializable
+data class DmMessage(
+    val kind: DmKind = DmKind.TEXT,
+    val mine: Boolean = false,
+    val sender: String = "",
+    val senderAvatar: String = "",
+    val text: String = "",
+    val image: String = "",
+    val share: MediaCard? = null,
+    val at: Long = 0,
+)
+
+@Serializable
+data class DmInbox(val conversations: List<DmConversation> = emptyList())
+
+/** A conversation's messages, oldest first. */
+@Serializable
+data class DmThread(val conversation: DmConversation, val messages: List<DmMessage> = emptyList())
+
 @Serializable
 data class ChannelTab(val id: String, val title: String, val kind: ChannelKind = ChannelKind.SHELVES)
 
 @Serializable
-data class ChannelsResponse(val channels: List<ChannelTab> = emptyList())
+data class ChannelsResponse(
+    val channels: List<ChannelTab> = emptyList(),
+    /** Every tab, hidden ones too, for 设置 to offer; only 抖音 sends it (#753). */
+    val all: List<ChannelTab> = emptyList(),
+)
 
 @Serializable
 data class FilterOption(val value: String, val label: String)
+
+/** The Picks feed represents 全部 with an empty filter value, settings with ID 0. */
+val FilterOption.pickId: Int get() = value.ifEmpty { "0" }.toInt()
 
 @Serializable
 data class FilterGroup(val key: String, val label: String, val options: List<FilterOption> = emptyList())
@@ -239,6 +287,8 @@ data class Episode(
     val durationSec: Int = 0,
     val url: String = "",
     val extra: JsonObject = EmptyExtra,
+    /** Played through (红果 only, #773). */
+    val watched: Boolean = false,
 )
 
 @Serializable
@@ -303,6 +353,8 @@ data class PlayRequest(
     val quality: String = "",
     val extra: JsonObject = EmptyExtra,
     val audioQuality: String = "",
+    /** The language track of a dubbed YouTube video (an [PlaySession.audioTracks] id); "" is the original. */
+    val audioTrack: String = "",
 )
 
 enum class StreamType { HLS, DASH, PROGRESSIVE }
@@ -311,7 +363,13 @@ enum class StreamType { HLS, DASH, PROGRESSIVE }
 data class QualityOption(val id: String, val label: String = id, val active: Boolean = false)
 
 @Serializable
-data class RouteOption(val id: String, val name: String = id, val active: Boolean = false)
+data class RouteOption(
+    val id: String,
+    val name: String = id,
+    val active: Boolean = false,
+    /** An inactive route's list when the core sends it along, as Bili's 合集 beside 选集 (#699). */
+    val episodes: List<Episode> = emptyList(),
+)
 
 @Serializable
 enum class SubtitleFormat { @SerialName("vtt") VTT, @SerialName("srt") SRT }
@@ -363,6 +421,8 @@ data class PlaySession(
     val authorId: String = "",
     val authorAvatar: String = "",
     val cover: String = "",
+    /** The uploader's description (Bili videos, #811). */
+    val description: String = "",
     val isLive: Boolean = false,
     val isVertical: Boolean = false,
     val aspectRatio: Float = 16f / 9f,
@@ -378,6 +438,8 @@ data class PlaySession(
     val skipOutroSec: Int = 0,
     val qualities: List<QualityOption> = emptyList(),
     val audioQualities: List<QualityOption> = emptyList(),
+    /** A dubbed video's languages (YouTube), shown as 音轨 when there is more than one. */
+    val audioTracks: List<QualityOption> = emptyList(),
     val routes: List<RouteOption> = emptyList(),
     val episodes: List<Episode> = emptyList(),
     val currentEpisodeIndex: Int = 0,
@@ -455,10 +517,19 @@ data class Comment(
     val replyCount: Long = 0,
     val replies: List<CommentReply> = emptyList(),
     val images: List<String> = emptyList(),
+    val replyTo: String = "",
 )
 
 @Serializable
-data class CommentReply(val author: String = "", val text: String = "", val images: List<String> = emptyList())
+data class CommentReply(
+    val author: String = "",
+    val text: String = "",
+    val images: List<String> = emptyList(),
+    val id: String = "",
+    val avatar: String = "",
+    val replyTo: String = "",
+    val timeText: String = "",
+)
 
 @Serializable
 data class CommentPage(val items: List<Comment> = emptyList(), val nextCursor: String = "", val hasMore: Boolean = false)
@@ -629,7 +700,26 @@ data class ReadChapter(
 data class ReadProgress(val bookId: String, val itemId: String, val paragraph: Int)
 
 @Serializable
-data class AuthModeStatus(val signedIn: Boolean = false, val account: String = "", val needsLogin: Boolean = false)
+data class AuthModeStatus(
+    val signedIn: Boolean = false,
+    val account: String = "",
+    val needsLogin: Boolean = false,
+    /** The mode keeps several logins (`/auth/{mode}/accounts`); a QR login while signed in adds one. */
+    val multiAccount: Boolean = false,
+)
+
+/** One login a mode keeps (`GET /auth/{mode}/accounts`). */
+@Serializable
+data class SavedAccount(
+    val id: String,
+    val name: String = "",
+    val handle: String = "",
+    val avatar: String = "",
+    val active: Boolean = false,
+)
+
+@Serializable
+data class AccountsResponse(val accounts: List<SavedAccount> = emptyList())
 
 @Serializable
 data class AuthStatus(val modes: Map<String, AuthModeStatus> = emptyMap())
@@ -670,6 +760,13 @@ enum class VideoScaleMode(val id: String, val label: String) {
     }
 }
 
+/** Which tap pauses phone playback (internal/core TapToPause); the other tap shows or hides the controls. */
+@Serializable
+enum class TapToPause(val label: String) {
+    @SerialName("double") DOUBLE("双击暂停"),
+    @SerialName("single") SINGLE("单击暂停"),
+}
+
 /**
  * TV settings (internal/core Settings). `PUT /api/v1/settings` replaces the whole object, so every
  * field the core has must round-trip here, including ones the TV never edits ([theme], [danmakuBlock]).
@@ -683,13 +780,20 @@ data class TvSettings(
     val tvboxUseProxy: Boolean = false,
     val tvboxLocalT3: Boolean = false,
     val skipLive: Boolean = false,
-    val hideDouyinPicks: Boolean = false,
+    /** 抖音 tabs, by channel id, left out of its top bar; one always stays (#753). */
+    val hiddenDouyinChannels: List<String> = emptyList(),
+    val hiddenDouyinPickTabs: List<Int> = emptyList(),
+    val douyinPickTabs: List<FilterOption> = emptyList(),
+    /** 抖音's search shows no 热搜 (#753). */
+    val hideDouyinHot: Boolean = false,
     @SerialName("autoNext") val autoplayNext: Boolean = true,
     @SerialName("danmaku") val danmakuEnabled: Boolean = true,
     val danmakuDensity: Float = 0.6f,
     @SerialName("danmakuSize") val danmakuFontScale: Float = 1.0f,
     val danmakuOpacity: Float = 0.85f,
     val danmakuArea: Float = 0.35f,
+    /** Most rows danmaku use inside [danmakuArea]; 0 fills the area (#748). */
+    val danmakuLines: Int = 0,
     val danmakuBlock: List<String> = emptyList(),
     @SerialName("subtitles") val subtitlesEnabled: Boolean = true,
     @SerialName("subtitleBilingual") val subtitlesBilingual: Boolean = true,
@@ -702,6 +806,8 @@ data class TvSettings(
     /** The definition Douyin and TikTok videos play in unless picked in the player; "" is 智能. */
     val preferredQuality: String = "",
     val hongguoResolution: Int = 0,
+    /** The height YouTube videos start at, or the highest below it; 0 is 自动. */
+    val youtubeQuality: Int = 0,
     val biliAudioQuality: String = "",
     /** Platforms hidden by the user; always leaves at least one platform visible. */
     val hiddenModes: List<Mode> = emptyList(),
@@ -709,6 +815,9 @@ data class TvSettings(
     val newModesDisabled: Boolean = false,
     /** Platforms this installation has already seen, paired with [newModesDisabled]. */
     val knownModes: List<Mode> = emptyList(),
+    val tapToPause: TapToPause = TapToPause.DOUBLE,
+    /** A phone video keeps playing its sound after the app leaves the screen, with a media notification. */
+    val backgroundPlayback: Boolean = false,
 )
 
 @Serializable
@@ -800,11 +909,48 @@ data class ActivateCompanionResult(
     val lastSyncAt: String = "",
 )
 
+/** `GET/PUT /api/v1/webdav`: the WebDAV folder logins trade through (#779), secrets told only as set. */
+@Serializable
+data class WebDavView(
+    val url: String = "",
+    val dir: String = "",
+    val user: String = "",
+    val passwordSet: Boolean = false,
+    val passphraseSet: Boolean = false,
+)
+
+/** `PUT /api/v1/webdav`: the fields to change; null leaves one as it is. */
+@Serializable
+data class WebDavPatch(
+    val url: String? = null,
+    val dir: String? = null,
+    val user: String? = null,
+    val password: String? = null,
+    val passphrase: String? = null,
+)
+
+/** `POST /api/v1/webdav/upload` and `/restore`: the login files the folder holds, or this device took in. */
+@Serializable
+data class WebDavResult(val logins: Int = 0)
+
 @Serializable
 data class ProxyUpdate(val proxyUrl: String)
 
 @Serializable
-data class ErrorDetail(val code: String = "", val message: String = "", val action: ErrorAction = ErrorAction.NONE)
+data class ErrorDetail(
+    val code: String = "",
+    val message: String = "",
+    val action: ErrorAction = ErrorAction.NONE,
+    /** With code `need_verify`: a verification this device can show itself (#761). */
+    val verify: VerifyChallenge? = null,
+)
+
+/**
+ * A read the platform held back for its verification (internal/core/errors.go VerifyChallenge): show [pageUrl],
+ * fetch [probeUrl] from it until the answer is no longer held back, then `POST /auth/{mode}/verified` and retry.
+ */
+@Serializable
+data class VerifyChallenge(val pageUrl: String = "", val probeUrl: String = "")
 
 @Serializable
 data class ErrorBody(val error: ErrorDetail = ErrorDetail())

@@ -117,8 +117,8 @@ func TestTVDanmakuPlayer(t *testing.T) {
 	tt.Type("2023")
 	tt.Frame()
 	click("搜索弹幕")
-	waitTV(t, a, tt, "matches", func() bool { return tt.HasText("季节 · 第一集") })
-	click("季节 · 第一集")
+	waitTV(t, a, tt, "matches", func() bool { return tt.HasText("季节") && tt.HasText("第一集") })
+	click("第一集")
 	waitTV(t, a, tt, "green", func() bool { return tp.dm.selected.ID == "21" })
 	tt.Advance(time.Second)
 	green := func() int {
@@ -162,14 +162,14 @@ func TestTVDanmakuPlayer(t *testing.T) {
 	}
 	click("选择弹幕")
 	click("关闭弹幕")
-	if !a.dmOff || green() != 0 {
+	if !a.dmHidden(modeTVBox) || green() != 0 {
 		t.Fatal("toggle did not hide bullets")
 	}
 	click("开启弹幕")
 	if green() == 0 {
 		t.Fatal("toggle did not restore bullets")
 	}
-	click("季节 · 第二集")
+	click("第二集")
 	waitTV(t, a, tt, "red", func() bool { return tp.dm.selected.ID == "22" })
 	tt.Advance(time.Second)
 	if green() != 0 || tp.dm.bullets[0].Text != "RED" {
@@ -182,7 +182,7 @@ func TestTVDanmakuPlayer(t *testing.T) {
 	}
 	click("加载弹幕直链")
 	waitTV(t, a, tt, "feed error", func() bool { return tt.HasText("弹幕源请求失败") })
-	click("季节 · 第三集")
+	click("第三集")
 	select {
 	case <-started:
 	case <-time.After(2 * time.Second):

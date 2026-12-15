@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
@@ -45,10 +46,12 @@ import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -61,8 +64,11 @@ import dev.margbug.mydouyin.tv.core.Episode
 import dev.margbug.mydouyin.tv.core.InteractAction
 import dev.margbug.mydouyin.tv.core.MediaCard
 import dev.margbug.mydouyin.tv.core.Mode
+import dev.margbug.mydouyin.tv.core.Route
 import dev.margbug.mydouyin.tv.core.creatorAuthorId
 import dev.margbug.mydouyin.tv.image.downloadCover
+import dev.margbug.mydouyin.tv.player.shareIntent
+import dev.margbug.mydouyin.tv.player.shareUrl
 import dev.margbug.mydouyin.tv.remote.KeyInput
 import dev.margbug.mydouyin.tv.remote.KeyPhase
 import dev.margbug.mydouyin.tv.remote.RemoteKey
@@ -74,6 +80,7 @@ import dev.margbug.mydouyin.tv.ui.Load
 import dev.margbug.mydouyin.tv.ui.LocalCoverUrl
 import dev.margbug.mydouyin.tv.ui.MediaCardView
 import dev.margbug.mydouyin.tv.ui.StatusMessage
+import dev.margbug.mydouyin.tv.ui.WATCHED_LABEL
 import dev.margbug.mydouyin.tv.ui.buildDetailEpisodeGroups
 import dev.margbug.mydouyin.tv.ui.formatTime
 import dev.margbug.mydouyin.tv.ui.reservationOnly
@@ -277,6 +284,20 @@ internal fun PhoneDetailScreen(
                         )
                     }
                 }
+                val shareLink = shareUrl(card.source, card.id)
+                if (shareLink != null) {
+                    val context = LocalContext.current
+                    PhoneIconButton(
+                        icon = PhoneIcons.Share,
+                        contentDescription = "分享",
+                        onClick = { runCatching { context.startActivity(shareIntent(card.title, shareLink)) } },
+                        size = 40.dp,
+                        iconSize = 19.dp,
+                        containerColor = Color(0x73000000),
+                        borderColor = Color(0x33FFFFFF),
+                        tint = Color.White,
+                    )
+                }
                 if (card.cover.isNotBlank()) {
                     PhoneIconButton(
                         icon = PhoneIcons.Download,
@@ -421,7 +442,9 @@ private fun LazyListScope.phoneDetailBody(
     episodesReversed: Boolean,
     onToggleEpisodeOrder: () -> Unit,
 ) {
-    val route = det.routes.firstOrNull { it.id == ui.routeId } ?: det.routes.firstOrNull()
+    val collectionRoute = biliCollectionRoute(card, det)
+    val routes = if (collectionRoute == null) det.routes else det.routes - collectionRoute
+    val route = routes.firstOrNull { it.id == ui.routeId } ?: routes.firstOrNull()
     val episodes = route?.episodes.orEmpty()
     val resumeEp = episodes.firstOrNull { it.index == det.resumeEpisodeIndex }
     val source = card.source
@@ -648,7 +671,7 @@ private fun LazyListScope.phoneDetailBody(
     }
 
     // 播放线路 horizontal PhoneChip selector
-    if (det.routes.size > 1) {
+    if (routes.size > 1) {
         item("routes") {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 DetailSectionHeader(
@@ -659,7 +682,7 @@ private fun LazyListScope.phoneDetailBody(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     contentPadding = PaddingValues(horizontal = 16.dp),
                 ) {
-                    itemsIndexed(det.routes, key = { i, r -> "${r.id}:$i" }) { _, r ->
+                    itemsIndexed(routes, key = { i, r -> "${r.id}:$i" }) { _, r ->
                         PhoneChip(
                             label = "${r.name.ifEmpty { r.id }} (${r.episodes.size})",
                             selected = r.id == route?.id,
@@ -760,6 +783,14 @@ private fun LazyListScope.phoneDetailBody(
         }
     }
 
+    if (collectionRoute != null) {
+        item("bili_collection") {
+            BiliCollectionSection(collectionRoute, playingId = (det.card ?: card).id) { ep ->
+                vm.playFromDetail(ep.index, resume = false, routeId = collectionRoute.id)
+            }
+        }
+    }
+
     // 相关作品 horizontal LazyRow
     if (det.related.isNotEmpty()) {
         item("related") {
@@ -811,8 +842,17 @@ private fun PhoneEpisodeTile(
     val tokens = MyDouyinColors.current
     val accent = LocalAccent.current
     val shape = RoundedCornerShape(MyDouyinRadius.tile)
-    val bg = if (active) accent.copy(alpha = 0.24f) else Color(0x16FFFFFF)
-    val border = if (active) accent.copy(alpha = 0.72f) else Color(0x1EFFFFFF)
+    val watched = episode.watched && !active
+    val bg = when {
+        active -> accent.copy(alpha = 0.24f)
+        watched -> accent.copy(alpha = 0.10f)
+        else -> Color(0x16FFFFFF)
+    }
+    val border = when {
+        active -> accent.copy(alpha = 0.72f)
+        watched -> accent.copy(alpha = 0.32f)
+        else -> Color(0x1EFFFFFF)
+    }
     val fullTitle = episode.title.ifEmpty { "第${episode.index + 1}集" }
     val compactLabel = compactEpisodeTileLabel(episode)
     Box(
@@ -824,6 +864,7 @@ private fun PhoneEpisodeTile(
             .semantics {
                 contentDescription = fullTitle
                 selected = active
+                if (episode.watched) stateDescription = WATCHED_LABEL
             }
             .clickable(role = Role.Button, onClick = onClick)
             .padding(horizontal = 4.dp),
@@ -836,7 +877,7 @@ private fun PhoneEpisodeTile(
                 fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
                 fontFeatureSettings = "tnum",
             ),
-            color = if (active) accent else tokens.textPrimary,
+            color = if (active || watched) accent else tokens.textPrimary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -913,6 +954,57 @@ private fun PhoneChapterRow(
                     .background(accent.copy(alpha = 0.16f))
                     .padding(horizontal = 8.dp, vertical = 2.dp),
             )
+        }
+    }
+}
+
+/** Bili's 合集 route (#699): it gets its own section, so the 线路 chips and 选集 keep only the 分P. */
+private fun biliCollectionRoute(card: MediaCard, det: Detail): Route? =
+    det.routes.firstOrNull { it.id == "season" && it.episodes.size > 1 }?.takeIf { card.source == Mode.BILI }
+
+/** 合集 · title · count, then every video in it, the one on this page marked and scrolled into view. */
+@Composable
+private fun BiliCollectionSection(route: Route, playingId: String, onPlay: (Episode) -> Unit) {
+    val tokens = MyDouyinColors.current
+    val accent = LocalAccent.current
+    val playing = route.episodes.indexOfFirst { it.id == playingId }
+    val list = rememberLazyListState(initialFirstVisibleItemIndex = playing.coerceAtLeast(0))
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        val title = route.name.removePrefix("合集·").takeIf { it != route.name && it.isNotBlank() }
+        DetailSectionHeader(
+            listOfNotNull("合集", title, "共 ${route.episodes.size} 个").joinToString(" · "),
+            Modifier.padding(horizontal = 16.dp),
+        )
+        LazyRow(state = list, horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(horizontal = 16.dp)) {
+            itemsIndexed(route.episodes, key = { i, ep -> "collection:${ep.id}:$i" }) { i, ep ->
+                val here = i == playing
+                val shape = RoundedCornerShape(MyDouyinRadius.tile)
+                Column(
+                    Modifier
+                        .width(168.dp)
+                        .clip(shape)
+                        .background(if (here) accent.copy(alpha = 0.24f) else Color(0x16FFFFFF))
+                        .border(1.dp, if (here) accent.copy(alpha = 0.72f) else Color(0x1EFFFFFF), shape)
+                        .semantics { selected = here }
+                        .clickable(role = Role.Button) { onPlay(ep) }
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        if (here) "${i + 1} · 正在看" else "${i + 1}",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                        color = if (here) accent else tokens.textTertiary,
+                    )
+                    Text(
+                        ep.title.ifEmpty { "第${i + 1}个" },
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
+                        color = tokens.textPrimary,
+                        maxLines = 2,
+                        minLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
         }
     }
 }

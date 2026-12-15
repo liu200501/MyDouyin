@@ -33,12 +33,13 @@ func stub(title string, n int) *page {
 	return p
 }
 
-// withRoots gives a the two roots, its first page standing for 推荐, and
-// 精选 a grid of n videos.
+// withRoots gives a the roots, its first page standing for 推荐, 精选 a grid
+// of n videos, and 引力场, the 默认首页 unless the settings pick another.
 func withRoots(a *app) *app {
 	a.feed = a.pages[0]
 	a.picks = stub("精选", 3)
 	a.picks.grid = true
+	a.home = &page{title: "引力场", grid: true}
 	return a
 }
 
@@ -861,16 +862,22 @@ func TestControlBar(t *testing.T) {
 	a := withRoots(&app{pages: []*page{p}})
 	a.setSpeed(a.mode, 1)
 	tt := newTester(a)
-	tt.Frame() // the bar learns the widths of its groups in its first frame
+	tt.Frame()
 	for _, name := range []string{"弹幕", "连播", "清屏"} {
+		if name == "连播" {
+			openBarMore(t, tt)
+		}
 		if err := tt.Click(name); err != nil {
 			t.Fatal(name, err)
 		}
 		tt.Frame()
 	}
-	if !a.dmOff || !a.autoNext || !a.clear || a.paused || tt.HasText("听抖音") || tt.HasText("@作者") {
-		t.Fatalf("after the switches: dmOff %v autoNext %v clear %v paused %v: %q", a.dmOff, a.autoNext, a.clear, a.paused, tt.Texts())
+	if !a.dmHidden(modeDouyin) || !a.autoNext || !a.clear || a.paused || tt.HasText("听抖音") || tt.HasText("@作者") {
+		t.Fatalf("after the switches: dmOff %v autoNext %v clear %v paused %v: %q", a.dmHidden(modeDouyin), a.autoNext, a.clear, a.paused, tt.Texts())
 	}
+	tt.Move(500, 735)
+	tt.Advance(300 * time.Millisecond)
+	openBarMore(t, tt)
 	tt.Click("清屏")
 	tt.Frame()
 	if a.clear || !tt.HasText("听抖音") {
@@ -1079,11 +1086,6 @@ func TestDanmakuLayerPaintsWithoutBuildingTheView(t *testing.T) {
 	tt.Frame()
 	if ink() == 0 || tt.FramePending() {
 		t.Fatalf("paused: %d white pixels, frame pending %v", ink(), tt.FramePending())
-	}
-	a.dmOff = true
-	tt.Frame()
-	if ink() != 0 {
-		t.Fatalf("turned off: %d white pixels", ink())
 	}
 }
 
@@ -2375,7 +2377,8 @@ func TestSharePanel(t *testing.T) {
 	a := withRoots(&app{pages: []*page{p}, posted: make(chan func(), 8),
 		follows: []dy.User{{ID: "z", Name: "只关注没聊过"}}})
 	a.friendsToShare = func() ([]dy.Sharee, error) {
-		return []dy.Sharee{{ID: "a", Name: "甲"}, {ID: "b", Name: "乙 丙"}, {ID: "77", Name: "羽毛球群", Group: true}}, nil
+		return []dy.Sharee{{ID: "a", Name: "甲"}, {ID: "b", Name: "乙 丙"}, {ID: "77", Name: "羽毛球群", Group: true},
+			{ID: "w", Name: "老王", Nickname: "✨Wang_88"}}, nil
 	}
 	answer := make(chan error)
 	var sent []string
@@ -2399,9 +2402,9 @@ func TestSharePanel(t *testing.T) {
 	if !tt.HasText("载入中…") {
 		t.Fatalf("before the friends come: %q", tt.Texts())
 	}
-	waitFor(t, a, tt, func() bool { return len(a.shareFriends) == 3 })
+	waitFor(t, a, tt, func() bool { return len(a.shareFriends) == 4 })
 	tt.Frame()
-	if tt.HasText("只关注没聊过") || !tt.HasText("甲") || !tt.HasText("乙 丙") || !tt.HasText("分享给朋友") || !tt.HasText("羽毛球群") || !tt.HasText("群聊") {
+	if tt.HasText("✨Wang_88") || !tt.HasText("老王") || tt.HasText("只关注没聊过") || !tt.HasText("甲") || !tt.HasText("乙 丙") || !tt.HasText("分享给朋友") || !tt.HasText("羽毛球群") || !tt.HasText("群聊") {
 		t.Fatalf("panel shows %q", tt.Texts())
 	}
 	tt.Click("搜索朋友")
@@ -2439,6 +2442,16 @@ func TestSharePanel(t *testing.T) {
 	waitFor(t, a, tt, func() bool { return a.shared["42|a"] == "done" })
 	if len(sent) != 3 || sent[2] != "42 甲" {
 		t.Fatalf("tried again: sent %q", sent)
+	}
+	// A friend the user gave a remark is found by it or by their nickname,
+	// and shown by the remark (#830).
+	for _, q := range []string{"老王", "wang"} {
+		a.shareQuery = q
+		tt.Frame()
+		_, other := tt.Find("分享给甲")
+		if _, ok := tt.Find("分享给老王"); !ok || other || tt.HasText("✨Wang_88") {
+			t.Fatalf("searching %q: %q", q, tt.Texts())
+		}
 	}
 }
 
@@ -2610,7 +2623,7 @@ func TestBarExtras(t *testing.T) {
 		sent = append(sent, "dm "+id+" "+text)
 		return <-answer
 	}
-	tt := newTesterSized(a, 1400, 820)
+	tt := newTesterSized(a, 1700, 820)
 	if err := tt.Click("稍后再看"); err != nil {
 		t.Fatal(err)
 	}

@@ -32,6 +32,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -53,6 +54,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -63,12 +65,17 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
+import dev.margbug.mydouyin.tv.R
 import dev.margbug.mydouyin.tv.core.Mode
+import dev.margbug.mydouyin.tv.core.TapToPause
 import dev.margbug.mydouyin.tv.core.TvSettings
 import dev.margbug.mydouyin.tv.core.TvUpdate
 import dev.margbug.mydouyin.tv.core.VideoScaleMode
 import dev.margbug.mydouyin.tv.core.WebLoginSite
+import dev.margbug.mydouyin.tv.core.pickId
+import dev.margbug.mydouyin.tv.player.DANMAKU_LINES
 import dev.margbug.mydouyin.tv.player.PlaybackController
+import dev.margbug.mydouyin.tv.player.danmakuLinesLabel
 import dev.margbug.mydouyin.tv.ui.AppViewModel
 import dev.margbug.mydouyin.tv.ui.ModeGroup
 import dev.margbug.mydouyin.tv.ui.ModeIcon
@@ -92,6 +99,7 @@ import dev.margbug.mydouyin.tv.ui.designsystem.PhoneSwitch
 import dev.margbug.mydouyin.tv.ui.modeSupportsQrLogin
 import dev.margbug.mydouyin.tv.ui.nextBiliAudioTier
 import dev.margbug.mydouyin.tv.ui.nextDefaultMode
+import dev.margbug.mydouyin.tv.ui.nextYouTubeQuality
 import dev.margbug.mydouyin.tv.ui.plainNotes
 import dev.margbug.mydouyin.tv.ui.platformSettingsVisibility
 import dev.margbug.mydouyin.tv.ui.release
@@ -100,6 +108,7 @@ import dev.margbug.mydouyin.tv.ui.sleepTimerSettingsSummary
 import dev.margbug.mydouyin.tv.ui.theme.AppThemeMode
 import dev.margbug.mydouyin.tv.ui.theme.LocalAccent
 import dev.margbug.mydouyin.tv.ui.tvboxProxySummary
+import dev.margbug.mydouyin.tv.ui.youtubeQualityLabel
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -163,6 +172,7 @@ internal fun PhoneSettingsScreen(vm: AppViewModel) {
 
     var danmakuExpanded by rememberSaveable { mutableStateOf(false) }
     var visibilityExpanded by rememberSaveable { mutableStateOf(false) }
+    var picksExpanded by rememberSaveable { mutableStateOf(false) }
     var draftProxy by remember(s.proxyUrl) { mutableStateOf(s.proxyUrl) }
     var proxyFocused by remember { mutableStateOf(false) }
 
@@ -377,6 +387,23 @@ internal fun PhoneSettingsScreen(vm: AppViewModel) {
                     },
                 )
                 PhoneHairlineDivider()
+                SettingsValueRow(
+                    icon = PhoneIcons.Pause,
+                    iconTint = Color(0xFFEC4899),
+                    title = "暂停手势",
+                    value = s.tapToPause.label,
+                    onClick = { set { it.copy(tapToPause = cycleOption(TapToPause.entries, it.tapToPause)) } },
+                )
+                PhoneHairlineDivider()
+                SettingsSwitchRow(
+                    icon = PhoneIcons.Headphones,
+                    iconTint = Color(0xFF14B8A6),
+                    title = "后台播放",
+                    subtitle = "离开应用或锁屏后继续播放声音，通知栏可暂停和切换",
+                    checked = s.backgroundPlayback,
+                    onCheckedChange = { checked -> set { it.copy(backgroundPlayback = checked) } },
+                )
+                PhoneHairlineDivider()
                 SettingsSwitchRow(
                     icon = PhoneIcons.SkipForward,
                     iconTint = Color(0xFF0A84FF),
@@ -516,6 +543,16 @@ internal fun PhoneSettingsScreen(vm: AppViewModel) {
                                 if (abs(next - s.danmakuArea) >= 0.001f) {
                                     set { it.copy(danmakuArea = next) }
                                 }
+                            },
+                        )
+                        SettingsSliderRow(
+                            title = "最多行数",
+                            valueLabel = danmakuLinesLabel(s.danmakuLines),
+                            normalizedValue = DANMAKU_LINES.indexOf(s.danmakuLines).coerceAtLeast(0).toFloat() / DANMAKU_LINES.lastIndex,
+                            enabled = s.danmakuEnabled,
+                            onNormalizedChange = { norm ->
+                                val next = DANMAKU_LINES[(norm * DANMAKU_LINES.lastIndex).roundToInt()]
+                                if (next != s.danmakuLines) set { it.copy(danmakuLines = next) }
                             },
                         )
 
@@ -721,15 +758,67 @@ internal fun PhoneSettingsScreen(vm: AppViewModel) {
                         onCheckedChange = { checked -> set { it.copy(skipLive = checked) } },
                     )
                 }
-                if (vis.showDouyinPicks) {
+                if (vis.showShortVideoQuality) {
+                    PhoneHairlineDivider()
+                    SettingsValueRow(
+                        icon = PhoneIcons.Grid,
+                        iconTint = Color(0xFFFE2C55),
+                        title = "短视频封面大小",
+                        subtitle = "手机上浏览抖音等竖版视频列表时",
+                        value = if (vm.shortCoversLarge) "大图（2 列）" else "紧凑（3 列）",
+                        onClick = vm::toggleShortCoversSize,
+                    )
+                }
+                if (vis.showDouyinOptions) {
+                    LaunchedEffect(Unit) { vm.loadDouyinChannelCatalog() }
                     PhoneHairlineDivider()
                     SettingsSwitchRow(
-                        icon = PhoneIcons.Star,
+                        icon = PhoneIcons.Search,
                         iconTint = Color(0xFFFE2C55),
-                        title = "抖音「精选」栏目",
-                        checked = !s.hideDouyinPicks,
-                        onCheckedChange = { enabled -> set { it.copy(hideDouyinPicks = !enabled) } },
+                        title = "隐藏抖音热搜",
+                        checked = s.hideDouyinHot,
+                        onCheckedChange = { hide -> set { it.copy(hideDouyinHot = hide) } },
                     )
+                    vm.douyinChannelCatalog.forEach { tab ->
+                        PhoneHairlineDivider()
+                        SettingsSwitchRow(
+                            icon = PhoneIcons.Star,
+                            iconTint = Color(0xFFFE2C55),
+                            title = "抖音「${tab.title}」栏目",
+                            checked = tab.id !in s.hiddenDouyinChannels,
+                            onCheckedChange = { vm.toggleDouyinChannel(tab.id) },
+                        )
+                    }
+                    if (s.douyinPickTabs.isNotEmpty()) {
+                        PhoneHairlineDivider()
+                        SettingsValueRow(
+                            icon = PhoneIcons.Star,
+                            iconTint = Color(0xFFFE2C55),
+                            title = stringResource(R.string.pick_tabs_manage),
+                            value = stringResource(if (picksExpanded) R.string.pick_tabs_collapse else R.string.pick_tabs_expand),
+                            onClick = { picksExpanded = !picksExpanded },
+                        )
+                        if (picksExpanded) {
+                            PhoneHairlineDivider()
+                            SettingsValueRow(
+                                icon = PhoneIcons.Star,
+                                iconTint = Color(0xFFFE2C55),
+                                title = stringResource(R.string.pick_tabs_reset),
+                                value = "",
+                                onClick = { set { it.copy(hiddenDouyinPickTabs = emptyList()) } },
+                            )
+                            s.douyinPickTabs.forEach { tab ->
+                                PhoneHairlineDivider()
+                                SettingsSwitchRow(
+                                    icon = PhoneIcons.Star,
+                                    iconTint = Color(0xFFFE2C55),
+                                    title = tab.label,
+                                    checked = tab.pickId !in s.hiddenDouyinPickTabs,
+                                    onCheckedChange = { vm.toggleDouyinPickTab(tab.pickId) },
+                                )
+                            }
+                        }
+                    }
                 }
                 if (vis.showTikTokRegion) {
                     PhoneHairlineDivider()
@@ -765,6 +854,27 @@ internal fun PhoneSettingsScreen(vm: AppViewModel) {
                         onClick = {
                             set { it.copy(biliAudioQuality = nextBiliAudioTier(it.biliAudioQuality)) }
                         },
+                    )
+                }
+                if (Mode.YOUTUBE !in hidden) {
+                    PhoneHairlineDivider()
+                    SettingsValueRow(
+                        icon = PhoneIcons.Play,
+                        iconTint = Color(0xFFFF0033),
+                        title = "YouTube 默认画质",
+                        subtitle = "无该档时取不超过它的最高画质",
+                        value = youtubeQualityLabel(s.youtubeQuality),
+                        onClick = {
+                            set { it.copy(youtubeQuality = nextYouTubeQuality(it.youtubeQuality)) }
+                        },
+                    )
+                    PhoneHairlineDivider()
+                    SettingsValueRow(
+                        icon = if (vm.youtubeList) PhoneIcons.ListIcon else PhoneIcons.Grid,
+                        iconTint = Color(0xFFFF0033),
+                        title = "YouTube 浏览布局",
+                        value = if (vm.youtubeList) "单列列表" else "网格",
+                        onClick = vm::toggleYouTubeLayout,
                     )
                 }
 
@@ -1257,12 +1367,13 @@ private val SAMPLE_DANMAKU_LINES = listOf(
 private fun DanmakuCinemaPreview(settings: TvSettings) {
     val areaFraction = settings.danmakuArea.coerceIn(0.25f, 1f)
     val opacity = settings.danmakuOpacity.coerceIn(0.2f, 1f)
-    val maxTracks = when {
+    val areaTracks = when {
         areaFraction <= 0.30f -> 2
         areaFraction <= 0.45f -> 3
         areaFraction <= 0.72f -> 4
         else -> 5
     }
+    val maxTracks = if (settings.danmakuLines > 0) minOf(areaTracks, settings.danmakuLines) else areaTracks
     val visibleCount = (maxTracks * settings.danmakuDensity.coerceIn(0.1f, 1f))
         .roundToInt()
         .coerceIn(1, SAMPLE_DANMAKU_LINES.size)
