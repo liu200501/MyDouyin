@@ -1523,6 +1523,9 @@ func (a *app) windowButtonsInset(c *ui.Context, pad float32) (left, right float3
 	}
 	bar := c.TitleBar()
 	rightInset := bar.Right
+	if a.customWindowControls() {
+		rightInset = windowControlsW
+	}
 	if a.splitHorizontal() {
 		rightInset = 0
 	}

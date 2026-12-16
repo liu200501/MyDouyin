@@ -236,6 +236,7 @@ func (a *app) applyThemeSource() {
 	default:
 		mygo.Theme.SetSource(mygo.ThemeSystem)
 	}
+	applyWindowBorder(a.win)
 }
 
 func (a *app) toggleOrbitTheme() {
