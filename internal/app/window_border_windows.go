@@ -12,10 +12,12 @@ import (
 
 var (
 	procDwmSetWindowAttribute  = windows.NewLazySystemDLL("dwmapi.dll").NewProc("DwmSetWindowAttribute")
+	procDwmGetWindowAttribute  = windows.NewLazySystemDLL("dwmapi.dll").NewProc("DwmGetWindowAttribute")
 	procSetWindowLongPtrW      = windows.NewLazySystemDLL("user32.dll").NewProc("SetWindowLongPtrW")
 	procCallWindowProcW        = windows.NewLazySystemDLL("user32.dll").NewProc("CallWindowProcW")
 	procGetWindowLongPtrW      = windows.NewLazySystemDLL("user32.dll").NewProc("GetWindowLongPtrW")
 	procIsZoomed               = windows.NewLazySystemDLL("user32.dll").NewProc("IsZoomed")
+	procGetWindowRect          = windows.NewLazySystemDLL("user32.dll").NewProc("GetWindowRect")
 	procScreenToClient         = windows.NewLazySystemDLL("user32.dll").NewProc("ScreenToClient")
 	procGetClientRect          = windows.NewLazySystemDLL("user32.dll").NewProc("GetClientRect")
 	procSetWindowPosW          = windows.NewLazySystemDLL("user32.dll").NewProc("SetWindowPos")
@@ -30,6 +32,7 @@ var (
 const (
 	dwmwaWindowCornerPreference = 33
 	dwmwaBorderColor            = 34
+	dwmwaExtendedFrameBounds    = 9
 	dwmColorNone                = 0xFFFFFFFE
 	dwmwcpDoNotRound            = 1
 
@@ -41,7 +44,6 @@ const (
 	wmSetCursor       = 0x0020
 	wmNCLButtonDown   = 0x00A1
 	wmNCLButtonDblClk = 0x00A3
-	windowBorderPx    = 1
 
 	swpNoSize       = 0x0001
 	swpNoMove       = 0x0002
@@ -77,23 +79,49 @@ var (
 	surfaceClientProcPtr = syscall.NewCallback(surfaceClientProc)
 )
 
-// windowClientAreaProc gives a frameless resizable Windows 11 window the whole
-// visible frame as its client area. DefWindowProc keeps one pixel of the
-// left, right and bottom borders outside the client area; with DWM's border
-// removed and the corners square, that pixel showed as a transparent gap.
+// windowClientAreaProc gives a frameless resizable Windows 11 window the
+// visible frame as its client area. DefWindowProc keeps the resize border
+// inside the window rectangle, which DWM hides outside the visible frame;
+// with DWM's border removed and the corners square, the difference showed as
+// a transparent gap. The gap depends on the display's DPI (2px at 125%), so
+// the client rect is matched to DWM's extended frame bounds rather than
+// moved by a fixed pixel count.
 func windowClientAreaProc(hwnd, msg, wp, lp uintptr) uintptr {
+	var proposed winRect
+	adjust := msg == wmNCCalcSize && wp != 0 && lp != 0 && windowClientAreaHooked == hwnd
+	if adjust {
+		proposed = *(*winRect)(unsafe.Pointer(lp))
+	}
 	r, _, _ := procCallWindowProcW.Call(windowClientAreaOldProc, hwnd, msg, wp, lp)
-	if msg == wmNCCalcSize && wp != 0 && lp != 0 && windowClientAreaHooked == hwnd {
+	if adjust {
 		if zoomed, _, _ := procIsZoomed.Call(hwnd); zoomed == 0 {
 			if style, _, _ := procGetWindowLongPtrW.Call(hwnd, gwlStyle); uintptr(style)&wsThickFrame != 0 {
-				p := (*struct{ Left, Top, Right, Bottom int32 })(unsafe.Pointer(lp))
-				p.Left -= windowBorderPx
-				p.Right += windowBorderPx
-				p.Bottom += windowBorderPx
+				l, t, rt, b := windowVisibleInsets(hwnd)
+				p := (*winRect)(unsafe.Pointer(lp))
+				p.Left = proposed.Left + l
+				p.Top = proposed.Top + t
+				p.Right = proposed.Right - rt
+				p.Bottom = proposed.Bottom - b
 			}
 		}
 	}
 	return r
+}
+
+// windowVisibleInsets returns how far DWM's extended frame bounds sit inside
+// the window rectangle on each side.
+func windowVisibleInsets(hwnd uintptr) (left, top, right, bottom int32) {
+	var wr, er winRect
+	procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&wr)))
+	hr, _, _ := procDwmGetWindowAttribute.Call(hwnd, dwmwaExtendedFrameBounds, uintptr(unsafe.Pointer(&er)), unsafe.Sizeof(er))
+	if hr != 0 {
+		return 0, 0, 0, 0
+	}
+	left = max(0, er.Left-wr.Left)
+	top = max(0, er.Top-wr.Top)
+	right = max(0, wr.Right-er.Right)
+	bottom = max(0, wr.Bottom-er.Bottom)
+	return left, top, right, bottom
 }
 
 // surfaceClientProc restores resizing along the window's left, right and
