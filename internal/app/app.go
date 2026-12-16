@@ -6401,6 +6401,7 @@ func Run() error {
 		a.win.OnClosed(a.shutdownBeforeDestroy)
 		a.win.OnLeaveFullScreen(func() {
 			a.syncAlwaysOnTop()
+			applyWindowBorder(a.win)
 		})
 		switch a.mode {
 		case modeHongguo:
