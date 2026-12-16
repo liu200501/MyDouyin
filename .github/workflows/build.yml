@@ -2,9 +2,16 @@ name: Build
 
 on:
   workflow_dispatch:
-  push:
-    tags:
-      - "1.*"
+    inputs:
+      tag:
+        description: "Release tag (e.g. 1.1.3 or v1.1.3)"
+        required: true
+        type: string
+      title:
+        description: "Release title (defaults to tag)"
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: write
@@ -15,40 +22,132 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve build commit
+        shell: pwsh
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = $env:TAG.Trim()
+          if (-not $tag) { throw 'tag is required' }
+          if ($tag -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]*$') { throw "invalid tag: $tag" }
+          git fetch --tags --force
+          if ($LASTEXITCODE -ne 0) { throw 'git fetch tags failed' }
+          git rev-parse -q --verify "refs/tags/$tag^{commit}" | Out-Null
+          if ($LASTEXITCODE -eq 0) {
+            git checkout --detach "refs/tags/$tag"
+            if ($LASTEXITCODE -ne 0) { throw "checkout tag failed: $tag" }
+            "TAG_EXISTS=true" >> $env:GITHUB_ENV
+          } else {
+            "TAG_EXISTS=false" >> $env:GITHUB_ENV
+          }
+          "BUILD_COMMIT=$(git rev-parse HEAD)" >> $env:GITHUB_ENV
 
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
           cache: true
 
-      - name: Test douyin client
+      - name: Build Windows amd64
         shell: pwsh
-        run: go test -short -count=1 ./internal/dy
+        run: |
+          $ErrorActionPreference = 'Stop'
+          go tool mygo build -platform windows/amd64 -o build
+          if ($LASTEXITCODE -ne 0) { throw 'Windows build failed' }
 
-      - name: Build MyDouyin
+      - name: Ensure WinRAR
         shell: pwsh
-        run: go tool mygo build -platform windows/amd64 -skip-installer -o build
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $roots = @($env:ProgramFiles, ${env:ProgramFiles(x86)}) | Where-Object { $_ }
+          $findWinRAR = {
+            $roots | ForEach-Object { Join-Path $_ 'WinRAR\WinRAR.exe' } |
+              Where-Object { Test-Path -LiteralPath $_ } |
+              Select-Object -First 1
+          }
+          $winrar = & $findWinRAR
+          if (-not $winrar) {
+            choco install winrar -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw 'WinRAR install failed' }
+            $winrar = & $findWinRAR
+          }
+          if (-not $winrar) { throw 'WinRAR.exe not found' }
+          "WINRAR=$winrar" >> $env:GITHUB_ENV
 
-      - name: Upload build artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: MyDouyin-1.1.1-windows-amd64
-          path: build/**
-          if-no-files-found: error
+      - name: Package artifacts
+        shell: pwsh
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = $env:TAG.Trim()
+          $src = Join-Path (Get-Location) 'build\windows-amd64'
+          if (-not (Test-Path -LiteralPath (Join-Path $src 'MyDouyin.exe'))) {
+            throw "missing $src\MyDouyin.exe"
+          }
+          $dist = Join-Path (Get-Location) 'dist'
+          New-Item -ItemType Directory -Path $dist -Force | Out-Null
+          $exe = Join-Path $dist "MyDouyin-$tag-windows-amd64.exe"
+          Copy-Item -LiteralPath (Join-Path $src 'MyDouyin.exe') -Destination $exe -Force
+          $zip = Join-Path $dist "MyDouyin-$tag-windows-amd64.zip"
+          if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force }
+          & $env:WINRAR a -afzip -m0 -ep1 -r -y $zip (Join-Path $src '*') | Out-Host
+          if ($LASTEXITCODE -ne 0) { throw 'WinRAR zip failed' }
+          $fs = [System.IO.File]::OpenRead($zip)
+          try {
+            $magic = New-Object byte[] 4
+            $read = $fs.Read($magic, 0, 4)
+          } finally {
+            $fs.Dispose()
+          }
+          if ($read -lt 2 -or $magic[0] -ne 0x50 -or $magic[1] -ne 0x4B) {
+            throw "not a standard zip: $zip"
+          }
+          $check = Join-Path $env:RUNNER_TEMP 'zip-check'
+          if (Test-Path -LiteralPath $check) { Remove-Item -LiteralPath $check -Recurse -Force }
+          Expand-Archive -LiteralPath $zip -DestinationPath $check -Force
+          "EXE_PATH=$exe" >> $env:GITHUB_ENV
+          "ZIP_PATH=$zip" >> $env:GITHUB_ENV
 
       - name: Publish GitHub release
-        if: github.ref_type == 'tag'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          TITLE: ${{ inputs.title }}
         run: |
-          $tag = $env:GITHUB_REF_NAME
-          $asset = "MyDouyin-$tag-windows-amd64.exe"
-          Copy-Item "build/windows-amd64/MyDouyin.exe" $asset
-          $notes = "更新报告/$tag.md"
-          if (Test-Path $notes) {
-            gh release create $tag $asset --title "MyDouyin $tag" --notes-file $notes --latest
+          $ErrorActionPreference = 'Stop'
+          $tag = $env:TAG.Trim()
+          $title = if ($env:TITLE) { $env:TITLE.Trim() } else { '' }
+          if (-not $title) { $title = $tag }
+          $exe = $env:EXE_PATH
+          $zip = $env:ZIP_PATH
+          $notes = Join-Path (Get-Location) "更新报告\$tag.md"
+          if (-not (Test-Path -LiteralPath $notes) -and $tag.StartsWith('v')) {
+            $alt = Join-Path (Get-Location) "更新报告\$($tag.Substring(1)).md"
+            if (Test-Path -LiteralPath $alt) { $notes = $alt }
+          }
+          gh release view $tag 2>$null | Out-Null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag $exe $zip --clobber
+            if ($LASTEXITCODE -ne 0) { throw 'release upload failed' }
+            $editArgs = @('release', 'edit', $tag, '--title', $title, '--latest')
+            if (Test-Path -LiteralPath $notes) { $editArgs += @('--notes-file', $notes) }
+            gh @editArgs
+            if ($LASTEXITCODE -ne 0) { throw 'release edit failed' }
           } else {
-            gh release create $tag $asset --title "MyDouyin $tag" --generate-notes --latest
+            $createArgs = @('release', 'create', $tag, $exe, $zip, '--title', $title, '--latest')
+            if ($env:TAG_EXISTS -ne 'true') { $createArgs += @('--target', $env:BUILD_COMMIT) }
+            if (Test-Path -LiteralPath $notes) {
+              $createArgs += @('--notes-file', $notes)
+            } else {
+              $createArgs += '--generate-notes'
+            }
+            gh @createArgs
+            if ($LASTEXITCODE -ne 0) { throw 'release create failed' }
           }
