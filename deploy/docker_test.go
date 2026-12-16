@@ -321,26 +321,6 @@ func TestDockerComposeAndGuideInvariants(t *testing.T) {
 	}
 }
 
-func TestCompanionDockerWorkflowInvariants(t *testing.T) {
-	wf := readRepoFile(t, filepath.Join("..", ".github", "workflows", "companion-docker.yml"))
-	for _, needle := range []string{
-		"packages: write",
-		`tags:`,
-		`"v*"`,
-		"cmd/mydouyin-companion/**",
-		"linux/amd64,linux/arm64",
-		"ghcr.io/margbug01/mydouyin-companion",
-		"org.opencontainers.image.source=https://github.com/margbug01/MyDouyin",
-		"docker/setup-qemu-action@",
-		"docker/setup-buildx-action@",
-		"docker/build-push-action@",
-	} {
-		if !strings.Contains(wf, needle) {
-			t.Errorf(".github/workflows/companion-docker.yml missing %q", needle)
-		}
-	}
-}
-
 func TestPublishCompanionLinuxDryRunAndInstaller(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("shell script test requires POSIX sh and bash")

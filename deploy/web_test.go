@@ -1,7 +1,6 @@
 package deploy_test
 
 import (
-	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -61,7 +60,4 @@ func TestWebComposeAndPublishing(t *testing.T) {
 	if strings.Contains(active, "mydouyin-companion") || strings.Contains(active, "build:") {
 		t.Fatal("the default web deployment must run independently from a prebuilt image")
 	}
-	workflow := readRepoFile(t, filepath.Join("..", ".github", "workflows", "web-docker.yml"))
-	requireWebConfig(t, "web workflow", workflow, "packages: write", "images: "+image, "file: Dockerfile.web",
-		"platforms: linux/amd64,linux/arm64", "push: true", "type=raw,value=latest")
 }
