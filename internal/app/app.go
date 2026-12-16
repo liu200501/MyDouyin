@@ -6338,6 +6338,10 @@ func Run() error {
 			MinHeight: minWinH,
 			StateKey:  "main",
 			// As MySpotify's: no title bar, the window buttons inset at the top left.
+			// On Windows the main window is fully frameless instead: a hidden title
+			// bar kept a 1px non-client strip at the top, and the app draws its own
+			// window controls over the content.
+			Frameless:            runtime.GOOS == "windows",
 			TitleBarStyle:        mygo.TitleBarHidden,
 			TitleBarHeight:       topBarHeight,
 			TrafficLightPosition: &mygo.Point{X: 18, Y: 18},

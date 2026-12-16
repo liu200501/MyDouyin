@@ -942,6 +942,7 @@ func (a *app) view(c *ui.Context) {
 	a.quitConfirmDialog(c)
 	a.indicatorElsewhere(c)
 	a.settleSpeed(c)
+	a.windowControls(c)
 	if a.toast != "" {
 		log.Printf("toast: %s", a.toast)
 		c.Toast(tl(a.toast))
@@ -3602,6 +3603,8 @@ func (a *app) theaterSide(c *ui.Context, key string, w float32, panel func()) ui
 	top := float32(16)
 	if bar := c.TitleBar(); (!a.splitHorizontal() && bar.Right > 0) || winW-16-w < bar.Left {
 		top = max(top, bar.Bottom+8)
+	} else if a.customWindowControls() && !a.splitHorizontal() {
+		top = max(top, topBarHeight+8)
 	}
 	box := ui.Row(c.Key(key)).Padding(top, 16, 16, 16).AlignItems(ui.Stretch)
 	if !panelBeside(winW, w) {
