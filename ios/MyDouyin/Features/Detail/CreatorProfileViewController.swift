@@ -6,6 +6,8 @@ final class CreatorProfileViewController: UIViewController {
     private let authorId: String
     private let initialName: String
     private let source: ModeID
+    /// A plugin's token for this creator, which its author page needs (`author:<id>:<token>`).
+    private let authorToken: String
     private let store: AppStore
     private let router: AppRouting
 
@@ -14,9 +16,12 @@ final class CreatorProfileViewController: UIViewController {
     private var avatarURL: URL?
     /// The creator feed's first-page `hero`: name, stats, signature and follow state.
     private var hero: CreatorHero?
-    /// Modes with a creator feed (`author:<id>`) and a follow; the others show a name search.
+    /// Modes with a creator feed (`author:<id>`) and a follow, plus a plugin creator that came with
+    /// an author token; the others show a name search.
     private static let creatorFeedSources: Set<ModeID> = [.douyin, .bili, .youtube, .tiktok]
-    private var hasCreatorFeed: Bool { Self.creatorFeedSources.contains(source) && !store.usesMockData && !authorId.isEmpty }
+    private var hasCreatorFeed: Bool {
+        (Self.creatorFeedSources.contains(source) || !authorToken.isEmpty) && !store.usesMockData && !authorId.isEmpty
+    }
     private var isDouyinStyle: Bool { source == .douyin || source == .tiktok }
     /// Bilibili and YouTube creators post 16:9 videos; Douyin and TikTok post portrait ones.
     private var isLandscapeWorks: Bool {
@@ -40,6 +45,8 @@ final class CreatorProfileViewController: UIViewController {
     private let floatingShareButton = UIButton(type: .system)
     private var navSolidProgress: CGFloat = 0
     private var previousNavBarHidden = false
+    private var capturedNavBarHidden = false
+    private weak var previousPopGestureDelegate: UIGestureRecognizerDelegate?
 
     private var accentColor: UIColor { Theme.accent(for: source) }
     private var accentOnFill: UIColor { Theme.accentOnFillInk(for: source) }
@@ -53,10 +60,14 @@ final class CreatorProfileViewController: UIViewController {
 
     // MARK: - Init
 
-    init(authorId: String, initialName: String, source: ModeID, store: AppStore, router: AppRouting) {
+    init(
+        authorId: String, initialName: String, source: ModeID, authorToken: String = "",
+        store: AppStore, router: AppRouting
+    ) {
         self.authorId = authorId
         self.initialName = initialName
         self.source = source
+        self.authorToken = authorToken
         self.store = store
         self.router = router
         self.profile = CreatorProfile(
@@ -107,17 +118,68 @@ final class CreatorProfileViewController: UIViewController {
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         if isDouyinStyle, let nav = navigationController {
-            previousNavBarHidden = nav.isNavigationBarHidden
+            if !capturedNavBarHidden {
+                previousNavBarHidden = nav.isNavigationBarHidden
+                capturedNavBarHidden = true
+            }
             nav.setNavigationBarHidden(true, animated: animated)
-            nav.interactivePopGestureRecognizer?.isEnabled = true
-            nav.interactivePopGestureRecognizer?.delegate = nil
+        }
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        if let nav = navigationController, nav.viewControllers.count > 1,
+           let pop = nav.interactivePopGestureRecognizer {
+            pop.isEnabled = true
+            if pop.delegate !== self {
+                previousPopGestureDelegate = pop.delegate
+                pop.delegate = self
+            }
         }
     }
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
-        if isDouyinStyle, let nav = navigationController, nav.topViewController !== self {
-            nav.setNavigationBarHidden(previousNavBarHidden, animated: animated)
+        guard let nav = navigationController else { return }
+        let pop = nav.interactivePopGestureRecognizer
+        let shouldRestorePop = pop?.delegate === self
+        let savedDelegate = previousPopGestureDelegate
+        let leavingTop = nav.topViewController !== self
+        let restoreNavBar = isDouyinStyle && leavingTop
+        let prevHidden = previousNavBarHidden
+
+        let finishLeaving: () -> Void = { [weak self, weak nav, weak pop, weak savedDelegate] in
+            guard let nav else { return }
+            if nav.topViewController !== self {
+                if shouldRestorePop, pop?.delegate === self {
+                    pop?.delegate = savedDelegate
+                    self?.previousPopGestureDelegate = nil
+                }
+                if restoreNavBar {
+                    nav.setNavigationBarHidden(prevHidden, animated: false)
+                    self?.capturedNavBarHidden = false
+                }
+            }
+        }
+
+        if let coordinator = transitionCoordinator {
+            if restoreNavBar {
+                nav.setNavigationBarHidden(prevHidden, animated: animated)
+            }
+            coordinator.animate(alongsideTransition: nil) { [weak self, weak nav] context in
+                if context.isCancelled {
+                    if let self, self.isDouyinStyle {
+                        nav?.setNavigationBarHidden(true, animated: false)
+                    }
+                } else {
+                    finishLeaving()
+                }
+            }
+        } else {
+            if restoreNavBar {
+                nav.setNavigationBarHidden(prevHidden, animated: animated)
+            }
+            finishLeaving()
         }
     }
 
@@ -414,7 +476,8 @@ final class CreatorProfileViewController: UIViewController {
                 let media = try await self.store.media()
                 let works: [MediaCard]
                 if self.hasCreatorFeed {
-                    let page = try await media.feed(mode: self.source, channelId: "author:\(self.authorId)", cursor: cursor, filter: [:])
+                    let channel = CoreMediaRepository.authorChannel(authorId: self.authorId, token: self.authorToken)
+                    let page = try await media.feed(mode: self.source, channelId: channel, cursor: cursor, filter: [:])
                     works = page.snapshot.gridItems
                     self.nextCursor = page.nextCursor
                     self.hasMore = page.hasMore && !page.nextCursor.isEmpty
@@ -664,6 +727,36 @@ extension CreatorProfileViewController: UICollectionViewDataSource, UICollection
         guard isDouyinStyle else { return }
         let progress = (scrollView.contentOffset.y - 96) / 68
         applyFloatingNavAppearance(progress: progress)
+    }
+}
+
+// MARK: - UIGestureRecognizerDelegate
+
+extension CreatorProfileViewController: UIGestureRecognizerDelegate {
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard let nav = navigationController,
+              gestureRecognizer === nav.interactivePopGestureRecognizer else {
+            return true
+        }
+        return nav.viewControllers.count > 1
+            && nav.topViewController === self
+            && nav.transitionCoordinator == nil
+    }
+
+    func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer
+    ) -> Bool {
+        guard let pop = navigationController?.interactivePopGestureRecognizer,
+              gestureRecognizer === pop else {
+            return false
+        }
+        guard let otherPan = otherGestureRecognizer as? UIPanGestureRecognizer,
+              let scrollView = otherPan.view as? UIScrollView,
+              otherPan === scrollView.panGestureRecognizer else {
+            return false
+        }
+        return scrollView.isDescendant(of: view)
     }
 }
 
@@ -1632,7 +1725,7 @@ private final class CreatorHeaderCell: UICollectionViewCell {
 
         avatarView.configure(name: profile.name, mood: profile.artworkMood, fontSize: 28, avatarURL: avatarURL)
         nameLabel.text = profile.name
-        modeIconView.image = UIImage(named: profile.source.iconAssetName)
+        ModeIcon.apply(profile.source, to: modeIconView)
         modeLabel.text = profile.source.shortLabel
         let meta = [profile.handle.isEmpty ? "" : "@\(profile.handle)", profile.location].filter { !$0.isEmpty }
         metaLabel.text = meta.isEmpty ? profile.source.label : meta.joined(separator: " · ")
@@ -1763,7 +1856,7 @@ private final class CreatorWorkCell: UICollectionViewCell {
             bottomRightText: card.durationSec > 0 ? card.formattedDuration : nil,
             progress: card.progressFraction,
             progressAccent: Theme.accent(for: card.source),
-            bookStyle: card.source == .fanqie,
+            bookStyle: card.source.isReaderMode,
             coverURL: card.coverURL
         )
 

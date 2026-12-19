@@ -17,7 +17,11 @@ import (
 	"time"
 
 	"douyin/internal/core"
+	"douyin/internal/releasecheck"
 )
+
+// Version is stamped by the Web image build.
+var Version = "dev"
 
 //go:embed static
 var assets embed.FS
@@ -34,28 +38,40 @@ type sessions struct {
 }
 
 // New publishes the local HTTP and media servers returned by core.Start on
-// one origin. An empty password is for use on a trusted network only.
+// one origin. An empty password is for use on a trusted network only, and
+// then the companion routes stay closed: pairing would let anyone who
+// reaches the port load a device of their choosing's accounts and settings
+// into this service and send that device its watch history.
 func New(info core.Info, password string) http.Handler {
 	s := &sessions{password: password, expires: make(map[string]time.Time)}
 	api, _ := url.Parse(info.APIBaseURL)
 	media, _ := url.Parse(info.MediaBaseURL)
 	up := upstreams{api: api, media: media, token: info.Token}
+	transcode := newTranscoder(media)
 
 	private := http.NewServeMux()
+	private.HandleFunc("GET /api/v1/web-update", releasecheck.New(Version, "update-linux-amd64.json"))
 	private.HandleFunc("GET /api/v1/events", up.events)
 	private.Handle("/api/v1/", up.proxy(api))
+	if password == "" {
+		private.HandleFunc("/api/v1/companion/", func(w http.ResponseWriter, r *http.Request) {
+			http.Error(w, "未设置 MYDOUYIN_WEB_PASSWORD 时不能通过 Web 配对或同步伴侣", http.StatusForbidden)
+		})
+	}
 	private.Handle("/media/", http.StripPrefix("/media", up.proxy(media)))
+	private.Handle("GET /transcode", transcode)
 	private.HandleFunc("POST /qr", qrImage)
 	private.HandleFunc("POST /logout", s.logout)
 	private.HandleFunc("GET /session", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]bool{"protected": password != ""})
+		json.NewEncoder(w).Encode(map[string]any{"protected": password != "", "transcode": transcode.state})
 	})
 	private.HandleFunc("/", asset)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
-		w.Write([]byte("ok\n"))
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]any{"ok": true, "version": Version})
 	})
 	mux.HandleFunc("POST /login", s.login)
 	for _, name := range []string{"login.js", "style.css", "icon.svg"} {

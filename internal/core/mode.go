@@ -3,7 +3,6 @@ package core
 import (
 	"context"
 	"net/url"
-	"slices"
 	"strings"
 	"sync"
 
@@ -88,6 +87,12 @@ type accountSwitcher interface {
 	Accounts(ctx context.Context) []SavedAccount
 	SwitchAccount(ctx context.Context, id string) error
 	RemoveAccount(ctx context.Context, id string) error
+}
+
+// seekPreviewer answers a video's seek preview frames (GET /seek-preview), the
+// endpoint its PlaySession names in SeekPreviewEndpoint; nil when it has none.
+type seekPreviewer interface {
+	SeekPreview(ctx context.Context, id string, ep int) (*SeekPreview, error)
 }
 
 // emoteProvider lists the comment emote panel (GET /modes/{mode}/emotes).
@@ -218,9 +223,10 @@ func pluginModeInfo(m plugin.Manifest) ModeInfo {
 		Group:        m.EffectiveGroup(),
 		AccentColor:  m.EffectiveAccent(),
 		IsVertical:   m.IsVertical,
-		Capabilities: slices.Clone(m.Capabilities),
+		Capabilities: m.EffectiveCapabilities(),
 		IconURL:      iconURL,
 		IsPlugin:     true,
+		Layout:       m.Layout,
 	}
 }
 

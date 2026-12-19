@@ -9,6 +9,32 @@ import (
 	"time"
 )
 
+func TestHistoryStorePlaybackKeepsFavoriteOrder(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "history.json")
+	s, err := NewHistoryStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Unix(1700000000, 0)
+	s.now = func() time.Time { return at }
+	for _, id := range []string{"old", "new"} {
+		if _, err := s.ToggleFavorite(Series{ID: id}); err != nil {
+			t.Fatal(err)
+		}
+		at = at.Add(time.Hour)
+	}
+	if err := s.RecordProgress(Series{ID: "old"}, Episode{ID: "one", Index: 1}, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	s, err = NewHistoryStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if favs := s.Favorites(); len(favs) != 2 || favs[0].SeriesID != "new" || favs[1].SeriesID != "old" {
+		t.Fatalf("favorites after replay: %+v", favs)
+	}
+}
+
 // An episode counts as watched once it played through, to its end or
 // within EpisodeTail of it; one opened and left midway keeps its resume
 // position and stays unwatched, as Bilibili's and Renren's do (#745).
@@ -121,6 +147,9 @@ func TestHistoryStoreLegacyWatched(t *testing.T) {
 	if got := watched("visits"); !slices.Equal(got, []int{1}) {
 		t.Fatalf("visits after opening 1 again: %v, want [1]", got)
 	}
+	if e, _ := s.Get("old"); e.Positions["o5"] != 10*time.Second {
+		t.Fatalf("legacy position after opening 6: %v", e.Positions)
+	}
 }
 
 func TestHistoryStoreMergeCloudHistoryProgressAwareAndPersisted(t *testing.T) {
@@ -207,22 +236,27 @@ func TestHistoryStoreMergeCloudHistoryProgressAwareAndPersisted(t *testing.T) {
 		t.Fatal("removed series reappeared from older cloud record")
 	}
 
-	// Genuine newer user rewatch on another device (>= 2m newer) DOES apply.
+	// A lower record from another device stays behind however much newer it
+	// is (#1026): only a rewind chosen on this device goes back.
 	if n := reopened.MergeCloudHistory([]CloudProgress{{
 		Series:       Series{ID: "ahead", Title: "本地领先剧", EpisodeCount: 80},
 		EpisodeID:    "ep-1",
 		EpisodeIndex: 1,
 		Position:     12 * time.Second,
 		UpdatedAt:    base.Add(5 * time.Minute),
-	}}); n != 1 {
-		t.Fatalf("genuine newer rewatch changed = %d, want 1", n)
+	}}); n != 0 {
+		t.Fatalf("other device's newer ep 1 changed = %d, want 0", n)
+	}
+	reopened.now = func() time.Time { return base.Add(6 * time.Minute) }
+	if err := reopened.Rewind(Series{ID: "ahead"}, Episode{ID: "ep-1", Index: 1}, 12*time.Second); err != nil {
+		t.Fatal(err)
 	}
 	if err := reopened.Flush(); err != nil {
 		t.Fatal(err)
 	}
 	gotAhead, _ = reopened.Get("ahead")
 	if gotAhead.EpisodeIndex != 1 || gotAhead.Position != 12*time.Second {
-		t.Fatalf("genuine newer rewatch not applied: %+v", gotAhead)
+		t.Fatalf("rewind chosen here not applied: %+v", gotAhead)
 	}
 }
 

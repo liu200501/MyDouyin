@@ -816,7 +816,8 @@ final class AccountAndProxyViewController: UIViewController {
 
     private let store: AppStore
     private let tableView = UITableView(frame: .zero, style: .insetGrouped)
-    private let accountModes = ModeID.allCases.filter(\.supportsAccount)
+    /// Every installed mode that signs in, built-ins and plugins alike.
+    private var accountModes: [ModeID] { ModeRegistry.shared.allModes.filter(\.supportsAccount) }
     private var suppressNextReload = false
 
     private enum Section: Int, CaseIterable {
@@ -894,6 +895,18 @@ final class AccountAndProxyViewController: UIViewController {
             self,
             selector: #selector(handleSettingsDidChange),
             name: .myDouyinSettingsDidChange,
+            object: store
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleSettingsDidChange),
+            name: .myDouyinCoreStateDidChange,
+            object: store
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleSettingsDidChange),
+            name: .myDouyinCoreDidRecover,
             object: store
         )
     }
@@ -1035,6 +1048,9 @@ extension AccountAndProxyViewController: UITableViewDataSource, UITableViewDeleg
         guard let sec = Section(rawValue: section) else { return nil }
         switch sec {
         case .network:
+            if store.loopbackProxyIntercepted {
+                return "代理配置仅作用于海外平台，国内平台始终直连。已检测到系统代理（如 Shadowrocket）拦截本机环回，自动启用原生环回绕过。"
+            }
             return "代理配置仅作用于海外平台，国内平台始终直连以保证低延迟。"
         case .douyin:
             return nil

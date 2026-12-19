@@ -46,8 +46,27 @@ type biliMode struct {
 	seasons     *adaptCache[bili.PGCSeason]
 	collections *adaptCache[Detail]
 	danmaku     *adaptCache[[]bili.Danmaku]
+	shots       *adaptCache[*SeekPreview] // by bvid:cid
 	lastReport  map[int64]time.Time
+	home        biliHomeRecs
 }
+
+// biliHomeRecs is the session's 首页 recommendation state (#1034). B站 answers
+// the same fresh_idx with the same cached batch, so a refresh, whose cursor
+// is "", must not go back to fresh_idx 1: fresh only moves forward, and
+// seen keeps what was shown so a batch B站 repeats is dropped, as the
+// desktop's homeBatch and seen do.
+type biliHomeRecs struct {
+	fresh int
+	seen  map[string]bool
+	order []string // seen's keys, oldest first
+}
+
+const (
+	biliHomeSeenCap  = 400 // recent recommendations a refresh steers clear of
+	biliHomeMinCards = 12  // fewer new cards than this tops up from the next batch
+	biliHomeTries    = 3
+)
 
 // biliRef is what a report needs of a part: its aid and cid, and for a
 // Bangumi episode its season, ep id and season_type, which B站 keeps the
@@ -71,6 +90,7 @@ func newBiliMode(e *env) (adapter, error) {
 		seasons:     newAdaptCache[bili.PGCSeason](16),
 		collections: newAdaptCache[Detail](8),
 		danmaku:     newAdaptCache[[]bili.Danmaku](20),
+		shots:       newAdaptCache[*SeekPreview](8),
 		lastReport:  map[int64]time.Time{},
 	}, nil
 }
@@ -135,8 +155,9 @@ func (b *biliMode) Feed(ctx context.Context, q FeedQuery) (FeedPage, error) {
 		if tid := adaptAtoi(q.Filter.Get("tid")); tid > 0 {
 			vs, more, err = svc.RegionFeed(ctx, tid, page)
 		} else {
-			vs, err = svc.Recommend(ctx, page)
-			more = len(vs) > 0
+			var fresh int
+			vs, fresh, err = b.recommend(ctx, svc, adaptAtoi(q.Cursor))
+			page, more = fresh, len(vs) > 0
 		}
 	case biliChDynamic:
 		if !svc.LoggedIn() {
@@ -236,6 +257,59 @@ func (b *biliMode) Feed(ctx context.Context, q FeedQuery) (FeedPage, error) {
 		out.NextCursor, out.HasMore = strconv.Itoa(page+1), true
 	}
 	return out, nil
+}
+
+// recommend is a batch of 首页 recommendations not shown this session. Each
+// call asks B站 for the next fresh_idx, at least cursor, and tops up from
+// the batch after it while too few cards are new. When B站 has nothing new
+// the last batch comes back as it is, so a refresh never blanks the feed.
+// fresh is the last fresh_idx asked for.
+func (b *biliMode) recommend(ctx context.Context, svc tvBiliService, cursor int) (out []bili.Video, fresh int, err error) {
+	var last []bili.Video
+	for try := 0; try < biliHomeTries && len(out) < biliHomeMinCards; try++ {
+		b.mu.Lock()
+		fresh = max(cursor, b.home.fresh+1)
+		b.home.fresh = fresh
+		b.mu.Unlock()
+		vs, rerr := svc.Recommend(ctx, fresh)
+		if rerr != nil && try == 0 {
+			return nil, fresh, rerr
+		}
+		if rerr != nil || len(vs) == 0 {
+			break
+		}
+		last = vs
+		b.mu.Lock()
+		out = append(out, b.home.unseen(vs)...)
+		b.mu.Unlock()
+	}
+	if len(out) == 0 {
+		out = last
+	}
+	return out, fresh, nil
+}
+
+// unseen keeps the videos of vs h has not seen, and marks them seen.
+func (h *biliHomeRecs) unseen(vs []bili.Video) []bili.Video {
+	if h.seen == nil {
+		h.seen = map[string]bool{}
+	}
+	var out []bili.Video
+	for _, v := range vs {
+		if h.seen[v.BVID] {
+			continue
+		}
+		h.seen[v.BVID] = true
+		h.order = append(h.order, v.BVID)
+		out = append(out, v)
+	}
+	if n := len(h.order) - biliHomeSeenCap; n > 0 {
+		for _, id := range h.order[:n] {
+			delete(h.seen, id)
+		}
+		h.order = slices.Clone(h.order[n:])
+	}
+	return out
 }
 
 // authorFeed is an uploader's page: page 1 with their card as the hero
@@ -1076,7 +1150,7 @@ func (b *biliMode) commentSegments(in []bili.CommentSegment) []CommentSegment {
 	}
 	out := make([]CommentSegment, 0, len(in))
 	for _, s := range in {
-		seg := CommentSegment{Kind: biliSegmentKinds[s.Kind], Text: s.Text, URL: s.URL}
+		seg := CommentSegment{Kind: biliSegmentKinds[s.Kind], Text: s.Text, URL: s.URL, Size: s.Size}
 		if s.Kind == bili.SegmentEmote {
 			seg.URL = b.e.ImageURL(ModeBili, s.URL)
 		}
@@ -1375,6 +1449,7 @@ func (b *biliMode) playVideo(ctx context.Context, scope *PlayScope, t biliTarget
 		s.Episodes, s.CurrentEpisodeIndex, s.Routes = episodes, cur, routes
 	}
 	s.Danmaku = DanmakuInfo{Supported: true, Mode: "vod", Endpoint: biliDanmakuEndpoint(d.BVID, part)}
+	s.SeekPreviewEndpoint = b.seekPreviewEndpoint(d.BVID, part)
 	s.Actions = PlayActions{
 		CanLike: true, Liked: rel.Liked, CanCollect: true, Collected: rel.Favorited,
 		CanFollow: d.Owner.MID > 0, Followed: follow, Coined: rel.Coins > 0,
@@ -1394,6 +1469,64 @@ func biliDescription(desc string) string {
 
 func biliDanmakuEndpoint(id string, ep int) string {
 	return "/api/v1/danmaku?" + url.Values{"source": {string(ModeBili)}, "id": {id}, "ep": {strconv.Itoa(ep)}}.Encode()
+}
+
+// seekPreviewEndpoint is where the phone gets part ep of id's seek preview
+// (#861): B站's videoshot, as the desktop's player shows it.
+func (b *biliMode) seekPreviewEndpoint(id string, ep int) string {
+	if id == "" {
+		return ""
+	}
+	return "/api/v1/seek-preview?" + url.Values{"source": {string(ModeBili)}, "id": {id}, "ep": {strconv.Itoa(ep)}}.Encode()
+}
+
+// SeekPreview is part ep of id's videoshot frames, their sheets through the
+// image proxy; nil when B站 has none for it.
+func (b *biliMode) SeekPreview(ctx context.Context, id string, ep int) (*SeekPreview, error) {
+	t, err := parseBiliID(id)
+	if err != nil {
+		return nil, err
+	}
+	var (
+		bvid string
+		cid  int64
+	)
+	switch {
+	case t.room > 0:
+		return nil, nil
+	case t.season > 0 || t.ep > 0:
+		s, err := b.season(ctx, t)
+		if err != nil {
+			return nil, err
+		}
+		if ep < 0 || ep >= len(s.Episodes) {
+			return nil, errBadRequest("没有这一集")
+		}
+		bvid, cid = s.Episodes[ep].BVID, s.Episodes[ep].CID
+	default:
+		d, err := b.detail(ctx, t.bvid)
+		if err != nil {
+			return nil, err
+		}
+		if ep < 0 || ep >= len(d.Pages) {
+			return nil, errBadRequest("没有这一P")
+		}
+		bvid, cid = d.BVID, d.Pages[ep].CID
+	}
+	if bvid == "" {
+		return nil, nil
+	}
+	key := bvid + ":" + strconv.FormatInt(cid, 10)
+	if p, ok := b.shots.get(key); ok {
+		return p, nil
+	}
+	f, err := b.service().VideoShot(ctx, bvid, cid)
+	if err != nil {
+		return nil, err
+	}
+	p := seekPreviewOf(f, func(u string) string { return b.e.ImageURL(ModeBili, u) })
+	b.shots.put(key, p)
+	return p, nil
 }
 
 func (b *biliMode) rememberRef(ref, aid, cid int64) {
@@ -1442,6 +1575,9 @@ func (b *biliMode) playPGC(ctx context.Context, scope *PlayScope, t biliTarget, 
 	out.Episodes, out.CurrentEpisodeIndex = eps, idx
 	out.Routes = []RouteRef{{ID: biliRouteParts, Name: "正片", Active: true}}
 	out.Danmaku = DanmakuInfo{Supported: true, Mode: "vod", Endpoint: biliDanmakuEndpoint(out.ID, idx)}
+	if ep.BVID != "" {
+		out.SeekPreviewEndpoint = b.seekPreviewEndpoint(out.ID, idx)
+	}
 	return out, nil
 }
 
@@ -2060,6 +2196,7 @@ func (b *biliMode) Trim() {
 	b.collections.clear()
 	b.seasons.clear()
 	b.danmaku.clear()
+	b.shots.clear()
 }
 
 // --- helpers the three adapters share ---

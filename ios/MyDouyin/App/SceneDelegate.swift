@@ -52,10 +52,25 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         }
 
         applyLaunchArgumentsIfPresent(store: store, router: router, shell: shell, window: window)
+        if let incomingURL = connectionOptions.urlContexts.first?.url {
+            _ = router.handleIncomingURL(incomingURL)
+        }
+    }
+
+    func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) {
+        for context in URLContexts {
+            if router?.handleIncomingURL(context.url) == true {
+                break
+            }
+        }
     }
 
     func sceneDidEnterBackground(_ scene: UIScene) {
-        AppStore.shared.flushPendingState()
+        AppStore.shared.handleDidEnterBackground()
+    }
+
+    func sceneWillEnterForeground(_ scene: UIScene) {
+        AppStore.shared.handleWillEnterForeground()
     }
 
     /// Supports deterministic preview / screenshot launches (`-appearance light|dark -screen <name>`).
@@ -153,10 +168,11 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
                         )
                         if let sheet = sheetVC.sheetPresentationController {
                             let detent = UISheetPresentationController.Detent.custom(identifier: .init("dramaEpisodeSheet")) { $0.maximumDetentValue * 0.68 }
-                            sheet.detents = [detent, .large()]
+                            sheet.detents = [detent]
                             sheet.selectedDetentIdentifier = detent.identifier
                             sheet.prefersGrabberVisible = false
                             sheet.preferredCornerRadius = 16
+                            sheet.prefersScrollingExpandsWhenScrolledToEdge = false
                         }
                         presenter.present(sheetVC, animated: true)
                     }
@@ -259,7 +275,8 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
                 // "browse:<mode>[:<channel>]" shows a tab; "tap:<mode>" opens the mode's first card
                 // the way a tap on it does.
                 let parts = target.split(separator: ":").map(String.init)
-                guard parts.count >= 2, let mode = ModeID(rawValue: parts[1]) else { break }
+                guard parts.count >= 2, !parts[1].isEmpty else { break }
+                let mode = ModeID(rawValue: parts[1])
                 store.selectMode(mode)
                 if parts[0] == "browse", parts.count > 2 { store.selectChannel(parts[2], for: mode) }
                 shell.selectTab(.discover)

@@ -38,6 +38,7 @@ import dev.margbug.mydouyin.tv.ui.designsystem.MyDouyinRadius
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneCard
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneIcon
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneIcons
+import dev.margbug.mydouyin.tv.ui.designsystem.progressFillFor
 import dev.margbug.mydouyin.tv.ui.formatTime
 import dev.margbug.mydouyin.tv.ui.theme.LocalAccent
 
@@ -68,6 +69,8 @@ internal fun PhoneContinueResumeStrip(
         else -> "继续观看"
     }
     val eyebrowDetail = when {
+        card.source == Mode.HONGGUO && card.episode > 0 ->
+            "$eyebrowBase · 第 ${card.episode} 集 · ${formatTime(card.progressSec.toLong())}"
         card.episode > 0 && card.totalEpisodes > 0 -> "$eyebrowBase · 第 ${card.episode}/${card.totalEpisodes} 集"
         card.progressSec > 0 -> "$eyebrowBase · ${formatTime(card.progressSec.toLong())}"
         else -> eyebrowBase
@@ -167,7 +170,7 @@ internal fun PhoneContinueResumeStrip(
                         modifier = Modifier
                             .fillMaxWidth(progress)
                             .fillMaxHeight()
-                            .background(accent),
+                            .background(progressFillFor(card.source, accent)),
                     )
                 }
             }

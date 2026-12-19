@@ -289,10 +289,28 @@ func (a *app) showPhoto(s *slot, i int) {
 	s.clock.show((i%len(ps)+len(ps))%len(ps), a.clockNow())
 }
 
-// stepPhoto shows s's next picture (d 1) or the last (-1), round the ends.
+// stepPhoto shows s's next picture (d 1) or the last (-1), round the ends,
+// and says so going round: 沉浸播放 hides the count that would tell (#992).
 func (a *app) stepPhoto(s *slot, d int) {
 	_, i := s.photoAt()
+	if n := len(s.photos()); n > 1 {
+		switch {
+		case i+d >= n:
+			a.toast = "已回到第一张"
+		case i+d < 0:
+			a.toast = "已回到最后一张"
+		}
+	}
 	a.showPhoto(s, i+d)
+}
+
+// rewindAlbum has s, a 图文 post put away on its last picture, start again
+// from its first: back on it, the last one's dwell would be over at once and
+// 连播 would go straight on again, as it did after a swipe away (#806, #992).
+func (s *slot) rewindAlbum(now time.Time) {
+	if n := len(s.photos()); n > 0 && s.clock.idx >= n-1 {
+		s.clock.show(0, now)
+	}
 }
 
 // tickAlbum moves s's slideshow on as now finds it and returns how long
@@ -315,7 +333,6 @@ func (a *app) tickAlbum(s *slot, now time.Time) time.Duration {
 		s.clock.show(i+1, now)
 	case a.autoNext && a.hasAutoNext(p) && p.list[p.idx] == s:
 		s.clock.stop(now) // once: the step comes after this frame
-		s.clock.show(0, now) // keep watched time, but start fresh on return
 		a.advanceAfterFrame(p, s)
 		return 0
 	case n > 1:
@@ -800,18 +817,13 @@ func (a *app) albumControls(c *ui.Context, s *slot, w, alpha float32, active boo
 		room -= need
 		return true
 	}
-	// The caption's scrim ends at 0.55 on the bar's top edge; carry it on so
-	// the two read as one, as controls do. 清屏 shows no caption to meet.
-	top := ui.RGBA(0, 0, 0, 0.55)
-	if a.clear {
-		top = ui.RGBA(0, 0, 0, 0)
-	}
-	// The column covers the whole 62 DIP reserve, even without a progress bar,
-	// so its scrim starts where the caption's ends instead of leaving a bright
-	// un-scrimmed strip below a hard edge.
+	// The stage fades the caption out behind the bar (captionShade at the bar's
+	// top edge); the column covers the whole 62 DIP reserve, even without a
+	// progress bar, and adds the lower fade on top of it so both read as one
+	// without leaving a bright un-scrimmed strip below a hard edge.
 	col := ui.Column(c.Key("controls")).Absolute().Left(0).Right(0).Bottom(0).Height(62).Justify(ui.End).
 		Opacity(alpha).Translate(0, (1-alpha)*8).
-		Gradient(top, ui.RGBA(0, 0, 0, 0.5), 180)
+		Gradient(ui.RGBA(0, 0, 0, 0), ui.RGBA(0, 0, 0, 0.5), 180)
 	if !active {
 		col.PassThrough()
 	}

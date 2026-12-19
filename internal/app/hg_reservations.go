@@ -439,7 +439,7 @@ func (a *app) hgOpenReleaseNotice(id string) bool {
 	if !ok || seriesID == "" {
 		return false
 	}
-	a.switchMode(modeHongguo)
+	a.switchMainMode(modeHongguo)
 	h := a.ensureHG()
 	seed := hg.Series{ID: seriesID}
 	if e, ok := h.res.Get(seriesID); ok {
@@ -503,7 +503,7 @@ func (a *app) hgReservationsView(c *ui.Context, h *hgApp, split [3][]hgReservati
 	}
 	ui.Row(c.Key("hg-res-head")).Padding(4, 24+barGutter, 4, 24).Gap(8).AlignItems(ui.Center).Children(func() {
 		if len(split[0]) > 0 {
-			if f := hgSplitPills(a, c, "hg-res-filter", hgResPills, split, h.resFilter); f != h.resFilter {
+			if f := hgSplitPills(a, c, "hg-res-filter", hgResPills, split[:], h.resFilter); f != h.resFilter {
 				h.resFilter = f
 				h.resList = ui.ListState{}
 				h.resWaterfallList = ui.ListState{}
@@ -613,7 +613,11 @@ func (a *app) hgReservationsView(c *ui.Context, h *hgApp, split [3][]hgReservati
 				}
 			}
 		}
-		a.hgListCard(c, h, "res", s, title, it.Playable, meta, time.Time{}, actions)
+		var open func()
+		if it.Playable {
+			open = func() { a.hgOpenDetail(s) }
+		}
+		a.hgListCard(c, h, "res", s, title, open, meta, time.Time{}, actions)
 	}).Grow(1).Padding(4, 0, 12, 0)
 }
 

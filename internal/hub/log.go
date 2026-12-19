@@ -18,6 +18,9 @@ const (
 	maxSearches = 60 // per source on disk and per dropdown when shared
 )
 
+// hubSaveDelay is the debounce window for coalescing hub log saves.
+var hubSaveDelay = 1500 * time.Millisecond
+
 // Query is one search typed into the app, and the mode it was typed in.
 type Query struct {
 	Text   string    `json:"q"`
@@ -30,6 +33,7 @@ type Query struct {
 // the disk; Flush on the way out.
 type Log struct {
 	path     string
+	baseDir  string
 	mu       sync.Mutex
 	saveMu   sync.Mutex
 	watched  map[string]Item
@@ -47,6 +51,7 @@ type Log struct {
 	forgottenAt map[string]forgottenPos
 	dirty       bool
 	timer       *time.Timer
+	timerGen    uint64
 	now         func() time.Time
 	writeFn     func(path string, data []byte) error
 }
@@ -79,6 +84,7 @@ func OpenLog(path string) (*Log, error) {
 	if path == "" {
 		return l, nil
 	}
+	l.baseDir = existingAncestorDir(filepath.Dir(path))
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return l, nil
@@ -120,11 +126,16 @@ func OpenLog(path string) (*Log, error) {
 // the earlier progress only when this record has none), plus any metadata the
 // earlier record had and this lacks.
 func (l *Log) Record(it Item) {
-	l.RecordBatch([]Item{it})
+	l.record([]Item{it}, false)
 }
 
-// RecordBatch merges a sync payload and trims the timeline once.
+// RecordBatch merges another device's timeline and trims it once. Unlike a
+// play here, a drama's record there does not take it back (#1026).
 func (l *Log) RecordBatch(items []Item) {
+	l.record(items, true)
+}
+
+func (l *Log) record(items []Item, synced bool) {
 	if l == nil || len(items) == 0 {
 		return
 	}
@@ -132,7 +143,7 @@ func (l *Log) RecordBatch(items []Item) {
 	defer l.mu.Unlock()
 	changed := false
 	for _, it := range items {
-		if it.ID != "" && l.recordLocked(it) {
+		if it.ID != "" && l.recordLocked(it, synced) {
 			changed = true
 		}
 	}
@@ -142,7 +153,7 @@ func (l *Log) RecordBatch(items []Item) {
 	}
 }
 
-func (l *Log) recordLocked(it Item) bool {
+func (l *Log) recordLocked(it Item, synced bool) bool {
 	if it.WatchedAt.IsZero() {
 		it.WatchedAt = l.now()
 	}
@@ -155,7 +166,11 @@ func (l *Log) recordLocked(it Item) bool {
 		}
 	}
 	if old, ok := l.watched[key]; ok {
-		it = mergeRecord(old, it)
+		if synced && it.Source == Hongguo {
+			it = mergeItem(old, it)
+		} else {
+			it = mergeRecord(old, it)
+		}
 	}
 	l.watched[key] = it
 	delete(l.hidden, key)
@@ -374,6 +389,7 @@ func (l *Log) Flush() error {
 		l.timer.Stop()
 		l.timer = nil
 	}
+	l.timerGen++
 	l.mu.Unlock()
 	return l.write()
 }
@@ -383,15 +399,25 @@ func (l *Log) scheduleLocked() {
 	if l.path == "" || l.timer != nil {
 		return
 	}
-	l.timer = time.AfterFunc(1500*time.Millisecond, func() {
+	l.timerGen++
+	gen := l.timerGen
+	l.timer = time.AfterFunc(hubSaveDelay, func() {
 		l.mu.Lock()
+		if l.timer == nil || l.timerGen != gen {
+			l.mu.Unlock()
+			return
+		}
 		l.timer = nil
+		l.timerGen++
 		l.mu.Unlock()
-		_ = l.write()
+		_ = l.writeScheduled()
 	})
 }
 
-func (l *Log) write() error {
+func (l *Log) write() error          { return l.writeWithMode(false) }
+func (l *Log) writeScheduled() error { return l.writeWithMode(true) }
+
+func (l *Log) writeWithMode(scheduled bool) error {
 	l.saveMu.Lock()
 	defer l.saveMu.Unlock()
 
@@ -415,8 +441,14 @@ func (l *Log) write() error {
 		hidden[k] = t
 	}
 	l.dirty = false
-	path, writeFn := l.path, l.writeFn
+	path, baseDir, writeFn := l.path, l.baseDir, l.writeFn
 	l.mu.Unlock()
+
+	if scheduled && baseDir != "" {
+		if _, err := os.Stat(baseDir); errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+	}
 
 	data, err := json.Marshal(logFile{Version: 1, Watched: items, Searches: searches, Cleared: cleared, Hidden: hidden})
 	if err != nil {
@@ -443,6 +475,20 @@ func (l *Log) pruneLocked() {
 	for _, drop := range items[maxWatched:] {
 		delete(l.watched, drop.Key())
 	}
+}
+
+func existingAncestorDir(dir string) string {
+	for cur := filepath.Clean(dir); cur != ""; {
+		if info, err := os.Stat(cur); err == nil && info.IsDir() {
+			return cur
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
+		}
+		cur = parent
+	}
+	return ""
 }
 
 func writeAtomic(path string, data []byte) error {

@@ -20,12 +20,13 @@ import (
 	"douyin/internal/hub"
 	"douyin/internal/netproxy"
 	"douyin/internal/plugin"
+	"douyin/internal/tvbox"
 )
 
-const (
-	// Version is the companion daemon release version (overridable via ldflags or Config.Version).
-	Version = "0.3.0"
+// Version is the companion daemon release version (overridable via ldflags or Config.Version).
+var Version = "0.3.0"
 
+const (
 	// DefaultCompanionPort is the TCP port paired Android TV devices connect to.
 	DefaultCompanionPort = companion.DefaultPort
 
@@ -525,6 +526,16 @@ func (s *Server) exportCompanionFiles(_ context.Context, parts []string) (compan
 		raw, err := os.ReadFile(filepath.Join(s.dataDir, filepath.FromSlash(rel)))
 		if err != nil || len(raw) == 0 {
 			return
+		}
+		if rel == "Douyin/tvbox/tvbox-state.json" {
+			state, extra, err := tvbox.PortableState(filepath.Join(s.dataDir, "Douyin", "tvbox"), raw)
+			if err != nil {
+				return
+			}
+			raw = state
+			for _, f := range extra {
+				out.Files = append(out.Files, companion.File{Path: "Douyin/tvbox/" + f.Path, Data: f.Data})
+			}
 		}
 		seen[rel] = struct{}{}
 		out.Files = append(out.Files, companion.File{

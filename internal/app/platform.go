@@ -69,8 +69,9 @@ func regionDefaultLang(region string) string {
 	}
 }
 
-// applyProxySetting sets the shared overseas proxy for TikTok and YouTube;
-// "" auto-detects the system proxy (internal/netproxy).
+// applyProxySetting sets the shared overseas proxy for TikTok, YouTube and
+// MyLive's overseas platforms; "" auto-detects the system proxy
+// (internal/netproxy).
 func (a *app) applyProxySetting(raw string) error {
 	trimmed := strings.TrimSpace(raw)
 	upstream, err := tiktok.ParseProxy(trimmed)
@@ -84,6 +85,11 @@ func (a *app) applyProxySetting(raw string) error {
 	}
 	if a.yt != nil && a.yt.svc != nil {
 		if err := a.yt.svc.SetProxy(trimmed); err != nil {
+			return err
+		}
+	}
+	if a.ml != nil {
+		if err := a.ml.overseasProxy.Set(trimmed); err != nil {
 			return err
 		}
 	}
@@ -135,6 +141,26 @@ func (a *app) videoOptions(v dy.Video) media.StreamOptions {
 		return media.StreamOptions{Headers: a.tt.MediaHeaders(v), Client: a.tt.MediaClient()}
 	}
 	return media.StreamOptions{Headers: videoHeaders}
+}
+
+// videoRefetch is how a video of the platform playing is fetched again once
+// its signed address stopped working: Douyin's detail, or TikTok's with the
+// WebView's cookies taken first, for a new tt_chain_token (#1063). Nil for a
+// local file and a platform without one.
+func (a *app) videoRefetch(v dy.Video) func(id string) (dy.Video, error) {
+	switch {
+	case isLocalVideo(v):
+		return nil
+	case a.mode == modeDouyin && a.c != nil:
+		return a.c.Video
+	case a.mode == modeTikTok && a.tt != nil:
+		tt := a.tt
+		return func(id string) (dy.Video, error) {
+			tt.SyncCookies()
+			return tt.Video(id)
+		}
+	}
+	return nil
 }
 
 // liveOptions is videoOptions for a live room's stream.

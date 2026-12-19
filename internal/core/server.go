@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"slices"
@@ -72,6 +73,8 @@ func (c *Core) routes() http.Handler {
 	mode("POST /api/v1/modes/{mode}/comments", c.postComment)
 	mode("POST /api/v1/modes/{mode}/comments/like", c.likeComment)
 	mode("GET /api/v1/modes/{mode}/emotes", c.emotes)
+	mode("GET /api/v1/modes/{mode}/folders", c.collectFolders)
+	mode("POST /api/v1/modes/{mode}/folders", c.createCollectFolder)
 	h("GET /api/v1/search", c.search)
 	mode("GET /api/v1/search/suggest", c.suggest)
 	h("DELETE /api/v1/search/recent", c.forgetSearch)
@@ -80,8 +83,10 @@ func (c *Core) routes() http.Handler {
 	h("POST /api/v1/play/progress", c.progress)
 	mode("POST /api/v1/play/interact", c.interact)
 	mode("GET /api/v1/danmaku", c.danmaku)
+	mode("GET /api/v1/seek-preview", c.seekPreview)
 	mux.HandleFunc("GET /api/v1/subtitle", c.subtitle)
 	mux.HandleFunc("GET /api/v1/danmaku/ws", c.liveDanmaku)
+	mode("POST /api/v1/live/comment", c.liveComment)
 	h("GET /api/v1/downloads", c.listDownloads)
 	h("POST /api/v1/downloads", c.addDownload)
 	h("POST /api/v1/downloads/{jobId}/cancel", c.cancelDownloadJob)
@@ -98,7 +103,16 @@ func (c *Core) routes() http.Handler {
 	mode("GET /api/v1/tvbox/disk/list", c.tvDiskList)
 	mode("GET /api/v1/tvbox/live/groups", c.tvLiveGroups)
 	mode("GET /api/v1/fanqie/chapter", c.fqChapter)
+	// Legacy pre-plugin weread routes: forward to the generic chapter endpoints
+	// so older TV clients keep working once the weread plugin is installed.
+	mux.HandleFunc("GET /api/v1/weread/chapter", c.handle(c.legacyWeReadChapter))
+	mux.HandleFunc("POST /api/v1/weread/progress", c.handle(c.legacyWeReadProgress))
+	mux.HandleFunc("GET /api/v1/modes/{mode}/chapter", c.handle(c.modeChapter))
+	mux.HandleFunc("POST /api/v1/modes/{mode}/progress", c.handle(c.modeProgress))
 	mode("POST /api/v1/fanqie/progress", c.fqProgress)
+	mode("GET /api/v1/fanqie/audio/tones", c.fqAudioTones)
+	mode("GET /api/v1/fanqie/audio/play", c.fqAudioPlay)
+	mode("POST /api/v1/fanqie/audio/stream", c.fqAudioStream)
 	mode("DELETE /api/v1/hongguo/reservations", c.hgDeleteReservation)
 	mode("POST /api/v1/hongguo/sync", c.hgSync)
 	mode("GET /api/v1/douyin/dms", c.dyDMInbox)
@@ -147,7 +161,13 @@ func (c *Core) handle(fn endpoint) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		v, err := fn(r)
 		if err != nil {
-			writeError(w, asError(err))
+			e := asError(err)
+			// A refused write or login is what a report needs (#864); polling GETs would bury it.
+			// The message is the core's own answer: never the request's body.
+			if r.Method != http.MethodGet {
+				log.Printf("core: %s %s -> %d %s: %s", r.Method, r.URL.Path, e.Status, e.Code, e.Message)
+			}
+			writeError(w, e)
 			return
 		}
 		writeJSON(w, http.StatusOK, v)
@@ -274,17 +294,87 @@ func (c *Core) detail(r *http.Request) (any, error) {
 	return d, nil
 }
 
+// chapterServer is implemented by adapters serving long-form text chapters
+// (fanqie/weread built-ins and reader-capable plugins).
+type chapterServer interface {
+	Chapter(ctx context.Context, bookID, itemID string) (ReadChapter, error)
+	SaveProgress(ctx context.Context, p ReadProgress) error
+}
+
+// legacyWeReadChapter serves the pre-plugin /api/v1/weread/chapter route by
+// forwarding to the weread mode's generic chapter handler.
+func (c *Core) legacyWeReadChapter(r *http.Request) (any, error) {
+	r2 := r.Clone(r.Context())
+	*r2.URL = *r.URL
+	r2.SetPathValue("mode", "weread")
+	return c.modeChapter(r2)
+}
+
+func (c *Core) legacyWeReadProgress(r *http.Request) (any, error) {
+	r2 := r.Clone(r.Context())
+	*r2.URL = *r.URL
+	r2.SetPathValue("mode", "weread")
+	return c.modeProgress(r2)
+}
+
+// modeChapter serves GET /api/v1/modes/{mode}/chapter for any text mode.
+func (c *Core) modeChapter(r *http.Request) (any, error) {
+	_, a, err := c.pathMode(r)
+	if err != nil {
+		return nil, err
+	}
+	cs, ok := a.(chapterServer)
+	if !ok {
+		return nil, ErrUnsupported("该模式不支持章节阅读")
+	}
+	q := r.URL.Query()
+	return cs.Chapter(r.Context(), q.Get("book"), q.Get("item"))
+}
+
+// modeProgress serves POST /api/v1/modes/{mode}/progress for text modes.
+func (c *Core) modeProgress(r *http.Request) (any, error) {
+	_, a, err := c.pathMode(r)
+	if err != nil {
+		return nil, err
+	}
+	cs, ok := a.(chapterServer)
+	if !ok {
+		return nil, ErrUnsupported("该模式不支持章节阅读")
+	}
+	var p ReadProgress
+	if err := decodeBody(r, &p); err != nil {
+		return nil, err
+	}
+	if err := cs.SaveProgress(r.Context(), p); err != nil {
+		return nil, err
+	}
+	return map[string]bool{"ok": true}, nil
+}
+
+// resumeSec is where a video stopped at pos of dur seconds goes on from when opened again:
+// from the start when it barely began (5s) or is played through (its last 5%, at least 5s).
+func resumeSec(pos, dur int) int {
+	if pos <= 5 || (dur > 0 && dur-pos <= max(5, dur/20)) {
+		return 0
+	}
+	return pos
+}
+
 // fillResume puts the hub's record of the item into a detail the site
-// gave no resume point for.
+// gave no resume point for, unless that record starts over (resumeSec).
 func (c *Core) fillResume(m Mode, d *Detail) {
-	if d.ResumePositionSec > 0 || d.Card.ID == "" {
+	if d.ResumePositionSec > 0 || d.Card.ID == "" || (m == ModeHongguo && d.Card.Episode > 0) {
 		return
 	}
 	it, ok := c.env.hub.Get(hubSource(m), d.Card.ID)
 	if !ok {
 		return
 	}
-	d.ResumePositionSec = int(it.Progress.Seconds())
+	pos := resumeSec(int(it.Progress.Seconds()), int(it.Duration.Seconds()))
+	if pos == 0 {
+		return
+	}
+	d.ResumePositionSec = pos
 	for _, rt := range d.Routes {
 		for _, ep := range rt.Episodes {
 			if (it.Ref != 0 && ep.Ref == it.Ref) || (it.Ref == 0 && it.Episode > 0 && ep.Index == it.Episode-1) {
@@ -390,13 +480,14 @@ func (c *Core) search(r *http.Request) (any, error) {
 		singleMode = true
 	}
 	cursor := q.Get("cursor")
+	filter, _ := url.ParseQuery(q.Get("filter"))
 	if cursor == "" {
 		c.env.hub.RecordSearch(text, c.searchSource(mode))
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), searchTimeout)
 	defer cancel()
 	if singleMode {
-		return map[string]any{"sections": c.searchModeMulti(ctx, targets[0], text, cursor)}, nil
+		return map[string]any{"sections": c.searchModeMulti(ctx, targets[0], text, cursor, filter)}, nil
 	}
 	out := make([]SearchSection, len(targets))
 	var wg sync.WaitGroup
@@ -404,7 +495,7 @@ func (c *Core) search(r *http.Request) (any, error) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			out[i] = c.searchMode(ctx, m, text, cursor)
+			out[i] = c.searchMode(ctx, m, text, cursor, nil)
 		}()
 	}
 	wg.Wait()
@@ -420,7 +511,7 @@ func (c *Core) searchSource(mode string) hub.Source {
 	return ""
 }
 
-func (c *Core) searchModeMulti(ctx context.Context, m Mode, q, cursor string) []SearchSection {
+func (c *Core) searchModeMulti(ctx context.Context, m Mode, q, cursor string, filter url.Values) []SearchSection {
 	label := c.modeMetaOf(m).Label
 	c.profileMu.RLock()
 	a, err := c.modeLocked(m)
@@ -431,7 +522,7 @@ func (c *Core) searchModeMulti(ctx context.Context, m Mode, q, cursor string) []
 	ms, ok := a.(multiSearcher)
 	if !ok {
 		c.profileMu.RUnlock()
-		return []SearchSection{c.searchMode(ctx, m, q, cursor)}
+		return []SearchSection{c.searchMode(ctx, m, q, cursor, filter)}
 	}
 	type answer struct {
 		sections []SearchSection
@@ -466,7 +557,14 @@ func (c *Core) searchModeMulti(ctx context.Context, m Mode, q, cursor string) []
 	}
 }
 
-func (c *Core) searchMode(ctx context.Context, m Mode, q, cursor string) SearchSection {
+// filteredSearcher is an optional adapter capability for modes whose search
+// takes filters: it offers them in SearchSection.Filters, and a search's
+// filter query parameter, encoded as the feed's, picks among them.
+type filteredSearcher interface {
+	SearchFiltered(ctx context.Context, q, cursor string, filter url.Values) (SearchSection, error)
+}
+
+func (c *Core) searchMode(ctx context.Context, m Mode, q, cursor string, filter url.Values) SearchSection {
 	sec := SearchSection{Source: m, Label: c.modeMetaOf(m).Label}
 	c.profileMu.RLock()
 	a, err := c.modeLocked(m)
@@ -482,7 +580,13 @@ func (c *Core) searchMode(ctx context.Context, m Mode, q, cursor string) SearchS
 	got := make(chan answer, 1)
 	go func() {
 		defer c.profileMu.RUnlock() // Search can outlive the request timeout.
-		s, err := a.Search(ctx, q, cursor)
+		var s SearchSection
+		var err error
+		if fs, ok := a.(filteredSearcher); ok {
+			s, err = fs.SearchFiltered(ctx, q, cursor, filter)
+		} else {
+			s, err = a.Search(ctx, q, cursor)
+		}
 		got <- answer{s, err}
 	}()
 	select {
@@ -494,6 +598,7 @@ func (c *Core) searchMode(ctx context.Context, m Mode, q, cursor string) SearchS
 		}
 		sec.Items, sec.NextCursor = ans.s.Items, ans.s.NextCursor
 		sec.LocalType3, sec.SkippedType3 = ans.s.LocalType3, ans.s.SkippedType3
+		sec.Filters = ans.s.Filters
 	case <-ctx.Done(): // Douyin's and TikTok's searches take no context
 		sec.Error = hub.ErrTimeout
 	}
@@ -554,6 +659,19 @@ func (c *Core) play(r *http.Request) (any, error) {
 		scope.release()
 		return nil, r.Context().Err()
 	}
+	// Over the cap, ask again for the finest quality within it, before a byte
+	// of the stream is read (#875). Should that fail, the first answer plays.
+	if q := cappedQuality(s.Qualities, req.MaxHeight); q != "" && req.Quality == "" && !s.IsLive {
+		capped := req
+		capped.Quality = q
+		next := newScope(c.env)
+		if cs, err := a.Play(r.Context(), next, capped); err == nil && r.Context().Err() == nil {
+			scope.release()
+			scope, s = next, cs
+		} else {
+			next.release()
+		}
+	}
 	if s.IsLive {
 		scope.markLive()
 	}
@@ -577,6 +695,32 @@ func (c *Core) closePlay(r *http.Request) (any, error) {
 	return map[string]bool{"ok": true}, nil
 }
 
+func (c *Core) sessionScope(id string) *PlayScope {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return nil
+	}
+	c.mu.Lock()
+	var found *PlayScope
+	for _, s := range c.sessions {
+		if s.id == id {
+			found = s
+			break
+		}
+	}
+	c.mu.Unlock()
+	if found == nil {
+		return nil
+	}
+	found.mu.Lock()
+	released := found.released
+	found.mu.Unlock()
+	if released {
+		return nil
+	}
+	return found
+}
+
 func (c *Core) progress(r *http.Request) (any, error) {
 	var p ProgressReport
 	if err := decodeBody(r, &p); err != nil {
@@ -597,12 +741,26 @@ func (c *Core) progress(r *http.Request) (any, error) {
 		Live: p.Card.IsLive, Duration: time.Duration(p.DurationSec) * time.Second,
 		Progress: time.Duration(p.PositionSec) * time.Second, WatchedAt: time.Now(),
 	}
-	c.env.hub.Record(it)
 	c.profileMu.RLock()
 	var loadedAdapter adapter
 	if l := c.lazyModeOf(p.Source); l != nil {
 		loadedAdapter = l.loaded()
 	}
+	// A companion can record hub history without ever opening a player.
+	// Don't fetch a catalog for those sessionless, episode-less entries.
+	if p.Source == ModeHongguo && (p.SessionID != "" || p.EpisodeID != "" || loadedAdapter != nil) {
+		h, err := c.hongguo()
+		if err == nil {
+			err = h.report(r.Context(), p, true)
+		}
+		if err != nil {
+			c.profileMu.RUnlock()
+			return nil, err
+		}
+		it.TotalEpisodes = p.Card.TotalEpisodes
+		loadedAdapter = nil // Already recorded locally and queued for upload.
+	}
+	c.env.hub.Record(it)
 	if loadedAdapter != nil {
 		go func(a adapter) {
 			defer c.profileMu.RUnlock()
@@ -661,6 +819,33 @@ func (c *Core) danmaku(r *http.Request) (any, error) {
 		items = []DanmakuItem{}
 	}
 	return map[string]any{"items": items}, nil
+}
+
+// seekPreview answers a PlaySession's SeekPreviewEndpoint; Count 0 when the
+// video has no frames.
+func (c *Core) seekPreview(r *http.Request) (any, error) {
+	q := r.URL.Query()
+	m, ok := c.parseMode(q.Get("source"))
+	if !ok {
+		return nil, errBadRequest("缺少 source")
+	}
+	a, err := c.modeLocked(m)
+	if err != nil {
+		return nil, err
+	}
+	sp, ok := a.(seekPreviewer)
+	if !ok {
+		return nil, ErrUnsupported("这个平台没有进度预览")
+	}
+	ep, _ := strconv.Atoi(q.Get("ep"))
+	p, err := sp.SeekPreview(r.Context(), q.Get("id"), ep)
+	if err != nil {
+		return nil, err
+	}
+	if p == nil {
+		p = &SeekPreview{Sheets: []string{}}
+	}
+	return p, nil
 }
 
 func (c *Core) subtitle(w http.ResponseWriter, r *http.Request) {
@@ -787,7 +972,7 @@ func (c *Core) itemCard(it hub.Item) MediaCard {
 		Source: m, ID: it.ID, Title: it.Title, Author: it.Author, AuthorID: it.UID,
 		Cover: c.env.ImageURL(m, it.Cover), CoverFormat: "auto", Aspect: Aspect16x9,
 		DurationSec: int(it.Duration.Seconds()), ProgressSec: int(it.Progress.Seconds()),
-		Episode: it.Episode, Ref: it.Ref, IsLive: it.Live, IsVertical: meta.IsVertical,
+		Episode: it.Episode, TotalEpisodes: it.TotalEpisodes, Ref: it.Ref, IsLive: it.Live, IsVertical: meta.IsVertical,
 		Subtitle: meta.Label, Extra: map[string]any{},
 	}
 	if meta.IsVertical {

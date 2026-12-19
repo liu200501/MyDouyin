@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -68,6 +69,7 @@ import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
@@ -90,10 +92,12 @@ import dev.margbug.mydouyin.tv.core.MediaCard
 import dev.margbug.mydouyin.tv.core.Mode
 import dev.margbug.mydouyin.tv.core.ModeInfo
 import dev.margbug.mydouyin.tv.core.isDynamicPostCard
+import dev.margbug.mydouyin.tv.ui.designsystem.progressFillFor
 import dev.margbug.mydouyin.tv.ui.theme.LocalAccent
 import dev.margbug.mydouyin.tv.ui.theme.TvColors
 import dev.margbug.mydouyin.tv.ui.theme.TvDims
 import dev.margbug.mydouyin.tv.ui.theme.accentOf
+import kotlinx.coroutines.delay
 
 val LocalIsTv = staticCompositionLocalOf { true }
 
@@ -379,6 +383,8 @@ fun MediaCardView(
     onFocused: (() -> Unit)? = null,
     restoreFocus: Boolean = false,
     onRestored: () -> Unit = {},
+    /** Non-null while picking cards (#887): a check mark on the cover, filled when picked. */
+    picked: Boolean? = null,
 ) {
     var focused by remember { mutableStateOf(false) }
     val requester = remember { FocusRequester() }
@@ -477,6 +483,7 @@ fun MediaCardView(
                 Cover(coverUrl, Modifier.fillMaxSize())
             }
             CardCoverOverlays(card)
+            if (picked != null) PickMark(picked)
             if (focused) {
                 Box(
                     Modifier
@@ -523,6 +530,20 @@ internal fun marqueeText(text: String, style: TextStyle, measurer: TextMeasurer)
     return text.take(fit.getLineEnd(0, visibleEnd = true)).trimEnd() + "…"
 }
 
+@Composable
+private fun BoxScope.PickMark(picked: Boolean) {
+    if (picked) Box(Modifier.matchParentSize().background(Color(0x66000000)))
+    Text(
+        if (picked) "✓" else "",
+        style = MaterialTheme.typography.labelLarge,
+        color = Color.White,
+        textAlign = TextAlign.Center,
+        modifier = Modifier.align(Alignment.TopStart).padding(8.dp).size(26.dp)
+            .background(if (picked) LocalAccent.current else Color(0x66000000), CircleShape)
+            .border(2.dp, Color.White, CircleShape),
+    )
+}
+
 /** The badge (duration, 直播), score and watch progress drawn over a card's cover. */
 @Composable
 private fun BoxScope.CardCoverOverlays(card: MediaCard) {
@@ -547,7 +568,7 @@ private fun BoxScope.CardCoverOverlays(card: MediaCard) {
     val progress = card.progressSec.toFloat() / card.durationSec.coerceAtLeast(1)
     if (card.progressSec > 0 && card.durationSec > 0) {
         Box(Modifier.align(Alignment.BottomStart).fillMaxWidth().height(3.dp).background(Color(0x55FFFFFF))) {
-            Box(Modifier.fillMaxWidth(progress.coerceIn(0f, 1f)).height(3.dp).background(LocalAccent.current))
+            Box(Modifier.fillMaxWidth(progress.coerceIn(0f, 1f)).height(3.dp).background(progressFillFor(card.source, LocalAccent.current)))
         }
     }
 }
@@ -703,4 +724,30 @@ fun formatTime(sec: Long): String {
     val m = (s % 3600) / 60
     val ss = s % 60
     return if (h > 0) "%d:%02d:%02d".format(h, m, ss) else "%02d:%02d".format(m, ss)
+}
+
+/**
+ * An irreversible action asked for twice (#758: 清空 YouTube 观看记录): the first tap arms it and [content]
+ * shows [armedLabel]; a second within a few seconds runs [action], and otherwise it disarms.
+ */
+@Composable
+internal fun ConfirmTwice(
+    label: String,
+    armedLabel: String,
+    action: () -> Unit,
+    content: @Composable (label: String, armed: Boolean, tap: () -> Unit) -> Unit,
+) {
+    var armed by remember { mutableStateOf(false) }
+    LaunchedEffect(armed) {
+        if (armed) {
+            delay(4_000)
+            armed = false
+        }
+    }
+    content(if (armed) armedLabel else label, armed) {
+        if (armed) {
+            armed = false
+            action()
+        } else armed = true
+    }
 }

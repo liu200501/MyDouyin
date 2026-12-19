@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -75,6 +76,19 @@ type dyQRSession struct {
 	gotQR           bool
 	ssoToken        string
 	ssoQRURL        string
+	failure         string // why the last stage that failed gave no code, for the final message
+}
+
+// label names the page a stage reads its code from, as the failure message says it.
+func (s dyQRStage) label() string {
+	switch s {
+	case dyQRStageCreator:
+		return "创作者中心"
+	case dyQRStageSSO:
+		return "SSO 二维码接口"
+	default:
+		return "网页登录页"
+	}
 }
 
 const (
@@ -86,6 +100,7 @@ const (
 	dyQREmptyTimeout         = 20 * time.Second
 	dyFollowLiveTimeout      = 4 * time.Second
 	dyLiveFreshTTL           = 2 * time.Minute
+	dyVODStaleTTL            = 10 * time.Minute
 	dyDislikesFile           = "douyin-disliked.json"
 	maxDouyinDislikes        = 500
 )
@@ -116,10 +131,16 @@ type dyMode struct {
 	disliked       []string // newest first, replaced only after a successful write
 	dm             dyDMState
 
+	emojiMu        sync.Mutex
+	emojiList      []dy.Emoji
+	emojiMap       map[string]string
+	emojiFetchedAt time.Time
+
 	usersVerifyUntil atomic.Int64
 	liveVerifyUntil  atomic.Int64
 	nowFunc          func() time.Time
 	generalBlockedFn func() bool
+	fetchVideo       func(id string) (dy.Video, error) // optional override for tests; defaults to m.c.Video
 }
 
 func newDYMode(e *env) (adapter, error) {
@@ -950,20 +971,31 @@ func (m *dyMode) Hot(context.Context) ([]string, error) {
 	return out, nil
 }
 
+func (m *dyMode) canFetchVideo() bool {
+	return m.fetchVideo != nil || m.c != nil
+}
+
+func (m *dyMode) fetchVideoByID(id string) (dy.Video, error) {
+	if m.fetchVideo != nil {
+		return m.fetchVideo(id)
+	}
+	return m.c.Video(id)
+}
+
 // video is id's video: the one a list brought, else read again.
 func (m *dyMode) video(ctx context.Context, id string) (dy.Video, error) {
-	v, _, err := m.lookupVideo(ctx, id)
+	v, _, _, err := m.lookupVideo(ctx, id)
 	return v, err
 }
 
-func (m *dyMode) lookupVideo(ctx context.Context, id string) (dy.Video, bool, error) {
-	if v, ok := m.videos.get(id); ok {
-		return v, false, nil
+func (m *dyMode) lookupVideo(ctx context.Context, id string) (dy.Video, time.Time, bool, error) {
+	if v, cachedAt, ok := m.videos.getWithTime(id); ok {
+		return v, cachedAt, false, nil
 	}
 	if rid, ok := strings.CutPrefix(id, "live:"); ok {
 		v, err := m.api().LiveRoom(ctx, rid)
 		if errors.Is(err, dy.ErrLiveEnded) {
-			return dy.Video{}, true, errNotFound("主播已下播")
+			return dy.Video{}, time.Time{}, true, errNotFound("主播已下播")
 		}
 		if err == nil {
 			if v.Live != nil && v.Live.FetchedAt.IsZero() {
@@ -974,13 +1006,13 @@ func (m *dyMode) lookupVideo(ctx context.Context, id string) (dy.Video, bool, er
 				m.videos.put(id, v)
 			}
 		}
-		return v, true, err
+		return v, time.Time{}, true, err
 	}
-	v, err := m.c.Video(id)
+	v, err := m.fetchVideoByID(id)
 	if err == nil {
 		m.videos.put(cardID(v), v)
 	}
-	return v, false, err
+	return v, time.Time{}, true, err
 }
 
 func (m *dyMode) refreshLiveRoom(ctx context.Context, prev dy.Video, rid, reqID string) (dy.Video, error) {
@@ -1108,6 +1140,65 @@ func (m *dyMode) Detail(ctx context.Context, q DetailQuery) (Detail, error) {
 	return shortDetail(m.e, ModeDouyin, v, m.signedIn()), nil
 }
 
+func (m *dyMode) loadEmojis() ([]dy.Emoji, map[string]string) {
+	m.emojiMu.Lock()
+	if len(m.emojiList) > 0 && time.Since(m.emojiFetchedAt) < 30*time.Minute {
+		list, mp := m.emojiList, m.emojiMap
+		m.emojiMu.Unlock()
+		return list, mp
+	}
+	m.emojiMu.Unlock()
+
+	if m.c == nil {
+		return nil, nil
+	}
+	list, err := m.c.EmojiList()
+	if err != nil || len(list) == 0 {
+		m.emojiMu.Lock()
+		cachedList, cachedMap := m.emojiList, m.emojiMap
+		m.emojiMu.Unlock()
+		return cachedList, cachedMap
+	}
+	mp := make(map[string]string, len(list))
+	for _, em := range list {
+		if em.Name != "" && em.URL != "" {
+			mp[em.Name] = em.URL
+		}
+	}
+	m.emojiMu.Lock()
+	m.emojiList = list
+	m.emojiMap = mp
+	m.emojiFetchedAt = time.Now()
+	m.emojiMu.Unlock()
+	return list, mp
+}
+
+func (m *dyMode) Emotes(_ context.Context) ([]EmotePackage, error) {
+	list, _ := m.loadEmojis()
+	if len(list) == 0 {
+		return []EmotePackage{}, nil
+	}
+	emotes := make([]Emote, 0, len(list))
+	for _, em := range list {
+		if em.Name == "" || em.URL == "" {
+			continue
+		}
+		emotes = append(emotes, Emote{
+			Text: em.Name,
+			URL:  m.e.ImageURL(ModeDouyin, em.URL),
+		})
+	}
+	if len(emotes) == 0 {
+		return []EmotePackage{}, nil
+	}
+	return []EmotePackage{{
+		ID:     "douyin-emoji",
+		Title:  "抖音表情",
+		Icon:   emotes[0].URL,
+		Emotes: emotes,
+	}}, nil
+}
+
 // readErr is dyErr, except that a read Douyin held back for its
 // verification, asked by this device's own page, can be passed here: the
 // app shows the verification and retries (#761). Pointing the user at a
@@ -1142,6 +1233,8 @@ func (m *dyMode) Comments(ctx context.Context, id, cursor string) (CommentPage, 
 		return CommentPage{}, m.readErr(err)
 	}
 	out := shortComments(m.e, ModeDouyin, cs, next)
+	_, emojiMap := m.loadEmojis()
+	attachDouyinCommentSegments(m.e, ModeDouyin, out.Items, emojiMap)
 	out.CanPost = true
 	if v, ok := m.videos.get(id); ok && v.Comments > 0 {
 		out.Total = int64(v.Comments)
@@ -1154,7 +1247,10 @@ func (m *dyMode) CommentReplies(ctx context.Context, id, replyID, cursor string)
 	if err != nil {
 		return CommentPage{}, m.readErr(err)
 	}
-	return shortComments(m.e, ModeDouyin, cs, next), nil
+	out := shortComments(m.e, ModeDouyin, cs, next)
+	_, emojiMap := m.loadEmojis()
+	attachDouyinCommentSegments(m.e, ModeDouyin, out.Items, emojiMap)
+	return out, nil
 }
 
 func (m *dyMode) PostComment(_ context.Context, req CommentPostRequest) (Comment, error) {
@@ -1165,7 +1261,10 @@ func (m *dyMode) PostComment(_ context.Context, req CommentPostRequest) (Comment
 	if err != nil {
 		return Comment{}, dyErr(err)
 	}
-	return shortComment(m.e, ModeDouyin, c), nil
+	cm := shortComment(m.e, ModeDouyin, c)
+	_, emojiMap := m.loadEmojis()
+	cm.Segments = parseDouyinEmojiSegments(m.e, ModeDouyin, cm.Text, emojiMap)
+	return cm, nil
 }
 
 func (m *dyMode) Play(ctx context.Context, scope *PlayScope, req PlayRequest) (PlaySession, error) {
@@ -1188,7 +1287,7 @@ func (m *dyMode) Play(ctx context.Context, scope *PlayScope, req PlayRequest) (P
 		ep = collectionEpisode(collection, req)
 		videoID = ep.ID
 	}
-	v, refreshed, err := m.lookupVideo(ctx, videoID)
+	v, cachedAt, refreshed, err := m.lookupVideo(ctx, videoID)
 	if err != nil {
 		return PlaySession{}, dyErr(err)
 	}
@@ -1213,7 +1312,12 @@ func (m *dyMode) Play(ctx context.Context, scope *PlayScope, req PlayRequest) (P
 			}
 		}
 		s := shortSession(m.e, ModeDouyin, v, m.signedIn())
-		playErr := playLive(ctx, scope, &s, v, req.Quality, media.StreamOptions{Headers: dyLiveHeaders})
+		// Settings.DouyinLiveQuality picks the stream unless the player names one (#835).
+		liveQuality := req.Quality
+		if liveQuality == "" && m.e.settings != nil {
+			liveQuality = m.e.settings.Get().DouyinLiveQuality
+		}
+		playErr := playLive(ctx, scope, &s, v, liveQuality, media.StreamOptions{Headers: dyLiveHeaders})
 		if playErr != nil && !refreshed && canRefresh && ctx.Err() == nil {
 			fresh, ferr := m.refreshLiveRoom(ctx, v, rid, req.ID)
 			if ferr != nil {
@@ -1228,7 +1332,7 @@ func (m *dyMode) Play(ctx context.Context, scope *PlayScope, req PlayRequest) (P
 			}
 			v = fresh
 			s = shortSession(m.e, ModeDouyin, v, m.signedIn())
-			playErr = playLive(ctx, scope, &s, v, req.Quality, media.StreamOptions{Headers: dyLiveHeaders})
+			playErr = playLive(ctx, scope, &s, v, liveQuality, media.StreamOptions{Headers: dyLiveHeaders})
 		}
 		if playErr != nil {
 			return PlaySession{}, dyErr(playErr)
@@ -1249,8 +1353,28 @@ func (m *dyMode) Play(ctx context.Context, scope *PlayScope, req PlayRequest) (P
 		return s, nil
 	}
 	s := shortSession(m.e, ModeDouyin, v, m.signedIn())
-	if err := playVOD(ctx, scope, &s, v, req.Quality, m.e.settings.Get().PreferredQuality, media.StreamOptions{Headers: dyVideoHeaders}); err != nil {
-		return PlaySession{}, dyErr(err)
+	playOpts := media.StreamOptions{Headers: dyVideoHeaders}
+	pref := m.e.settings.Get().PreferredQuality
+	playErr := playVOD(ctx, scope, &s, v, req.Quality, pref, playOpts)
+	if playErr != nil && !refreshed && m.canFetchVideo() && ctx.Err() == nil {
+		var cachedAge time.Duration
+		if !cachedAt.IsZero() {
+			cachedAge = time.Since(cachedAt)
+		}
+		if errors.Is(playErr, media.ErrSourceForbidden) || cachedAge > dyVODStaleTTL {
+			if fresh, ferr := m.fetchVideoByID(videoID); ferr == nil {
+				m.videos.put(cardID(fresh), fresh)
+				if videoID != "" && videoID != cardID(fresh) {
+					m.videos.put(videoID, fresh)
+				}
+				v = fresh
+				s = shortSession(m.e, ModeDouyin, v, m.signedIn())
+				playErr = playVOD(ctx, scope, &s, v, req.Quality, pref, playOpts)
+			}
+		}
+	}
+	if playErr != nil {
+		return PlaySession{}, dyErr(playErr)
 	}
 	if mix {
 		setCollection(&s, collection, ep)
@@ -1459,7 +1583,7 @@ func (m *dyMode) evalQR(ctx context.Context, pageURL, js string) (WebResult, err
 
 func (m *dyMode) QRStart(context.Context) (QRStart, error) {
 	if m.qrEval == nil && (m.e.bridge == nil || !m.e.bridge.Connected()) {
-		return QRStart{}, ErrUnsupported("抖音扫码需要电视 WebView，请稍后重试，或通过手机助手导入 Cookie")
+		return QRStart{}, ErrUnsupported("抖音扫码需要本机 WebView，请稍后重试，或改用网页登录、手机助手导入 Cookie")
 	}
 	const lifetime = 180
 	now := m.now()
@@ -1475,7 +1599,15 @@ func (m *dyMode) QRStart(context.Context) (QRStart, error) {
 	return QRStart{SessionID: m.qr.id, ExpiresInSec: lifetime, Hint: "打开抖音 App，点左上角的扫一扫"}, nil
 }
 
-const dyQRFallbackFailMessage = "电视 WebView 无法获取抖音二维码，请改用下方「网页登录」、左侧「手机遥控 / 扫码导入」或「桌面伴侣」同步登录"
+// dyQRFailMessage says why no code came, on the TV and the phone alike (#970): the
+// last stage's failure, else the stage that showed none.
+func dyQRFailMessage(sess dyQRSession) string {
+	reason := sess.failure
+	if reason == "" {
+		reason = sess.stage.label() + "未显示二维码"
+	}
+	return "本机 WebView 未能获取抖音二维码（" + reason + "），请改用「网页登录」、「手机遥控 / 扫码导入」或「桌面伴侣」同步登录"
+}
 
 func (m *dyMode) QRPoll(ctx context.Context, id string) (QRPoll, error) {
 	expired := QRPoll{Status: QRExpired, Message: "二维码已过期，请刷新"}
@@ -1519,8 +1651,19 @@ func (m *dyMode) QRPoll(ctx context.Context, id string) (QRPoll, error) {
 		default:
 			res, empty, err = m.pollWebQRStage(stageCtx, id, dy.LoginURL)
 		}
+		stageTimedOut := ctx.Err() == nil && (stageCtx.Err() == context.DeadlineExceeded || errors.Is(err, context.DeadlineExceeded))
 		stageCancel()
 		if err != nil {
+			log.Printf("dy: qr stage %d failed (timeout=%v): %v", sess.stage, stageTimedOut, err)
+			failure := sess.stage.label() + "：" + err.Error()
+			if stageTimedOut {
+				failure = sess.stage.label() + "加载超时"
+			}
+			m.mu.Lock()
+			if m.qr.id == id {
+				m.qr.failure = failure
+			}
+			m.mu.Unlock()
 			// A broken/unreachable page on an earlier stage falls through to the next stage
 			// instead of immediately aborting QR login.
 			if sess.stage < dyQRStageWeb && !sess.gotQR {
@@ -1528,7 +1671,12 @@ func (m *dyMode) QRPoll(ctx context.Context, id string) (QRPoll, error) {
 					continue
 				}
 			}
-			return QRPoll{Status: QRFailed, Message: "抖音登录页打不开：" + err.Error()}, nil
+			// The last page still loading on a slow phone keeps loading in the WebView, and
+			// the next poll awaits it: its time running out is an empty poll, not a failure (#864).
+			if !stageTimedOut || sess.gotQR {
+				return QRPoll{Status: QRFailed, Message: "抖音登录页打不开：" + err.Error()}, nil
+			}
+			empty = true
 		}
 		if !empty {
 			return res, nil
@@ -1540,10 +1688,12 @@ func (m *dyMode) QRPoll(ctx context.Context, id string) (QRPoll, error) {
 			m.mu.Unlock()
 			return expired, nil
 		}
-		if !m.qr.gotQR && now.Sub(m.qr.startedAt) >= dyQREmptyTimeout {
+		// Each stage gets the whole budget: earlier stages' timeouts must not spend the last one's.
+		if !m.qr.gotQR && now.Sub(m.qr.stageStartedAt) >= dyQREmptyTimeout {
+			msg := dyQRFailMessage(m.qr)
 			m.qr = dyQRSession{}
 			m.mu.Unlock()
-			return QRPoll{Status: QRFailed, Message: dyQRFallbackFailMessage}, nil
+			return QRPoll{Status: QRFailed, Message: msg}, nil
 		}
 		m.qr.stageEmptyPolls++
 		emptyPolls := m.qr.stageEmptyPolls
@@ -1569,11 +1719,12 @@ func (m *dyMode) QRPoll(ctx context.Context, id string) (QRPoll, error) {
 			case dyQRStageWeb:
 				if emptyPolls >= 3 && stageElapsed >= dyQRCreatorFallbackWait {
 					m.mu.Lock()
+					msg := dyQRFailMessage(m.qr)
 					if m.qr.id == id {
 						m.qr = dyQRSession{}
 					}
 					m.mu.Unlock()
-					return QRPoll{Status: QRFailed, Message: dyQRFallbackFailMessage}, nil
+					return QRPoll{Status: QRFailed, Message: msg}, nil
 				}
 			}
 		}
@@ -1592,6 +1743,7 @@ func (m *dyMode) advanceQRStage(id string, from dyQRStage, clearSSO bool) bool {
 	m.qr.stage = from + 1
 	m.qr.stageStartedAt = now
 	m.qr.stageEmptyPolls = 0
+	m.qr.failure = ""
 	if clearSSO {
 		m.qr.ssoToken, m.qr.ssoQRURL = "", ""
 	}
@@ -1650,7 +1802,15 @@ func (m *dyMode) pollSSOQRStage(ctx context.Context, id string, sess dyQRSession
 			ErrorCode   int    `json:"errorCode"`
 			Description string `json:"description"`
 		}
-		if json.Unmarshal(r.Value, &got) != nil || !got.OK || got.Token == "" {
+		if json.Unmarshal(r.Value, &got) != nil {
+			return QRPoll{}, true, nil
+		}
+		if !got.OK {
+			// sso.douyin.com now sends its pages to www.douyin.com, whose HTML the call cannot read (#970):
+			// the stage has failed, so the next one starts now rather than after more empty polls.
+			return QRPoll{}, false, errors.New(cmp.Or(got.Description, "没有给出二维码"))
+		}
+		if got.Token == "" {
 			return QRPoll{}, true, nil
 		}
 		qrURL := strings.TrimSpace(got.QRCode)
@@ -1960,26 +2120,36 @@ func (p *cursorPages[T]) clear() {
 	p.mu.Unlock()
 }
 
+type videoCacheEntry struct {
+	video    dy.Video
+	cachedAt time.Time
+}
+
 // videoCache keeps the videos lists brought, by card id, so playing one
 // needs no second read.
 type videoCache struct {
 	mu     sync.Mutex
-	m      map[string]dy.Video
+	m      map[string]videoCacheEntry
 	recent []string // oldest first
 }
 
 const keepVideos = 400
 
-func newVideoCache() *videoCache { return &videoCache{m: map[string]dy.Video{}} }
+func newVideoCache() *videoCache { return &videoCache{m: map[string]videoCacheEntry{}} }
 
 func (c *videoCache) get(id string) (dy.Video, bool) {
+	v, _, ok := c.getWithTime(id)
+	return v, ok
+}
+
+func (c *videoCache) getWithTime(id string) (dy.Video, time.Time, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	v, ok := c.m[id]
+	e, ok := c.m[id]
 	if ok {
 		c.touch(id)
 	}
-	return v, ok
+	return e.video, e.cachedAt, ok
 }
 
 func (c *videoCache) touch(id string) {
@@ -1990,9 +2160,13 @@ func (c *videoCache) touch(id string) {
 }
 
 func (c *videoCache) put(id string, v dy.Video) {
+	c.putAt(id, v, time.Now())
+}
+
+func (c *videoCache) putAt(id string, v dy.Video, at time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.m[id] = v
+	c.m[id] = videoCacheEntry{video: v, cachedAt: at}
 	c.touch(id)
 	c.trimLocked(keepVideos)
 }
@@ -2251,8 +2425,60 @@ func shortComment(e *env, mode Mode, c dy.Comment) Comment {
 	}
 	return Comment{
 		ID: c.ID, Author: c.Author, Avatar: e.ImageURL(mode, c.Avatar), Text: c.Text, Images: images,
-		TimeText: when, Location: c.Place, ReplyTo: c.ReplyTo, LikeCount: int64(c.Likes), ReplyCount: int64(c.Replies),
+		TimeText: when, Location: c.Place, ReplyTo: c.ReplyTo, LikeCount: int64(c.Likes), Liked: c.Liked, ReplyCount: int64(c.Replies),
 	}
+}
+
+func attachDouyinCommentSegments(e *env, mode Mode, items []Comment, emojiMap map[string]string) {
+	if len(emojiMap) == 0 {
+		return
+	}
+	for i := range items {
+		if len(items[i].Segments) == 0 {
+			items[i].Segments = parseDouyinEmojiSegments(e, mode, items[i].Text, emojiMap)
+		}
+		for j := range items[i].Replies {
+			if len(items[i].Replies[j].Segments) == 0 {
+				items[i].Replies[j].Segments = parseDouyinEmojiSegments(e, mode, items[i].Replies[j].Text, emojiMap)
+			}
+		}
+	}
+}
+
+func parseDouyinEmojiSegments(e *env, mode Mode, text string, emojiMap map[string]string) []CommentSegment {
+	if text == "" || len(emojiMap) == 0 || !strings.ContainsRune(text, '[') {
+		return nil
+	}
+	var segs []CommentSegment
+	plainStart := 0
+	for i := 0; i < len(text); {
+		if text[i] == '[' {
+			if closeRel := strings.IndexByte(text[i:], ']'); closeRel > 1 {
+				token := text[i : i+closeRel+1]
+				if rawURL := emojiMap[token]; rawURL != "" {
+					if plainStart < i {
+						segs = append(segs, CommentSegment{Kind: "text", Text: text[plainStart:i]})
+					}
+					imgURL := rawURL
+					if e != nil {
+						imgURL = e.ImageURL(mode, rawURL)
+					}
+					segs = append(segs, CommentSegment{Kind: "emote", Text: token, URL: imgURL, Size: 1})
+					i += closeRel + 1
+					plainStart = i
+					continue
+				}
+			}
+		}
+		i++
+	}
+	if len(segs) == 0 {
+		return nil
+	}
+	if plainStart < len(text) {
+		segs = append(segs, CommentSegment{Kind: "text", Text: text[plainStart:]})
+	}
+	return segs
 }
 
 // resumeShort has a short video go on where the hub says it stopped: the
@@ -2299,6 +2525,10 @@ func streamType(u string) string {
 // names it to play that pick over Settings.PreferredQuality.
 const smartQuality = "智能"
 
+// bestQuality plays a video's finest definition and a live room's finest
+// stream, as the desktop's 最高画质 does (#835).
+const bestQuality = "最高画质"
+
 // qualityRank orders the definitions internal/dy and internal/tiktok name a
 // video's qualities in; the names are also Settings.PreferredQuality's values.
 var qualityRank = map[string]int{"4K": 5, "2K": 4, "1080P": 3, "720P": 2, "540P": 1}
@@ -2309,7 +2539,8 @@ var qualityRank = map[string]int{"4K": 5, "2K": 4, "1080P": 3, "720P": 2, "540P"
 // videoQuality).
 func vodQuality(v dy.Video, want string) (q dy.Quality, ok bool) {
 	for _, c := range v.Qualities {
-		if c.Name == want && c.URL != "" {
+		// Douyin lists a video's definitions finest first.
+		if (c.Name == want || want == bestQuality) && c.URL != "" {
 			return c, true
 		}
 	}

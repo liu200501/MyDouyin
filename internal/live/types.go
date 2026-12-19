@@ -35,6 +35,19 @@ func IsLivePlatform(p Platform) bool {
 	}
 }
 
+// Overseas tells whether p is reached through the overseas proxy that TikTok
+// and YouTube use; the domestic platforms connect directly.
+func Overseas(p Platform) bool {
+	return p == PlatformTwitch
+}
+
+// OverseasImageHost tells whether host serves an overseas platform's covers
+// and avatars (Twitch's jtvnw.net), which the overseas proxy fetches too.
+func OverseasImageHost(host string) bool {
+	host = strings.ToLower(host)
+	return host == "jtvnw.net" || strings.HasSuffix(host, ".jtvnw.net")
+}
+
 func IsValidPlatform(p Platform) bool {
 	return IsLivePlatform(p) || p == PlatformWeb
 }
@@ -183,15 +196,22 @@ func (e *ChatRejected) Error() string {
 }
 
 type DanmakuMsg struct {
-	ID        string    `json:"id,omitempty"`
-	Platform  Platform  `json:"platform"`
-	User      string    `json:"user"`
-	Text      string    `json:"text"`
-	Color     uint32    `json:"color,omitempty"`
-	Mode      uint8     `json:"mode,omitempty"`
-	SuperChat bool      `json:"superChat,omitempty"`
-	Price     int       `json:"price,omitempty"`
-	At        time.Time `json:"at"`
+	ID                string    `json:"id,omitempty"`
+	Platform          Platform  `json:"platform"`
+	User              string    `json:"user"`
+	Text              string    `json:"text"`
+	Color             uint32    `json:"color,omitempty"`
+	Mode              uint8     `json:"mode,omitempty"`
+	SuperChat         bool      `json:"superChat,omitempty"`
+	SuperChatDelete   bool      `json:"superChatDelete,omitempty"`
+	SuperChatBackfill bool      `json:"superChatBackfill,omitempty"`
+	Price             int       `json:"price,omitempty"`
+	PriceCNY          float64   `json:"priceCny,omitempty"`
+	DurationSec       int       `json:"durationSec,omitempty"`
+	ExpiresAt         time.Time `json:"expiresAt,omitempty"`
+	HeaderColor       uint32    `json:"headerColor,omitempty"`
+	BgColor           uint32    `json:"bgColor,omitempty"`
+	At                time.Time `json:"at"`
 }
 
 type SearchRoom struct {

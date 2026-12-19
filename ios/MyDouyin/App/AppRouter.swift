@@ -10,7 +10,8 @@ protocol AppRouting: AnyObject {
     /// short feed around it; a loaded `detail` saves the drama player a fetch.
     func play(_ card: MediaCard, episodeIndex: Int?, playlist: [MediaCard], detail: MediaDetailData?, from presenter: UIViewController)
     func openDetail(for card: MediaCard, from presenter: UIViewController)
-    func openCreator(authorId: String, name: String, source: ModeID, from presenter: UIViewController)
+    /// A plugin creator's page also needs the card's `authorToken`.
+    func openCreator(authorId: String, name: String, source: ModeID, authorToken: String, from presenter: UIViewController)
     func openShortFeed(items: [MediaCard], startIndex: Int, from presenter: UIViewController)
     /// `episodeIndex` nil starts at the episode the series was left off at.
     func openDramaBinge(card: MediaCard, episodeIndex: Int?, from presenter: UIViewController)
@@ -27,9 +28,22 @@ protocol AppRouting: AnyObject {
     func openAccounts(highlighting mode: ModeID?, from presenter: UIViewController)
     func switchToSearchTab()
     func switchToTab(_ tab: AppTab)
+    func registerLongPlayer(_ player: LongPlayerViewController)
+    func restoreLongPlayerFromPiP(_ player: LongPlayerViewController, completion: @escaping (Bool) -> Void)
+    @discardableResult
+    func handleIncomingURL(_ url: URL) -> Bool
 }
 
 extension AppRouting {
+    func openCreator(authorId: String, name: String, source: ModeID, from presenter: UIViewController) {
+        openCreator(authorId: authorId, name: name, source: source, authorToken: "", from: presenter)
+    }
+
+    /// The page of `card`'s creator, carrying the author token a plugin's author page needs.
+    func openCreator(of card: MediaCard, from presenter: UIViewController) {
+        openCreator(authorId: card.creatorId, name: card.author, source: card.source, authorToken: card.authorToken, from: presenter)
+    }
+
     func openComments(for card: MediaCard, from presenter: UIViewController) {
         openComments(for: card, episode: nil, defaultToEpisode: false, from: presenter)
     }
@@ -39,6 +53,7 @@ extension AppRouting {
 final class AppRouter: AppRouting {
     let store: AppStore
     weak var shell: MainShellController?
+    private weak var activeLongPlayer: LongPlayerViewController?
 
     init(store: AppStore) {
         self.store = store
@@ -50,10 +65,11 @@ final class AppRouter: AppRouting {
             let deckDetent = UISheetPresentationController.Detent.custom(identifier: .init("modeDeck")) { context in
                 min(context.maximumDetentValue * 0.78, 620)
             }
-            sheet.detents = [deckDetent, .large()]
+            sheet.detents = [deckDetent]
+            sheet.selectedDetentIdentifier = deckDetent.identifier
             sheet.prefersGrabberVisible = true
             sheet.preferredCornerRadius = Theme.Radius.sheet
-            sheet.prefersScrollingExpandsWhenScrolledToEdge = true
+            sheet.prefersScrollingExpandsWhenScrolledToEdge = false
         }
         presenter.present(vc, animated: true)
     }
@@ -63,7 +79,7 @@ final class AppRouter: AppRouting {
         case .player:
             play(card, episodeIndex: card.startEpisodeIndex, playlist: playlist, detail: nil, from: presenter)
         case .creator:
-            openCreator(authorId: card.creatorId, name: card.author, source: card.source, from: presenter)
+            openCreator(of: card, from: presenter)
         case .post:
             openDetail(for: card, from: presenter)
         case .upcoming:
@@ -94,25 +110,28 @@ final class AppRouter: AppRouting {
         }
     }
 
+    /// A photo note opens its own note page; everything else the media detail page.
     func openDetail(for card: MediaCard, from presenter: UIViewController) {
-        let vc = MediaDetailViewController(card: card, store: store, router: self)
+        let vc: UIViewController = card.isGalleryNote
+            ? PhotoNoteViewController(card: card, store: store, router: self)
+            : MediaDetailViewController(card: card, store: store, router: self)
         vc.hidesBottomBarWhenPushed = true
         if let nav = presenter.navigationController {
             nav.pushViewController(vc, animated: true)
         } else {
-            let nav = UINavigationController(rootViewController: vc)
-            presenter.present(nav, animated: true)
+            presentModalNavigation(root: vc, from: presenter)
         }
     }
 
-    func openCreator(authorId: String, name: String, source: ModeID, from presenter: UIViewController) {
-        let vc = CreatorProfileViewController(authorId: authorId, initialName: name, source: source, store: store, router: self)
+    func openCreator(authorId: String, name: String, source: ModeID, authorToken: String, from presenter: UIViewController) {
+        let vc = CreatorProfileViewController(
+            authorId: authorId, initialName: name, source: source, authorToken: authorToken, store: store, router: self
+        )
         vc.hidesBottomBarWhenPushed = true
         if let nav = presenter.navigationController {
             nav.pushViewController(vc, animated: true)
         } else {
-            let nav = UINavigationController(rootViewController: vc)
-            presenter.present(nav, animated: true)
+            presentModalNavigation(root: vc, from: presenter)
         }
     }
 
@@ -125,8 +144,7 @@ final class AppRouter: AppRouting {
             store: store,
             router: self
         )
-        vc.modalPresentationStyle = .overFullScreen
-        vc.modalTransitionStyle = .coverVertical
+        vc.installSlideBackTransition()
         presenter.present(vc, animated: true)
     }
 
@@ -153,21 +171,20 @@ final class AppRouter: AppRouting {
             store: store,
             router: self
         )
-        vc.modalPresentationStyle = .overFullScreen
-        vc.modalTransitionStyle = .coverVertical
+        vc.installSlideBackTransition()
         presenter.present(vc, animated: true)
     }
 
     func openLongPlayer(card: MediaCard, episodeIndex: Int?, multiLive: Bool = false, from presenter: UIViewController) {
         let vc = LongPlayerViewController(card: card, episodeIndex: episodeIndex, multiLive: multiLive, store: store, router: self)
-        vc.modalPresentationStyle = .fullScreen
-        vc.modalTransitionStyle = .crossDissolve
+        activeLongPlayer = vc
+        vc.installSlideBackTransition()
         presenter.present(vc, animated: true)
     }
 
     func openNovelReader(book: MediaCard, chapterIndex: Int = 0, from presenter: UIViewController) {
         let vc = NovelReaderViewController(book: book, chapterIndex: chapterIndex, store: store)
-        vc.modalPresentationStyle = .fullScreen
+        vc.installSlideBackTransition()
         presenter.present(vc, animated: true)
     }
 
@@ -197,8 +214,8 @@ final class AppRouter: AppRouting {
             card: repository.offlineCard(item), episodeIndex: item.episodeIndex, multiLive: false,
             store: store, router: self, offlineDownload: item
         )
-        vc.modalPresentationStyle = .fullScreen
-        vc.modalTransitionStyle = .crossDissolve
+        activeLongPlayer = vc
+        vc.installSlideBackTransition()
         presenter.present(vc, animated: true)
     }
 
@@ -218,11 +235,12 @@ final class AppRouter: AppRouting {
             let douyinDetent = UISheetPresentationController.Detent.custom(identifier: .init("commentsSheet")) { context in
                 context.maximumDetentValue * 0.70
             }
-            sheet.detents = [douyinDetent, .large()]
+            sheet.detents = [douyinDetent]
             sheet.selectedDetentIdentifier = douyinDetent.identifier
             sheet.prefersGrabberVisible = false
             sheet.preferredCornerRadius = 16
-            sheet.prefersScrollingExpandsWhenScrolledToEdge = true
+            sheet.prefersEdgeAttachedInCompactHeight = true
+            sheet.prefersScrollingExpandsWhenScrolledToEdge = false
         }
         presenter.present(vc, animated: true)
     }
@@ -232,8 +250,7 @@ final class AppRouter: AppRouting {
         if let nav = presenter.navigationController {
             nav.pushViewController(vc, animated: true)
         } else {
-            let nav = UINavigationController(rootViewController: vc)
-            presenter.present(nav, animated: true)
+            presentModalNavigation(root: vc, from: presenter)
         }
     }
 
@@ -243,8 +260,17 @@ final class AppRouter: AppRouting {
         if let nav = presenter.navigationController {
             nav.pushViewController(vc, animated: true)
         } else {
-            presenter.present(UINavigationController(rootViewController: vc), animated: true)
+            presentModalNavigation(root: vc, from: presenter)
         }
+    }
+
+    private func presentModalNavigation(root: UIViewController, from presenter: UIViewController) {
+        let nav = UINavigationController(rootViewController: root)
+        let slideBack = nav.installSlideBackTransition()
+        presenter.present(nav, animated: true)
+        slideBack.attachPan(to: nav, edgeWidth: 32, shouldBegin: { [weak nav] _ in
+            nav?.viewControllers.count == 1
+        })
     }
 
     func switchToSearchTab() {
@@ -253,5 +279,89 @@ final class AppRouter: AppRouting {
 
     func switchToTab(_ tab: AppTab) {
         shell?.selectTab(tab)
+    }
+
+    func registerLongPlayer(_ player: LongPlayerViewController) {
+        activeLongPlayer = player
+    }
+
+    func restoreLongPlayerFromPiP(_ player: LongPlayerViewController, completion: @escaping (Bool) -> Void) {
+        activeLongPlayer = player
+        if player.presentingViewController != nil {
+            if let top = player.presentedViewController {
+                top.dismiss(animated: true) {
+                    completion(true)
+                }
+            } else {
+                completion(true)
+            }
+            return
+        }
+        guard let shell else {
+            completion(false)
+            return
+        }
+        var presenter: UIViewController = shell
+        while let presented = presenter.presentedViewController, presented !== player {
+            presenter = presented
+        }
+        if presenter === player {
+            completion(true)
+            return
+        }
+        player.installSlideBackTransition()
+        presenter.present(player, animated: true) {
+            completion(true)
+        }
+    }
+
+    /// Handles `mydouyin://` deep links (`mydouyin://mode/<mode>[/<channel>]`, `mydouyin://search?q=...`,
+    /// `mydouyin://library`, `mydouyin://settings`) for iOS Shortcuts and Share Extensions.
+    @discardableResult
+    func handleIncomingURL(_ url: URL) -> Bool {
+        guard url.scheme?.lowercased() == "mydouyin",
+              let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+            return false
+        }
+        let host = (components.host ?? "").lowercased()
+        let pathParts = components.path
+            .split(separator: "/")
+            .map { String($0).lowercased() }
+
+        switch host {
+        case "mode":
+            guard let rawMode = pathParts.first, store.isInstalled(ModeID(rawValue: rawMode)) else {
+                return false
+            }
+            let mode = ModeID(rawValue: rawMode)
+            store.selectMode(mode)
+            if pathParts.count > 1 {
+                store.selectChannel(pathParts[1], for: mode)
+            }
+            shell?.selectTab(.discover)
+            return true
+
+        case "search":
+            shell?.selectTab(.search)
+            let query = components.queryItems?
+                .first(where: { $0.name == "q" || $0.name == "query" })?
+                .value?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !query.isEmpty {
+                shell?.searchController?.openSearch(query: query)
+            }
+            return true
+
+        case "library":
+            shell?.selectTab(.library)
+            return true
+
+        case "settings":
+            shell?.selectTab(.settings)
+            return true
+
+        default:
+            return false
+        }
     }
 }

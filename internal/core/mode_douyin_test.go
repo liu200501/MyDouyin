@@ -218,6 +218,69 @@ func TestPreferredQualityPlaysDouyinVideosOnly(t *testing.T) {
 	}
 }
 
+// 最高画质 plays a video's finest definition and a room's finest stream, and
+// Settings.DouyinLiveQuality picks a room's stream unless the player names
+// one, the finest at or below it where the room lacks it (#835).
+func TestDouyinBestQualityAndLiveQualityPreference(t *testing.T) {
+	v := dy.Video{PlayURL: "smart", Qualities: []dy.Quality{{Name: "8K", URL: "8k"}, {Name: "2K", URL: "2k"}, {Name: "720P", URL: "720"}}}
+	if q, ok := vodQuality(v, bestQuality); !ok || q.URL != "8k" {
+		t.Fatalf("最高画质 = %+v, %v", q, ok)
+	}
+	if _, ok := vodQuality(dy.Video{PlayURL: "smart"}, bestQuality); ok {
+		t.Fatal("a video without definitions plays Douyin's pick")
+	}
+
+	path := filepath.Join(t.TempDir(), "settings.json")
+	settings := openSettings(path)
+	for _, bad := range []string{`{"douyinLiveQuality":"1080P"}`, `{"douyinLiveQuality":"智能"}`} {
+		if _, _, err := settings.Patch([]byte(bad)); err == nil {
+			t.Fatalf("%s was accepted", bad)
+		}
+	}
+	if _, _, err := settings.Patch([]byte(`{"preferredQuality":"最高画质","douyinLiveQuality":"蓝光"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if got := openSettings(path).Get(); got.PreferredQuality != bestQuality || got.DouyinLiveQuality != "蓝光" {
+		t.Fatalf("saved preferences read back as %q / %q", got.PreferredQuality, got.DouyinLiveQuality)
+	}
+
+	hls := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\nseg.ts\n")
+	}))
+	t.Cleanup(hls.Close)
+	m := &dyMode{e: &env{profileDir: t.TempDir(), settings: settings}, videos: newVideoCache()}
+	m.videos.put("live:1", dy.Video{ID: "live:1", Live: &dy.Live{RoomID: "1", Streams: []dy.LiveStream{
+		{Name: "原画", URL: hls.URL + "/origin.m3u8"}, {Name: "超清", URL: hls.URL + "/uhd.m3u8"}, {Name: "高清", URL: hls.URL + "/hd.m3u8"},
+	}}})
+	active := func(quality string) string {
+		t.Helper()
+		scope := newScope(m.e)
+		t.Cleanup(scope.release)
+		s, err := m.Play(t.Context(), scope, PlayRequest{Source: ModeDouyin, ID: "live:1", Quality: quality})
+		if err != nil {
+			t.Fatalf("play %q: %v", quality, err)
+		}
+		for _, q := range s.Qualities {
+			if q.Active {
+				return q.ID
+			}
+		}
+		return ""
+	}
+	if got := active(""); got != "超清" {
+		t.Fatalf("蓝光 preferred in a room without it played %q, want 超清", got)
+	}
+	if got := active("高清"); got != "高清" {
+		t.Fatalf("a stream picked in the player played %q", got)
+	}
+	if _, _, err := settings.Patch([]byte(`{"douyinLiveQuality":"最高画质"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if got := active(""); got != "原画" {
+		t.Fatalf("最高画质 played %q", got)
+	}
+}
+
 func TestShortCommentImages(t *testing.T) {
 	e := &env{apiBase: "http://127.0.0.1:43210"}
 	pics := []dy.CommentPic{
@@ -1359,6 +1422,7 @@ func TestDouyinFollowLivePlayAndHistoryMerge(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = hlog.Flush() })
 	m.e.hub = hlog
 
 	// 1. 关注 page 1 prepends live followed creator with 直播中 badge ahead of videos.
@@ -1880,5 +1944,44 @@ func TestDouyinShortMetadataFields(t *testing.T) {
 	liveSess := shortSession(e, ModeDouyin, dy.Video{ID: "l1", Author: "刚子", Live: &dy.Live{WebRID: "123", Viewers: "1019"}}, true)
 	if !liveSess.IsLive || liveSess.Subtitle != "1019 在看" {
 		t.Fatalf("live shortSession = %+v", liveSess)
+	}
+}
+
+// #864: on a slow phone every page outlives its 12s eval. Creator and SSO fall
+// through, and the last page, still loading in the WebView, must get the next
+// poll instead of failing the login with "context deadline exceeded".
+func TestDouyinQRSlowLastPageKeepsWaiting(t *testing.T) {
+	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	dir := t.TempDir()
+	webCalls := 0
+	m := &dyMode{
+		e:       &env{profileDir: dir, settings: openSettings(filepath.Join(dir, "settings.json"))},
+		pages:   newCursorPages[dy.Video](),
+		notes:   newCursorPages[dy.Comment](),
+		videos:  newVideoCache(),
+		users:   newUserCache(),
+		nowFunc: func() time.Time { return now },
+		qrEval: func(_ context.Context, pageURL, _ string) (WebResult, error) {
+			now = now.Add(dyQRStageEvalTimeout)
+			if pageURL == dy.LoginURL {
+				webCalls++
+				if webCalls > 1 {
+					return WebResult{Value: []byte(`{"src":"data:image/png;base64,U0xPVw==","scanned":false,"expired":false,"verify":false}`)}, nil
+				}
+			}
+			return WebResult{}, context.DeadlineExceeded
+		},
+	}
+	start, err := m.QRStart(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := m.QRPoll(t.Context(), start.SessionID)
+	if err != nil || first.Status != QRWaiting {
+		t.Fatalf("first poll = %+v, %v; want waiting while the last page loads", first, err)
+	}
+	second, err := m.QRPoll(t.Context(), start.SessionID)
+	if err != nil || second.Status != QRWaiting || second.QRURL != "data:image/png;base64,U0xPVw==" {
+		t.Fatalf("second poll = %+v, %v; want the QR code", second, err)
 	}
 }

@@ -138,6 +138,7 @@ type Video struct {
 	Mix              Mix    // the series the video is an episode of, if any
 	Live             *Live  // a live room in the list, which has no PlayURL
 	Ad               bool   // Douyin marks it a paid ad (is_ads): 千川's 带货 promotions, games' and apps' ads
+	Commerce         bool   // 挂车带货 or 商单 without is_ads: a product anchor, promotions, 星图 (#909)
 	Created          time.Time
 	Pinned           bool   // the author pinned it atop their posts
 	MusicTitle       string // Douyin's music title, when it names one
@@ -156,6 +157,7 @@ type Video struct {
 	Mentions []Mention // the @某人 in Desc that Douyin names, each with their sec_uid
 
 	CoCreators []CoCreator // the 共创 Douyin names beside the author, in its order; nil for most videos
+	AuthorRole string      // the author's own part in a 共创 (策划…), where co_creators names them too; "" otherwise
 
 	Chapters []Chapter     // the 章节 Douyin marks on the progress bar, by time; nil for most videos
 	Thumbs   *media.Frames // the frames shown over the progress bar where the pointer is, if Douyin gave them (big_thumbs)
@@ -280,10 +282,8 @@ type SubtitleTrack struct {
 	Original bool   // true when this track is the video's original spoken-language caption
 }
 
-// Quality is a definition a video comes in: 4K, 2K, 1080P, 720P or 540P
-// with its sound. 1080P and below prefer H.264; 4K and 2K allow HEVC MP4
-// because Douyin only serves UHD gears in H.265, and only on a machine that
-// decodes HEVC (#127).
+// Quality is a video stream with audio. Resolutions above 1080P can use
+// HEVC MP4 when the machine has a decoder (#127).
 type Quality struct {
 	Name       string
 	URL        string
@@ -339,9 +339,14 @@ type LiveStream struct {
 	// FLV and BackupFLV are the same variant as HTTP-FLV, which comes a few
 	// seconds nearer the live edge than the HLS (#41).
 	FLV, BackupFLV string
-	Codec          string // normalized video codec ("h264", "hevc", or "")
-	H264           bool
-	Level          int
+	// OriginalFLV is the anchor's own push, where this variant (原画) is
+	// Douyin's H.264 re-encode of it: an anchor pushing HEVC gets one as
+	// the web's origin, which smears as the picture moves (#888). Only a
+	// player decoding HEVC plays it; the re-encode backs it up.
+	OriginalFLV string
+	Codec       string // normalized video codec ("h264", "hevc", or "")
+	H264        bool
+	Level       int
 }
 
 // Live is a room broadcasting now: its stream as HLS, which AVFoundation
@@ -486,6 +491,31 @@ func sdkParamsH264(paramsJSON string) bool {
 	return ok
 }
 
+// liveOriginalFLV is the anchor's own push, from the room's sound-only
+// variant (ao): the push's FLV with only_audio=1, which douyin.com's feed
+// lists without it as 原画. The rest of the signed query stays as given.
+func liveOriginalFLV(aoFLVs ...string) string {
+	for _, u := range aoFLVs {
+		base, query, ok := strings.Cut(u, "?")
+		if !ok {
+			continue
+		}
+		var kept []string
+		audioOnly := false
+		for _, kv := range strings.Split(query, "&") {
+			if k, _, _ := strings.Cut(kv, "="); k == "only_audio" {
+				audioOnly = true
+				continue
+			}
+			kept = append(kept, kv)
+		}
+		if audioOnly {
+			return httpsURL(base + "?" + strings.Join(kept, "&"))
+		}
+	}
+	return ""
+}
+
 func parseLiveStreams(stream rawStreamURL) (streams []LiveStream, qualities []Quality, defaultQuality, hls, h264 string) {
 	type rawVariant struct {
 		HLS    string `json:"hls"`
@@ -552,6 +582,7 @@ func parseLiveStreams(stream rawStreamURL) (streams []LiveStream, qualities []Qu
 		}, true
 	}
 
+	original := liveOriginalFLV(sdk.Data["ao"].Main.FLV, sdk.Data["ao"].Backup.FLV)
 	if len(stream.SDK.Pull.Options.Qualities) > 0 && len(sdk.Data) > 0 {
 		for _, q := range stream.SDK.Pull.Options.Qualities {
 			if strings.EqualFold(q.SDKKey, "ao") || q.Disable == 1 {
@@ -603,6 +634,13 @@ func parseLiveStreams(stream rawStreamURL) (streams []LiveStream, qualities []Qu
 				FLV:    flvOf(httpsURL(u)),
 				Level:  liveKeyRank(key),
 			})
+		}
+	}
+
+	for i := range streams {
+		st := &streams[i]
+		if strings.EqualFold(st.SDKKey, "origin") && original != "" && st.FLV != "" && liveStreamName(st.FLV) != liveStreamName(original) {
+			st.OriginalFLV = original
 		}
 	}
 
@@ -1068,6 +1106,8 @@ func (c *Client) callWithLoginContext(ctx context.Context, l login, method, path
 	case err != nil:
 	case resp.StatusCode == http.StatusForbidden && path == videoDetailPath:
 		err = &VideoForbiddenError{SignedIn: hasLoggedInOrTicketGuardCookie(l.cookie)}
+	case resp.StatusCode == http.StatusForbidden:
+		err = &GatewayForbiddenError{Path: path, Status: resp.Status}
 	case resp.StatusCode != 200:
 		if path == "/aweme/v1/web/user/profile/self/" {
 			log.Printf("dy: login profile HTTP %d", resp.StatusCode)
@@ -1152,6 +1192,7 @@ type qualityClass struct {
 }
 
 var qualityClasses = []qualityClass{
+	{name: "8K", minShort: 4320, minLong: 7680, allowH265: true},
 	{name: "4K", minShort: 2000, minLong: 3840, allowH265: true},
 	{name: "2K", minShort: 1400, minLong: 2560, allowH265: true},
 	{name: "1080P", minShort: 1080},
@@ -1170,9 +1211,9 @@ func matchQualityClass(w, h int) (qualityClass, bool) {
 }
 
 // playURL is the address of an H.264 stream with audio for 智能, plus the
-// selectable definitions (4K, 2K, 1080P, 720P, 540P). The top play_addr can
+// selectable definitions (8K through 540P). The top play_addr can
 // be 1080p and 100 MB+ for a long video, so 智能 picks the smallest H.264 mp4
-// of at least 540p; dash gears have no audio. 4K and 2K accept muxed H.265 mp4
+// of at least 540p; dash gears have no audio. 2K and up accept muxed H.265 mp4
 // when no H.264 gear exists for that resolution and hevc says this machine
 // decodes it: without a decoder Windows fails it with 0xc00d5212 (#127).
 func playURL(top addr, gears []struct {
@@ -1355,14 +1396,21 @@ type aweme struct {
 			FollowStatus int    `json:"follow_status"`
 		} `json:"co_creators"`
 	} `json:"cooperation_info"`
+
+	commerceMarks // 挂车带货 and 商单 marks beyond is_ads (#909)
 }
 
-// coCreators are a's 共创 with an account to open, each once, the author
-// left out should Douyin name them too.
-func (a aweme) coCreators() []CoCreator {
-	var out []CoCreator
+// coCreators are a's 共创 with an account to open, each once, and the
+// author's own part in it. The author stays out of the list should Douyin
+// name them too, by sec_uid or by uid: they are the video's author, never a
+// 共创 beside themselves (#1055).
+func (a aweme) coCreators() (out []CoCreator, authorRole string) {
 	seen := map[string]bool{a.Author.SecUID: true}
 	for _, x := range a.Cooperation.CoCreators {
+		if x.SecUID != "" && x.SecUID == a.Author.SecUID || x.UID != "" && x.UID == a.Author.UID {
+			authorRole = cmp.Or(authorRole, strings.TrimSpace(x.Role))
+			continue
+		}
 		if x.SecUID == "" || seen[x.SecUID] {
 			continue
 		}
@@ -1372,7 +1420,7 @@ func (a aweme) coCreators() []CoCreator {
 			Role: strings.TrimSpace(x.Role),
 		})
 	}
-	return out
+	return out, authorRole
 }
 
 // chapters is a's chapter_list in order of time, the untitled left out.
@@ -1477,7 +1525,9 @@ func videos(list []aweme) []Video {
 			Cover: a.Video.Cover.first(), Poster: firstNonEmpty(a.Video.Origin.first(), a.Video.Cover.first()), WideCover: a.Video.Wide.first(),
 			Avatar: a.Author.Avatar.first(), Created: time.Unix(a.Created, 0),
 			Liked: a.Digged == 1, Saved: a.Saved == 1, Recommended: a.Recommended == 2, Pinned: a.Top == 1, CommentSearch: a.commentSearchPrompt(),
-			Mentions: a.mentions(), Chapters: a.chapters(), Thumbs: media.BigThumbFrames(a.Video.Thumbs), CoCreators: a.coCreators()}
+			Mentions: a.mentions(), Chapters: a.chapters(), Thumbs: media.BigThumbFrames(a.Video.Thumbs),
+			Commerce: a.commerce()}
+		v.CoCreators, v.AuthorRole = a.coCreators()
 		if album := a.album(); album != nil {
 			first := album.Photos[0]
 			v.Album, v.W, v.H = album, first.W, first.H
@@ -1631,11 +1681,17 @@ func (c *Client) getJSONOrPage(path, q string, v interface{ code() int }) error 
 	l := c.requestCookies()
 	b, err := c.callWithLogin(l, "GET", path, q, "")
 	_, forbidden := errors.AsType[*VideoForbiddenError](err)
+	_, gateway := errors.AsType[*GatewayForbiddenError](err)
 	empty := err == nil && len(b) == 0
 	blocked := forbidden || errors.Is(err, ErrVerify)
 	verified := c.web != nil && c.onPage()
 	switch {
 	case verified && (blocked || empty):
+		b, err = c.pageGet(path, q)
+	case gateway && c.web != nil:
+		// The gateway refuses a login whose cookies lack what the official
+		// page adds (UIFID on an Android WebView sign-in, #862); the page
+		// signs and sends its own cookies.
 		b, err = c.pageGet(path, q)
 	case path == videoDetailPath && (blocked || empty) && !hasLoggedInOrTicketGuardCookie(l.cookie):
 		c.refreshAnonymous(l)
@@ -1760,36 +1816,89 @@ const searchPath = "/aweme/v1/web/search/item/"
 // (seen 2026-11-30: the same search with them returns videos).
 const statusSearchNeedsLogin = 2483
 
-func searchQuery(keyword string, offset int) string {
-	return fmt.Sprintf("search_channel=aweme_video_web&keyword=%s&search_source=normal_search&query_correct_type=1&is_filter_search=0&offset=%d&count=10", url.QueryEscape(keyword), offset)
+// SearchFilterRow is a row of the search page's 筛选: the query key it sets
+// and its options, each its label and the value Douyin's page sends; the
+// first is 不限. Always rows go in 综合's filter_selected even at 不限.
+type SearchFilterRow struct {
+	Label, Key  string
+	Options     [][2]string
+	Always      bool
+	GeneralOnly bool // 综合's only, which 视频 has none of
+}
+
+// SearchFilterRows are 筛选's rows as Douyin's search page has them, their
+// values as its page sent them (seen 2026-12-16, #858).
+var SearchFilterRows = [...]SearchFilterRow{
+	{Label: "排序依据", Key: "sort_type", Always: true, Options: [][2]string{{"综合排序", "0"}, {"最新发布", "2"}, {"最多点赞", "1"}}},
+	{Label: "发布时间", Key: "publish_time", Always: true, Options: [][2]string{{"不限", "0"}, {"一天内", "1"}, {"一周内", "7"}, {"半年内", "180"}}},
+	{Label: "视频时长", Key: "filter_duration", Options: [][2]string{{"不限", ""}, {"1分钟以下", "0-1"}, {"1-5分钟", "1-5"}, {"5分钟以上", "5-10000"}}},
+	{Label: "搜索范围", Key: "search_range", Options: [][2]string{{"不限", "0"}, {"关注的人", "3"}, {"最近看过", "1"}, {"还未看过", "2"}}},
+	{Label: "内容形式", Key: "content_type", GeneralOnly: true, Options: [][2]string{{"不限", "0"}, {"视频", "1"}, {"图文", "2"}}},
+}
+
+// SearchFilter is what 筛选 picked: for each of SearchFilterRows, the index
+// of its option. The zero SearchFilter filters nothing.
+type SearchFilter [len(SearchFilterRows)]int
+
+// query is f as a search asks it: 综合 as one JSON filter_selected, 视频
+// each row its own key, without 内容形式.
+func (f SearchFilter) query(general bool) string {
+	var set bool
+	for i, r := range SearchFilterRows {
+		set = set || f[i] != 0 && (general || !r.GeneralOnly)
+	}
+	if !set {
+		return "is_filter_search=0"
+	}
+	if !general {
+		q := url.Values{"is_filter_search": {"1"}}
+		for i, r := range SearchFilterRows {
+			if !r.GeneralOnly {
+				q.Set(r.Key, r.Options[f[i]][1])
+			}
+		}
+		return q.Encode()
+	}
+	var sel []string
+	for i, r := range SearchFilterRows {
+		if r.Always || f[i] != 0 {
+			sel = append(sel, strconv.Quote(r.Key)+":"+strconv.Quote(r.Options[f[i]][1]))
+		}
+	}
+	return "is_filter_search=1&filter_selected=" + url.QueryEscape("{"+strings.Join(sel, ",")+"}")
+}
+
+func searchQuery(keyword string, f SearchFilter, offset int) string {
+	return fmt.Sprintf("search_channel=aweme_video_web&keyword=%s&search_source=normal_search&query_correct_type=1&%s&offset=%d&count=10", url.QueryEscape(keyword), f.query(false), offset)
 }
 
 // SearchVerifyPath is Search's first page as the app's page asks it, to pass
 // Douyin's verification on when Search gives ErrVerify.
-func SearchVerifyPath(keyword string) string {
-	return pagePath(searchPath, searchQuery(keyword, 0))
+func SearchVerifyPath(keyword string, f SearchFilter) string {
+	return pagePath(searchPath, searchQuery(keyword, f, 0))
 }
 
 // Search pages through the videos found for keyword, as the search page's
-// 视频 tab lists them. Held back for Douyin's verification, it asks the app's
-// page, as Comments does, and is ErrVerify while the page is held back too.
-func (c *Client) Search(keyword string) Pager[Video] {
-	return searchPager(c, searchPath, func(offset int) string { return searchQuery(keyword, offset) }, searchVideos)
+// 视频 tab lists them, filtered by f. Held back for Douyin's verification, it
+// asks the app's page, as Comments does, and is ErrVerify while the page is
+// held back too.
+func (c *Client) Search(keyword string, f SearchFilter) Pager[Video] {
+	return searchPager(c, searchPath, func(offset int) string { return searchQuery(keyword, f, offset) }, searchVideos)
 }
 
 const generalSearchPath = "/aweme/v1/web/general/search/single/"
 
-func generalSearchQuery(keyword string, offset int) string {
+func generalSearchQuery(keyword string, f SearchFilter, offset int) string {
 	first := 0
 	if offset == 0 {
 		first = 1
 	}
-	return fmt.Sprintf("search_channel=aweme_general&enable_history=%d&keyword=%s&search_source=normal_search&query_correct_type=1&is_filter_search=0&from_group_id=&offset=%d&count=10&need_filter_settings=%d&list_type=single", first, url.QueryEscape(keyword), offset, first)
+	return fmt.Sprintf("search_channel=aweme_general&enable_history=%d&keyword=%s&search_source=normal_search&query_correct_type=1&%s&from_group_id=&offset=%d&count=10&need_filter_settings=%d&list_type=single", first, url.QueryEscape(keyword), f.query(true), offset, first)
 }
 
 // SearchGeneralVerifyPath is SearchGeneral's first page as the app's page asks it.
-func SearchGeneralVerifyPath(keyword string) string {
-	return pagePath(generalSearchPath, generalSearchQuery(keyword, 0))
+func SearchGeneralVerifyPath(keyword string, f SearchFilter) string {
+	return pagePath(generalSearchPath, generalSearchQuery(keyword, f, 0))
 }
 
 // SearchGeneral pages through what the search page's 综合 tab finds for
@@ -1797,9 +1906,9 @@ func SearchGeneralVerifyPath(keyword string) string {
 // videos and 图文, and those of the 合集 cards among them. Its cards of
 // accounts and related words are left out: SearchUsers has the accounts. It
 // needs no more than Search does and passes verification as Search does
-// (seen 2026-12-08).
-func (c *Client) SearchGeneral(keyword string) Pager[Video] {
-	return searchPager(c, generalSearchPath, func(offset int) string { return generalSearchQuery(keyword, offset) }, searchVideos)
+// (seen 2026-12-08). f filters it as 筛选 does.
+func (c *Client) SearchGeneral(keyword string, f SearchFilter) Pager[Video] {
+	return searchPager(c, generalSearchPath, func(offset int) string { return generalSearchQuery(keyword, f, offset) }, searchVideos)
 }
 
 // searchGeneralMinYield is the minimum number of videos expected from
@@ -1819,9 +1928,9 @@ func (c *Client) SearchGeneralElseVideos(keyword string) Pager[Video] {
 	usingVideos := c.generalBlocked()
 	var next Pager[Video]
 	if usingVideos {
-		next = c.Search(keyword)
+		next = c.Search(keyword, SearchFilter{})
 	} else {
-		next = c.SearchGeneral(keyword)
+		next = c.SearchGeneral(keyword, SearchFilter{})
 	}
 	first := true
 	yielded := 0
@@ -1851,17 +1960,17 @@ func (c *Client) SearchGeneralElseVideos(keyword string) Pager[Video] {
 					c.markGeneralVerify()
 					first = false
 					usingVideos = true
-					next = c.Search(keyword)
+					next = c.Search(keyword, SearchFilter{})
 					continue
 				case first && err != nil && !errors.Is(err, ErrNeedLogin):
 					first = false
 					usingVideos = true
-					next = c.Search(keyword)
+					next = c.Search(keyword, SearchFilter{})
 					continue
 				case err == nil && len(vs) == 0 && (first || yielded < searchGeneralMinYield):
 					first = false
 					usingVideos = true
-					next = c.Search(keyword)
+					next = c.Search(keyword, SearchFilter{})
 					continue
 				}
 			}
@@ -2201,7 +2310,7 @@ func (c *Client) posts(secUID, strategy string, cursor int64) Pager[Video] {
 			Cursor  int64 `json:"max_cursor"`
 		}
 		q := fmt.Sprintf("sec_user_id=%s&max_cursor=%d&count=18&locate_query=false&show_live_replay_strategy=1&need_time_list=1&time_list_query=0&whale_cut_token=&cut_version=1%s", url.QueryEscape(secUID), cursor, strategy)
-		if err := c.getJSON("/aweme/v1/web/aweme/post/", q, &r); err != nil {
+		if err := c.getJSONOrPage("/aweme/v1/web/aweme/post/", q, &r); err != nil {
 			return nil, false, err
 		}
 		cursor = r.Cursor
@@ -2252,7 +2361,7 @@ func (c *Client) postsNewer(secUID, strategy string, afterMs, ceilMs, hintSpanMs
 		} else {
 			q = fmt.Sprintf("sec_user_id=%s&max_cursor=%d&min_cursor=%d&count=18&locate_query=false&show_live_replay_strategy=1&need_time_list=0&time_list_query=0&whale_cut_token=&cut_version=1%s", escapedUID, maxMs, minMs, strategy)
 		}
-		if err := c.getJSON("/aweme/v1/web/aweme/post/", q, &r); err != nil {
+		if err := c.getJSONOrPage("/aweme/v1/web/aweme/post/", q, &r); err != nil {
 			return nil, false, 0, err
 		}
 		return videos(r.List), r.HasMore != 0, r.Cursor, nil
@@ -2455,7 +2564,7 @@ func (c *Client) Following(secUID string) Pager[User] {
 			HasMore bool      `json:"has_more"`
 		}
 		q := fmt.Sprintf("user_id=&sec_user_id=%s&offset=%d&min_time=0&max_time=0&count=20&source_type=4&gps_access=0&address_book_access=0", url.QueryEscape(secUID), offset)
-		if err := c.getJSON("/aweme/v1/web/user/following/list/", q, &r); err != nil {
+		if err := c.getJSONOrPage("/aweme/v1/web/user/following/list/", q, &r); err != nil {
 			return nil, false, err
 		}
 		out := make([]User, len(r.List))
@@ -2482,7 +2591,7 @@ func (c *Client) Followers(secUID string) Pager[User] {
 			MinTime int64     `json:"min_time"`
 		}
 		q := fmt.Sprintf("user_id=&sec_user_id=%s&offset=0&min_time=0&max_time=%d&count=20&source_type=%d&gps_access=0&address_book_access=0", url.QueryEscape(secUID), maxTime, sourceType)
-		if err := c.getJSON("/aweme/v1/web/user/follower/list/", q, &r); err != nil {
+		if err := c.getJSONOrPage("/aweme/v1/web/user/follower/list/", q, &r); err != nil {
 			return nil, false, err
 		}
 		out := make([]User, len(r.List))
@@ -2529,7 +2638,7 @@ type Comment struct {
 
 // comment is a comment as the lists give it.
 type comment struct {
-	CID   string
+	CID   flexID
 	Text  string
 	Extra []commentExtra `json:"text_extra"`
 	User  struct {
@@ -2553,7 +2662,7 @@ type comment struct {
 }
 
 func (x comment) comment() Comment {
-	cm := Comment{ID: x.CID, Author: x.User.Nickname, AuthorID: x.User.SecUID, Avatar: x.User.Avatar.first(), Text: x.Text, Place: x.Place,
+	cm := Comment{ID: string(x.CID), Author: x.User.Nickname, AuthorID: x.User.SecUID, Avatar: x.User.Avatar.first(), Text: x.Text, Place: x.Place,
 		ReplyTo: x.ReplyTo, ReplyToID: x.ReplyToSecUID,
 		Likes: x.Likes, Replies: x.Replies, Time: time.Unix(x.Time, 0), Liked: x.Digged != 0, Links: x.links()}
 	for _, im := range x.Images {
@@ -2598,7 +2707,15 @@ func (c *Client) EmojiList() ([]Emoji, error) {
 			URL  addr   `json:"emoji_url"`
 		} `json:"emoji_list"`
 	}
-	if err := c.getJSON("/aweme/v1/web/emoji/list", "", &r); err != nil {
+	const path = "/aweme/v1/web/emoji/list"
+	if c.web != nil && c.onPage() {
+		// Right after its verification, Douyin answers the page that passed
+		// it, not the client: asking it directly would be held back (#761).
+		b, err := c.pageGet(path, "")
+		if err := decodeReply(path, b, err, &r); err != nil {
+			return nil, err
+		}
+	} else if err := c.getJSON(path, "", &r); err != nil {
 		return nil, err
 	}
 	out := make([]Emoji, 0, len(r.List))
@@ -2888,10 +3005,33 @@ type noticeUser struct {
 type noticeComment struct {
 	CID       flexID `json:"cid"`
 	CommentID flexID `json:"comment_id"`
-	ReplyID   flexID `json:"reply_id"`
-	VideoID   flexID `json:"aweme_id"`
-	Text      string
-	User      noticeUser
+	// A reply's top-level comment, "0" for a top-level comment; a reply to
+	// a reply names the reply it answers in reply_to_reply_id, which is not
+	// its thread.
+	ReplyID  flexID `json:"reply_id"`
+	ParentID flexID `json:"parent_id"`
+	VideoID  flexID `json:"aweme_id"`
+	Text     string
+	User     noticeUser
+}
+
+// noticeThread is the top-level comment whose thread holds comment id of
+// video, cm as the notice gives it; "" where it is a top-level comment.
+// Douyin's web notices name the thread in level1_comment, in the comment's
+// reply_id, or only in parent_id (#867), which is the video for a
+// top-level comment; failing those, in the comment it replies to.
+func noticeThread(video, id string, cm, root, reply noticeComment, parent flexID) string {
+	notVideo := func(p flexID) flexID {
+		if string(p) == video {
+			return ""
+		}
+		return p
+	}
+	thread := noticeID(root.CID, root.CommentID, cm.ReplyID, notVideo(parent), notVideo(cm.ParentID), reply.ReplyID, reply.CID, reply.CommentID)
+	if thread == id {
+		return ""
+	}
+	return thread
 }
 
 func noticeID(ids ...flexID) string {
@@ -2930,8 +3070,15 @@ func (c *Client) notices(markRead bool) Pager[Notice] {
 				Digg      struct {
 					Type    int          `json:"digg_type"` // 1 a video, 3 a comment
 					From    []noticeUser `json:"from_user"`
-					Comment struct{ Text string }
-					Aweme   struct{ Desc string }
+					Comment noticeComment
+					// A liked reply's thread, as a comment notice names it (#1031).
+					Root     noticeComment `json:"level1_comment"`
+					Reply    noticeComment `json:"reply_comment"`
+					ParentID flexID        `json:"parent_id"`
+					Aweme    struct {
+						ID   flexID `json:"aweme_id"`
+						Desc string
+					}
 				}
 				Comment struct {
 					Type      int    `json:"comment_type"` // 2 a reply
@@ -2939,7 +3086,11 @@ func (c *Client) notices(markRead bool) Pager[Notice] {
 					Comment   noticeComment
 					Root      noticeComment `json:"level1_comment"`
 					Reply     noticeComment `json:"reply_comment"`
-					Aweme     struct {
+					// A reply's top-level comment, or the video for a top-level
+					// comment; Douyin's notices send no reply_id, and no cid in
+					// level1_comment or reply_comment (#867).
+					ParentID flexID `json:"parent_id"`
+					Aweme    struct {
 						ID flexID `json:"aweme_id"`
 					}
 				}
@@ -2977,7 +3128,11 @@ func (c *Client) notices(markRead bool) Pager[Notice] {
 				}
 				n.Action, n.Text = "赞了你的作品", x.Digg.Aweme.Desc
 				if x.Digg.Type == 3 {
-					n.Action, n.Text = "赞了你的评论", x.Digg.Comment.Text
+					cm := x.Digg.Comment
+					n.Action, n.Text = "赞了你的评论", cm.Text
+					n.VideoID = noticeID(x.VideoID, cm.VideoID, x.Digg.Aweme.ID)
+					n.CommentID = noticeID(cm.CID, cm.CommentID, x.CommentID)
+					n.RootCommentID = noticeThread(n.VideoID, n.CommentID, cm, x.Digg.Root, x.Digg.Reply, x.Digg.ParentID)
 				}
 			case 31:
 				n.Kind = NoticeComment
@@ -2985,10 +3140,7 @@ func (c *Client) notices(markRead bool) Pager[Notice] {
 				n.User, n.Text = cm.User.user(), cm.Text
 				n.VideoID = noticeID(x.VideoID, cm.VideoID, x.Comment.Aweme.ID, root.VideoID, reply.VideoID)
 				n.CommentID = noticeID(cm.CID, cm.CommentID, x.Comment.CommentID, x.CommentID)
-				n.RootCommentID = noticeID(root.CID, root.CommentID, cm.ReplyID, reply.ReplyID, reply.CID, reply.CommentID)
-				if n.RootCommentID == n.CommentID {
-					n.RootCommentID = ""
-				}
+				n.RootCommentID = noticeThread(n.VideoID, n.CommentID, cm, root, reply, x.Comment.ParentID)
 				n.Action = "评论了你的作品"
 				if x.Comment.Type == 2 || n.RootCommentID != "" {
 					n.Action = "回复了你的评论"
@@ -3061,7 +3213,7 @@ func (c *Client) Liked(secUID string) Pager[Video] {
 			HasMore int   `json:"has_more"`
 		}
 		q := fmt.Sprintf("sec_user_id=%s&max_cursor=%d&min_cursor=0&whale_cut_token=&cut_version=1&count=18&publish_video_strategy_type=2", url.QueryEscape(secUID), cursor)
-		if err := c.getJSON("/aweme/v1/web/aweme/favorite/", q, &r); err != nil {
+		if err := c.getJSONOrPage("/aweme/v1/web/aweme/favorite/", q, &r); err != nil {
 			return nil, false, err
 		}
 		more := r.HasMore != 0 && r.Cursor != cursor
@@ -3212,6 +3364,11 @@ const videoDetailPath = "/aweme/v1/web/aweme/detail/"
 type VideoForbiddenError struct{ SignedIn bool }
 
 func (*VideoForbiddenError) Error() string { return "抖音拒绝了视频详情请求（403）" }
+
+// GatewayForbiddenError is Douyin's gateway refusing a read with HTTP 403.
+type GatewayForbiddenError struct{ Path, Status string }
+
+func (e *GatewayForbiddenError) Error() string { return "dy: " + e.Path + " " + e.Status }
 
 // Video reads one video as it is now, the user's like and save of it included.
 func (c *Client) Video(id string) (Video, error) {
@@ -3400,7 +3557,7 @@ func (c *Client) History() Pager[Video] {
 			Cursor  int64 `json:"max_cursor"`
 			HasMore int   `json:"has_more"`
 		}
-		if err := c.getJSON("/aweme/v1/web/history/read/", fmt.Sprintf("max_cursor=%d&count=20", cursor), &r); err != nil {
+		if err := c.getJSONOrPage("/aweme/v1/web/history/read/", fmt.Sprintf("max_cursor=%d&count=20", cursor), &r); err != nil {
 			return nil, false, err
 		}
 		more := r.HasMore != 0 && r.Cursor != cursor
@@ -3479,16 +3636,19 @@ func (c *Client) fetchFreshLiveTTWID(ctx context.Context) string {
 
 // liveAnonTTWID returns an anonymous "ttwid=..." cookie pair suitable for
 // live.douyin.com endpoints, never reusing cookies from a logged-in or
-// bd_ticket_guard-tainted session.
-func (c *Client) liveAnonTTWID(ctx context.Context, forceRefresh bool) string {
+// bd_ticket_guard-tainted session. refused is a pair live.douyin.com just
+// turned away, "" for none: it is replaced by a fresh one, unless another
+// request replaced it already.
+func (c *Client) liveAnonTTWID(ctx context.Context, refused string) string {
 	now := c.now()
 	c.liveTTWIDMu.Lock()
 	defer c.liveTTWIDMu.Unlock()
 
+	forceRefresh := refused != "" && c.liveTTWID == refused
 	if !forceRefresh && c.liveTTWID != "" && now.Before(c.liveTTWIDExp) {
 		return c.liveTTWID
 	}
-	if !forceRefresh {
+	if !forceRefresh && refused == "" {
 		if raw := c.cookies().cookie; raw != "" && !hasLoggedInOrTicketGuardCookie(raw) {
 			if pair := extractCookiePair(raw, "ttwid"); pair != "" {
 				c.liveTTWID = pair
@@ -3505,17 +3665,19 @@ func (c *Client) liveAnonTTWID(ctx context.Context, forceRefresh bool) string {
 	return ""
 }
 
-func (c *Client) liveEnterCookie(ctx context.Context, forceRefresh bool) string {
-	if ttwid := c.liveAnonTTWID(ctx, forceRefresh); ttwid != "" {
-		return ttwid + "; " + liveACNonce
-	}
-	return liveACNonce
-}
-
 const liveWebQuery = "aid=6383&app_name=douyin_web&live_id=1&device_platform=web&language=zh-CN"
 
+// liveRefusedError is live.douyin.com answering with a status other than 200.
+type liveRefusedError struct{ path, status string }
+
+func (e *liveRefusedError) Error() string { return "dy: " + e.path + " " + e.status }
+
+// liveWebGet reads path of live.douyin.com anonymously. Douyin answers a
+// ttwid it does not know with an empty body, and one it throttles, after a
+// burst of room checks, with HTTP 444 for minutes; a fresh ttwid is let
+// through at once (#947), so either is retried once with one.
 func (c *Client) liveWebGet(ctx context.Context, path, encoded, referer string) ([]byte, error) {
-	get := func(forceRefresh bool) ([]byte, error) {
+	get := func(ttwid string) ([]byte, error) {
 		sig := ""
 		if c.signer != nil {
 			sig = c.signer.Sign(encoded, "")
@@ -3530,7 +3692,11 @@ func (c *Client) liveWebGet(ctx context.Context, path, encoded, referer string) 
 		}
 		req.Header.Set("User-Agent", ua)
 		req.Header.Set("Referer", "https://live.douyin.com/"+referer)
-		req.Header.Set("Cookie", c.liveEnterCookie(ctx, forceRefresh))
+		cookie := liveACNonce
+		if ttwid != "" {
+			cookie = ttwid + "; " + liveACNonce
+		}
+		req.Header.Set("Cookie", cookie)
 		resp, err := c.http.Do(req)
 		if err != nil {
 			return nil, err
@@ -3541,14 +3707,16 @@ func (c *Client) liveWebGet(ctx context.Context, path, encoded, referer string) 
 			return nil, err
 		}
 		if resp.StatusCode != http.StatusOK {
-			return nil, fmt.Errorf("dy: %s %s", path, resp.Status)
+			return nil, &liveRefusedError{path, resp.Status}
 		}
 		return bytes.TrimSpace(b), nil
 	}
 
-	b, err := get(false)
-	if err == nil && len(b) == 0 {
-		b, err = get(true)
+	ttwid := c.liveAnonTTWID(ctx, "")
+	b, err := get(ttwid)
+	var refused *liveRefusedError
+	if err == nil && len(b) == 0 || errors.As(err, &refused) {
+		b, err = get(c.liveAnonTTWID(ctx, ttwid))
 	}
 	if err == nil && len(b) == 0 {
 		err = fmt.Errorf("dy: %s: empty reply", path)

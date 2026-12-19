@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -141,6 +142,9 @@ func (a *app) ytPollDeviceAuth(ctx context.Context, y *ytApp, gen int, deviceCod
 	timer := time.NewTimer(interval)
 	defer timer.Stop()
 
+	// stop is set on the UI thread, which runs a poll's answer after the
+	// poll has moved on: a later round reads it.
+	var stop atomic.Bool
 	for {
 		select {
 		case <-ctx.Done():
@@ -160,10 +164,12 @@ func (a *app) ytPollDeviceAuth(ctx context.Context, y *ytApp, gen int, deviceCod
 			continue
 		}
 
-		stop := false
+		if stop.Load() {
+			return
+		}
 		a.post(func() {
 			if a.yt != y || y.authGen != gen || !y.loginOpen {
-				stop = true
+				stop.Store(true)
 				return
 			}
 			y.authStatus = res.Status
@@ -176,7 +182,7 @@ func (a *app) ytPollDeviceAuth(ctx context.Context, y *ytApp, gen int, deviceCod
 				}
 			case yt.DeviceAuthExpired, yt.DeviceAuthDenied:
 				y.authMsg = res.Message
-				stop = true
+				stop.Store(true)
 			case yt.DeviceAuthSuccess:
 				y.signedIn = true
 				y.account = res.Account
@@ -188,10 +194,10 @@ func (a *app) ytPollDeviceAuth(ctx context.Context, y *ytApp, gen int, deviceCod
 				} else if y.root == ytRootMine {
 					a.ytLoadMine(y.mineTab, true)
 				}
-				stop = true
+				stop.Store(true)
 			}
 		})
-		if stop || res.Status == yt.DeviceAuthSuccess || res.Status == yt.DeviceAuthExpired || res.Status == yt.DeviceAuthDenied {
+		if res.Status == yt.DeviceAuthSuccess || res.Status == yt.DeviceAuthExpired || res.Status == yt.DeviceAuthDenied {
 			return
 		}
 		if res.Status == yt.DeviceAuthSlowDown {
@@ -418,6 +424,23 @@ func (a *app) ytWebSignIn() string {
 	return strings.Join(parts, "; ")
 }
 
+// ytVerifyFirefoxUA is the user agent of Google's sign-in in WebView2.
+// Google refuses its sign-in in embedded Edge WebView2, whose own user
+// agent and client hints name it (MicrosoftEdge/WebView2Feedback#1647):
+// the page loads and takes the email, and 下一步 then goes nowhere (#956).
+// An overridden user agent also drops WebView2's client hints. Firefox ESR
+// 153's: Google also turns away browsers it finds out of date.
+const ytVerifyFirefoxUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:153.0) Gecko/20100101 Firefox/153.0"
+
+// ytVerifyPageOptions are the page options of Google's sign-in on goos.
+// WKWebView already reads as Safari (safariUA), which Google accepts.
+func ytVerifyPageOptions(opts mygo.PageOptions, goos string) mygo.PageOptions {
+	if goos == "windows" {
+		opts.UserAgent = ytVerifyFirefoxUA
+	}
+	return opts
+}
+
 // ytOpenVerify shows Google's sign-in for YouTube in a page over the app,
 // and plays yp again once the page is back on YouTube signed in.
 func (a *app) ytOpenVerify(yp *ytPlayer) {
@@ -431,6 +454,7 @@ func (a *app) ytOpenVerify(yp *ytPlayer) {
 		a.toast = "验证页打不开：" + err.Error()
 		return
 	}
+	pageOpts = ytVerifyPageOptions(pageOpts, runtime.GOOS)
 	v, err := a.win.NewWebView(mygo.WebViewOptions{
 		URL:  "https://accounts.google.com/ServiceLogin?service=youtube&hl=zh-CN&continue=" + url.QueryEscape(watch),
 		Page: pageOpts,

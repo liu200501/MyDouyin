@@ -203,6 +203,8 @@ func (a *app) preloadNextVideo(p *page) {
 }
 
 // vodOptions is videoOptions with the loudness v was measured at and 音量均衡.
+// An on-demand 抖音 or TikTok video plays its sound apart (#33), so that a
+// held → does not stall it.
 func (a *app) vodOptions(v dy.Video) media.StreamOptions {
 	opts := a.videoOptions(v)
 	// 2026-12-16: 抖音模式下关掉音画分离。SplitMP4Audio 让声音走 mygo/audio，

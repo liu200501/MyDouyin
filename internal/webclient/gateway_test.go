@@ -69,6 +69,19 @@ func login(t *testing.T, base string) http.Header {
 	return http.Header{"Cookie": {cookies[0].Name + "=" + cookies[0].Value}}
 }
 
+func TestWebVersion(t *testing.T) {
+	base := server(t, webclient.New(core.Info{}, "demo"))
+	var health struct {
+		OK      bool
+		Version string
+	}
+	resp := request(t, "GET", base+"/healthz", "", nil, 200)
+	if err := json.NewDecoder(resp.Body).Decode(&health); err != nil || !health.OK || health.Version == "" || health.Version != webclient.Version {
+		t.Fatalf("health = %+v, err = %v", health, err)
+	}
+	request(t, "GET", base+"/api/v1/web-update?force=1", "", nil, 401)
+}
+
 func TestSession(t *testing.T) {
 	api := server(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+coreToken || r.Header.Get("Cookie") != "" {
@@ -117,6 +130,38 @@ func TestSession(t *testing.T) {
 	request(t, "POST", base+"/logout", "", headers, 204)
 	request(t, "GET", base+"/api/v1/modes", "", headers, 401)
 	request(t, "GET", base+"/media/s/id/stream.mp4", "", headers, 401)
+}
+
+// A gateway without a password never pairs its core with a companion; one
+// with a password pairs after login as before.
+func TestCompanionNeedsPassword(t *testing.T) {
+	var paired int
+	api := server(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/v1/companion/") {
+			paired++
+		}
+		w.Write([]byte("{}"))
+	}))
+	info := core.Info{APIBaseURL: api, MediaBaseURL: api, Token: coreToken}
+	open := server(t, webclient.New(info, ""))
+	for _, call := range [][2]string{{"POST", "/api/v1/companion/pair"}, {"POST", "/api/v1/companion/sync"},
+		{"POST", "/api/v1/companion/activate"}, {"DELETE", "/api/v1/companion/pair"}, {"GET", "/api/v1/companion/discover"},
+		{"GET", "/api/v1/companion/status"}, {"DELETE", "/api/v1/companion/saved/x"}} {
+		body := read(t, request(t, call[0], open+call[1], `{"host":"10.0.0.9:43220","code":"123456"}`, nil, 403))
+		if !strings.Contains(body, "MYDOUYIN_WEB_PASSWORD") {
+			t.Fatalf("%s %s: %q does not say how to enable it", call[0], call[1], body)
+		}
+	}
+	request(t, "GET", open+"/api/v1/modes", "", nil, 200)
+	if paired != 0 {
+		t.Fatalf("passwordless gateway reached the core's companion routes %d times", paired)
+	}
+	base := server(t, webclient.New(info, "demo"))
+	request(t, "POST", base+"/api/v1/companion/pair", `{}`, nil, 401)
+	request(t, "POST", base+"/api/v1/companion/pair", `{"host":"10.0.0.9:43220","code":"123456"}`, login(t, base), 200)
+	if paired != 1 {
+		t.Fatalf("signed-in pair reached the core %d times, want 1", paired)
+	}
 }
 
 func TestPlay(t *testing.T) {
