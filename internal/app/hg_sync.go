@@ -529,6 +529,9 @@ func hgMergedProgress(h *hgApp, seriesID string) (hg.WatchEntry, bool) {
 	if !hasCloud || !hg.ShouldPreferCloudProgress(local, hasLocal, cloud) {
 		if hasCloud && hasLocal {
 			local.MarkCloudProgress(cloud.EpisodeIndex, cloud.Position, cloud.Duration) // played through there
+			if local.Duration == 0 && local.EpisodeIndex == cloud.EpisodeIndex && cloud.Duration > 0 {
+				local.Duration = cloud.Duration
+			}
 		}
 		return local, hasLocal
 	}
@@ -601,6 +604,10 @@ type hgTrackEntry struct {
 	InLocal, InCloud bool
 	InFanqie         bool
 	update           string
+	drama            hgDramaSize // the update check's read of the whole drama (#1167)
+	// next is a later season of the same drama, watched but not followed,
+	// that the drama's 继续观看 plays (#937). The row stays its own season (#1078).
+	next hg.WatchEntry
 }
 
 func (e hgTrackEntry) InHongguo() bool {
@@ -621,6 +628,14 @@ func (e *hgTrackEntry) fill(s hg.Series) {
 	if e.ContentType == 0 {
 		e.ContentType = s.ContentType
 	}
+}
+
+// resumeEntry is where e's drama resumes: its next season if there is one.
+func (e hgTrackEntry) resumeEntry() hgTrackEntry {
+	if e.next.SeriesID == "" {
+		return e
+	}
+	return hgTrackEntry{WatchEntry: e.next, AlbumID: cmp.Or(e.next.AlbumID, e.AlbumID), ContentType: e.ContentType}
 }
 
 func (e hgTrackEntry) series() hg.Series {
@@ -802,8 +817,11 @@ func hgShelfByCollectTime(favs []hg.CloudFavorite) []hg.CloudFavorite {
 	return out
 }
 
+// rollupFavorites points each followed season at the newest season of its
+// drama watched. Each row stays the season followed, with its own status: a
+// season watched but not followed is no row, only where the drama resumes
+// (#1078).
 func (h *hgApp) rollupFavorites(rows []hgTrackEntry, at map[string]int) {
-	h.favoriteOrigins = nil
 	if len(rows) == 0 {
 		return
 	}
@@ -821,7 +839,6 @@ func (h *hgApp) rollupFavorites(rows []hgTrackEntry, at map[string]int) {
 		}
 		return nil
 	})
-	h.favoriteOrigins = map[string]string{}
 	for i := range rows {
 		row := &rows[i]
 		id := row.SeriesID
@@ -833,7 +850,6 @@ func (h *hgApp) rollupFavorites(rows []hgTrackEntry, at map[string]int) {
 			row.UpdatedAt = latest.UpdatedAt
 			continue
 		}
-		// Explicit favorites remain individually removable in the season drawer.
 		// The first row in a group supplies its collapsed card.
 		if j, exists := at[latest.SeriesID]; exists {
 			if j > i {
@@ -843,11 +859,7 @@ func (h *hgApp) rollupFavorites(rows []hgTrackEntry, at map[string]int) {
 			}
 			continue
 		}
-		h.favoriteOrigins[latest.SeriesID] = id
-		delete(at, id)
-		at[latest.SeriesID] = i
-		row.WatchEntry = latest
-		row.AlbumID = cmp.Or(latest.AlbumID, row.AlbumID)
+		row.next = latest
 	}
 }
 
@@ -906,8 +918,14 @@ func hgMergeHistory(hist *hg.HistoryStore, cloud []hg.CloudProgress) []hgTrackEn
 		if ok {
 			if hg.ShouldPreferCloudProgress(out[i].WatchEntry, true, p) {
 				out[i].WatchEntry = hgApplyCloudProgress(out[i].WatchEntry, p)
-			} else if p.UpdatedAt.After(out[i].UpdatedAt) {
-				out[i].UpdatedAt = p.UpdatedAt // watched there last, not as far
+			} else {
+				out[i].MarkCloudProgress(p.EpisodeIndex, p.Position, p.Duration)
+				if out[i].Duration == 0 && out[i].EpisodeIndex == p.EpisodeIndex && p.Duration > 0 {
+					out[i].Duration = p.Duration
+				}
+				if p.UpdatedAt.After(out[i].UpdatedAt) {
+					out[i].UpdatedAt = p.UpdatedAt // watched there last, not as far
+				}
 			}
 			if out[i].EpisodeCount == 0 {
 				out[i].EpisodeCount = p.EpisodeCount
@@ -915,15 +933,7 @@ func hgMergeHistory(hist *hg.HistoryStore, cloud []hg.CloudProgress) []hgTrackEn
 		} else {
 			i = len(out)
 			at[p.Series.ID] = i
-			out = append(out, hgTrackEntry{WatchEntry: hg.WatchEntry{
-				SeriesID:     p.Series.ID,
-				EpisodeID:    p.EpisodeID,
-				EpisodeIndex: p.EpisodeIndex,
-				Position:     p.Position,
-				Duration:     p.Duration,
-				UpdatedAt:    p.UpdatedAt,
-				EpisodeCount: p.EpisodeCount,
-			}})
+			out = append(out, hgTrackEntry{WatchEntry: hgApplyCloudProgress(hg.WatchEntry{}, p)})
 		}
 		out[i].InCloud = true
 		out[i].fill(p.Series)
@@ -1383,9 +1393,6 @@ func (a *app) hgSyncFavorite(series hg.Series, add bool) {
 	h := a.hg
 	if h == nil || h.auth.api == nil || !h.auth.signedIn || series.ID == "" {
 		return
-	}
-	if origin := h.favoriteOrigins[series.ID]; add && origin != "" {
-		series.ID = origin
 	}
 	au, api, gen := &h.auth, h.auth.api, h.auth.gen
 	before := au.favs

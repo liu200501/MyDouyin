@@ -436,12 +436,15 @@ func cardTarget(contentType, contentID string, command any) (Video, bool) {
 	watch := getPath(command, "watchEndpoint")
 	id := asString(getPath(watch, "videoId"))
 	list := asString(getPath(watch, "playlistId"))
-	if strings.Contains(contentType, "PLAYLIST") || strings.Contains(contentType, "RADIO") {
+	kind := strings.TrimPrefix(strings.TrimPrefix(contentType, "LOCKUP_CONTENT_TYPE_"), "TILE_CONTENT_TYPE_")
+	// A podcast or a show on a channel's 播客 and 播放列表 tabs is a list of
+	// episodes, its contentId the list's.
+	series := (kind == "PODCAST" || kind == "SHOW") && !videoIDRe.MatchString(contentID) && contentID != ""
+	if strings.Contains(contentType, "PLAYLIST") || strings.Contains(contentType, "RADIO") || series {
 		list = cmp.Or(list, contentID)
 		mix := strings.HasPrefix(list, "RD") || strings.Contains(contentType, "RADIO")
 		return Video{ID: id, PlaylistID: list, IsMix: mix}, list != "" && videoIDRe.MatchString(id)
 	}
-	kind := strings.TrimPrefix(strings.TrimPrefix(contentType, "LOCKUP_CONTENT_TYPE_"), "TILE_CONTENT_TYPE_")
 	short := kind == "SHORT" || kind == "SHORTS" || kind == "REEL" || kind == "SHORTS_VIDEO"
 	if kind != "" && !short && !strings.Contains(kind, "VIDEO") && kind != "PODCAST" && kind != "PODCAST_EPISODE" {
 		return Video{}, false
@@ -600,6 +603,20 @@ func parseTileRenderer(m map[string]any) (Video, bool) {
 	}
 	v.Cover = normalizeThumb(v.ID, bestThumbnail(getPath(hdr, "thumbnail")))
 	parseThumbnailOverlays(&v, hdr["thumbnailOverlays"])
+
+	for _, candidate := range []any{
+		getPath(hdr, "avatar"),
+		getPath(hdr, "channelThumbnail"),
+		getPath(hdr, "channelThumbnailSupportedRenderers", "channelThumbnailWithLinkRenderer", "thumbnail"),
+		getPath(md, "avatar"),
+		getPath(md, "channelThumbnail"),
+		getPath(md, "image", "decoratedAvatarViewModel", "avatar", "avatarViewModel", "image"),
+	} {
+		if av := bestThumbnail(candidate); av != "" {
+			v.AuthorAvatar = av
+			break
+		}
+	}
 
 	// Parse metadata lines (line 0 = author/channel, subsequent lines = views/date)
 	for i, line := range asSlice(getPath(md, "lines")) {

@@ -32,10 +32,10 @@ const (
 )
 
 type dyDownloadJob struct {
-	Platform       string // platformDouyin, platformTikTok or platformHongguo: whose client fetches it
-	ID             string // the post's, or the 红果 episode's
-	Series         string // a 红果 episode's series (hg_download.go)
-	Author         string // the author, or the 红果 series' title
+	Platform       string // platformDouyin, platformTikTok, platformHongguo, platformBili, platformRenren or platformPlugin: whose client fetches it
+	ID             string // the post's, the 红果 or 人人 episode's, or a plugin's "<plugin>/<episode token>"
+	Series         string // a 红果 episode's series (hg_download.go), a 人人 one's drama (rr_download.go), a plugin video's plugin (plugin_download.go)
+	Author         string // the author, or the 红果 series' or 人人 drama's title
 	Title          string
 	Album          bool
 	Dst            string // the file, or a 图文 post's folder
@@ -239,7 +239,7 @@ func (a *app) loadDyDownloads() {
 		return
 	}
 	for _, j := range jobs {
-		if j != nil && j.ID != "" && filepath.IsAbs(j.Dst) && (j.Platform == platformDouyin || j.Platform == platformTikTok || j.Platform == platformHongguo || j.Platform == platformBili) {
+		if j != nil && j.ID != "" && filepath.IsAbs(j.Dst) && (j.Platform == platformDouyin || j.Platform == platformTikTok || j.Platform == platformHongguo || j.Platform == platformBili || j.Platform == platformRenren || j.Platform == platformPlugin) {
 			d.jobs = append(d.jobs, j)
 		}
 	}
@@ -366,6 +366,14 @@ func (a *app) runDownload(j *dyDownloadJob) {
 	}
 	if j.Platform == platformBili {
 		a.biliRunDownload(j)
+		return
+	}
+	if j.Platform == platformRenren {
+		a.rrRunDownload(j)
+		return
+	}
+	if j.Platform == platformPlugin {
+		a.pluginRunDownload(j)
 		return
 	}
 	if j.cancel != nil {

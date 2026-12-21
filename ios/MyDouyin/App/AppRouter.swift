@@ -13,12 +13,14 @@ protocol AppRouting: AnyObject {
     /// A plugin creator's page also needs the card's `authorToken`.
     func openCreator(authorId: String, name: String, source: ModeID, authorToken: String, from presenter: UIViewController)
     func openShortFeed(items: [MediaCard], startIndex: Int, from presenter: UIViewController)
+    /// Opens the drama player at once; without a `detail` it loads the episodes itself (#1148).
     /// `episodeIndex` nil starts at the episode the series was left off at.
-    func openDramaBinge(card: MediaCard, episodeIndex: Int?, from presenter: UIViewController)
-    func openDramaBinge(card: MediaCard, detail: MediaDetailData, episodeIndex: Int, from presenter: UIViewController)
+    func openDramaBinge(card: MediaCard, detail: MediaDetailData?, episodeIndex: Int?, from presenter: UIViewController)
     /// `episodeIndex` nil fetches the detail first and starts at its resume episode.
     func openLongPlayer(card: MediaCard, episodeIndex: Int?, multiLive: Bool, from presenter: UIViewController)
     func openNovelReader(book: MediaCard, chapterIndex: Int, from presenter: UIViewController)
+    func openComicReader(comic: MediaCard, chapterId: String?, detail: MediaDetailData?, from presenter: UIViewController)
+    func openComicSources(mode: ModeID, from presenter: UIViewController)
     func openAudioPlayer(from presenter: UIViewController)
     /// Plays a finished download with no network: audio in the audio player, else the long player.
     func openOfflineDownload(_ item: CoreDownloadItem, from presenter: UIViewController)
@@ -62,11 +64,7 @@ final class AppRouter: AppRouting {
     func presentModeDeck(from presenter: UIViewController) {
         let vc = ModeDeckSheetController(store: store, router: self)
         if let sheet = vc.sheetPresentationController {
-            let deckDetent = UISheetPresentationController.Detent.custom(identifier: .init("modeDeck")) { context in
-                min(context.maximumDetentValue * 0.78, 620)
-            }
-            sheet.detents = [deckDetent]
-            sheet.selectedDetentIdentifier = deckDetent.identifier
+            sheet.applyCompatCustomDetent(identifier: "modeDeck", fraction: 0.78, maxHeight: 620)
             sheet.prefersGrabberVisible = true
             sheet.preferredCornerRadius = Theme.Radius.sheet
             sheet.prefersScrollingExpandsWhenScrolledToEdge = false
@@ -94,27 +92,43 @@ final class AppRouter: AppRouting {
             let items = playlist.contains(card) ? playlist : [card]
             openShortFeed(items: items, startIndex: items.firstIndex(of: card) ?? 0, from: presenter)
         case .dramaBinge:
-            if let detail, !(detail.routes.first?.episodes.isEmpty ?? true) {
-                openDramaBinge(card: card, detail: detail, episodeIndex: episodeIndex ?? detail.resumeEpisodeIndex, from: presenter)
-            } else {
-                openDramaBinge(card: card, episodeIndex: episodeIndex, from: presenter)
-            }
+            let loaded = detail.flatMap { $0.routes.first?.episodes.isEmpty == false ? $0 : nil }
+            openDramaBinge(card: card, detail: loaded, episodeIndex: episodeIndex, from: presenter)
         case .longPlayer:
             openLongPlayer(card: card, episodeIndex: episodeIndex, multiLive: false, from: presenter)
         case .reader:
             // Chapter 0 opens where the book was left off.
             openNovelReader(book: card, chapterIndex: episodeIndex ?? 0, from: presenter)
+        case .comic:
+            let selectedChapterId: String? = {
+                guard let episodeIndex, let detail else { return nil }
+                for route in detail.routes {
+                    if let ep = route.episodes.first(where: { $0.index == episodeIndex }) {
+                        return ep.id
+                    }
+                }
+                return nil
+            }()
+            openComicReader(comic: card, chapterId: selectedChapterId, detail: detail, from: presenter)
         case .audio:
             store.startAudio(from: card, episodeIndex: episodeIndex)
             openAudioPlayer(from: presenter)
         }
     }
 
-    /// A photo note opens its own note page; everything else the media detail page.
+    /// A timeline post opens the X-style tweet thread page, a feed article opens the Zhihu-style
+    /// article page, a photo note its own note page, and everything else the media detail page.
     func openDetail(for card: MediaCard, from presenter: UIViewController) {
-        let vc: UIViewController = card.isGalleryNote
-            ? PhotoNoteViewController(card: card, store: store, router: self)
-            : MediaDetailViewController(card: card, store: store, router: self)
+        let vc: UIViewController
+        if card.source.isTimelineLayout {
+            vc = TweetDetailViewController(card: card, store: store, router: self)
+        } else if card.source.isFeedLayout {
+            vc = ZhihuArticleViewController(card: card, store: store, router: self)
+        } else if card.isGalleryNote {
+            vc = PhotoNoteViewController(card: card, store: store, router: self)
+        } else {
+            vc = MediaDetailViewController(card: card, store: store, router: self)
+        }
         vc.hidesBottomBarWhenPushed = true
         if let nav = presenter.navigationController {
             nav.pushViewController(vc, animated: true)
@@ -148,24 +162,9 @@ final class AppRouter: AppRouting {
         presenter.present(vc, animated: true)
     }
 
-    /// Loads the series' episodes first; a detail screen that has them calls the `detail:` variant.
-    func openDramaBinge(card: MediaCard, episodeIndex: Int?, from presenter: UIViewController) {
-        Task { [weak self, weak presenter] in
-            do {
-                let detail = try await self?.store.media().detail(for: card)
-                guard let self, let presenter, let detail else { return }
-                self.openDramaBinge(card: card, detail: detail, episodeIndex: episodeIndex ?? detail.resumeEpisodeIndex, from: presenter)
-            } catch {
-                guard let presenter else { return }
-                ToastPresenter.show("打不开「\(card.title)」：\(error.localizedDescription)", in: presenter)
-            }
-        }
-    }
-
-    func openDramaBinge(card: MediaCard, detail: MediaDetailData, episodeIndex: Int, from presenter: UIViewController) {
+    func openDramaBinge(card: MediaCard, detail: MediaDetailData?, episodeIndex: Int?, from presenter: UIViewController) {
         let vc = ShortFeedViewController(
             items: [card],
-            startIndex: episodeIndex,
             kind: .dramaBinge(card: card, detail: detail, startEpisode: episodeIndex),
             embedded: false,
             store: store,
@@ -186,6 +185,22 @@ final class AppRouter: AppRouting {
         let vc = NovelReaderViewController(book: book, chapterIndex: chapterIndex, store: store)
         vc.installSlideBackTransition()
         presenter.present(vc, animated: true)
+    }
+
+    func openComicReader(comic: MediaCard, chapterId: String? = nil, detail: MediaDetailData? = nil, from presenter: UIViewController) {
+        let vc = ComicReaderViewController(comic: comic, initialChapterId: chapterId, detail: detail, store: store)
+        vc.installSlideBackTransition()
+        presenter.present(vc, animated: true)
+    }
+
+    func openComicSources(mode: ModeID, from presenter: UIViewController) {
+        let vc = ComicSourcesViewController(mode: mode, store: store)
+        vc.hidesBottomBarWhenPushed = true
+        if let nav = presenter.navigationController {
+            nav.pushViewController(vc, animated: true)
+        } else {
+            presentModalNavigation(root: vc, from: presenter)
+        }
     }
 
     func openAudioPlayer(from presenter: UIViewController) {
@@ -232,11 +247,7 @@ final class AppRouter: AppRouting {
             defaultToEpisode: defaultToEpisode
         )
         if let sheet = vc.sheetPresentationController {
-            let douyinDetent = UISheetPresentationController.Detent.custom(identifier: .init("commentsSheet")) { context in
-                context.maximumDetentValue * 0.70
-            }
-            sheet.detents = [douyinDetent]
-            sheet.selectedDetentIdentifier = douyinDetent.identifier
+            sheet.applyCompatCustomDetent(identifier: "commentsSheet", fraction: 0.70)
             sheet.prefersGrabberVisible = false
             sheet.preferredCornerRadius = 16
             sheet.prefersEdgeAttachedInCompactHeight = true
@@ -278,7 +289,7 @@ final class AppRouter: AppRouting {
     }
 
     func switchToTab(_ tab: AppTab) {
-        shell?.selectTab(tab)
+        shell?.selectTab(tab, triggerReselectAction: false)
     }
 
     func registerLongPlayer(_ player: LongPlayerViewController) {
@@ -338,7 +349,7 @@ final class AppRouter: AppRouting {
             if pathParts.count > 1 {
                 store.selectChannel(pathParts[1], for: mode)
             }
-            shell?.selectTab(.discover)
+            shell?.selectTab(.discover, triggerReselectAction: false)
             return true
 
         case "search":

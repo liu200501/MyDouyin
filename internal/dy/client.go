@@ -308,7 +308,9 @@ func loginFromCookies(cs []Cookie) login {
 		case "msToken":
 			l.msToken = ck.Value
 		case "s_v_web_id":
-			l.verifyFp = ck.Value
+			if ck.Value != "" {
+				l.verifyFp = ck.Value
+			}
 		}
 	}
 	l.cookie = strings.Join(parts, "; ")
@@ -735,12 +737,13 @@ func decodeRoom(raw []byte, onAir bool) (v Video, ok bool) {
 		ID     string `json:"id_str"`
 		Status int
 		Title  string
+		WebRID flexID `json:"web_rid"`
 		Cover  addr
 		Owner  struct {
 			ID       string `json:"id_str"`
 			Nickname string
 			SecUID   string `json:"sec_uid"`
-			WebRID   string `json:"web_rid"`
+			WebRID   flexID `json:"web_rid"`
 			Avatar   addr   `json:"avatar_thumb"`
 			Follow   struct {
 				Status int `json:"follow_status"`
@@ -754,11 +757,12 @@ func decodeRoom(raw []byte, onAir bool) (v Video, ok bool) {
 	if json.Unmarshal(raw, &r) != nil || (r.Status != 2 && !(onAir && r.Status == 0)) {
 		return v, false
 	}
+	webRID := firstNonEmpty(string(r.Owner.WebRID), string(r.WebRID))
 	streams, qualities, defaultQuality, hls, h264 := parseLiveStreams(r.Stream)
 	return Video{ID: "live:" + r.ID, Desc: r.Title, Author: r.Owner.Nickname, AuthorID: r.Owner.SecUID,
 		AuthorUID: r.Owner.ID, AuthorFollow: r.Owner.Follow.Status,
 		Cover: r.Cover.first(), Poster: r.Cover.first(), Avatar: r.Owner.Avatar.first(), Qualities: qualities,
-		Live: &Live{RoomID: r.ID, WebRID: r.Owner.WebRID, OwnerID: r.Owner.ID,
+		Live: &Live{RoomID: r.ID, WebRID: webRID, OwnerID: r.Owner.ID,
 			HLS: hls, H264HLS: h264, DefaultQuality: defaultQuality, Streams: streams, Viewers: r.Stats.Viewers,
 			FetchedAt: time.Now()}}, true
 }
@@ -799,7 +803,8 @@ func liveH264(streamData string) string {
 // Mix is a series of videos an author groups (合集), and the episode a video is of it.
 type Mix struct {
 	ID, Name         string
-	Episode, Updated int // this video's episode, and how many there are so far
+	Episode, Updated int  // this video's episode, and how many there are so far
+	IsSeries         bool // true for official Douyin short dramas (/aweme/v1/web/series/*)
 }
 
 // New loads the cookies the login step saved; without them the client is anonymous.
@@ -1365,6 +1370,14 @@ type aweme struct {
 			Updated int `json:"updated_to_episode"`
 		} `json:"statis"`
 	} `json:"mix_info"`
+	Series *struct {
+		ID    flexID `json:"series_id"`
+		Name  string `json:"series_name"`
+		Stats struct {
+			Episode int `json:"current_episode"`
+			Updated int `json:"updated_to_episode"`
+		} `json:"stats"`
+	} `json:"series_info"`
 	Stats struct {
 		Likes    int `json:"digg_count"`
 		Comments int `json:"comment_count"`
@@ -1513,7 +1526,9 @@ func videos(list []aweme) []Video {
 		}
 		var mix Mix
 		if a.Mix != nil {
-			mix = Mix{a.Mix.ID, a.Mix.Name, a.Mix.Statis.Episode, a.Mix.Statis.Updated}
+			mix = Mix{ID: a.Mix.ID, Name: a.Mix.Name, Episode: a.Mix.Statis.Episode, Updated: a.Mix.Statis.Updated}
+		} else if a.Series != nil && a.Series.ID != "" {
+			mix = Mix{ID: string(a.Series.ID), Name: a.Series.Name, Episode: a.Series.Stats.Episode, Updated: a.Series.Stats.Updated, IsSeries: true}
 		}
 		public := a.Visibility.Private == "0" && (a.Visibility.Part == "" || a.Visibility.Part == "0" || a.Visibility.Part == "false")
 		musicTitle := ""
@@ -2054,7 +2069,7 @@ func (c *Client) SearchLive(keyword string) Pager[Video] {
 			Raw string `json:"rawdata"`
 		}
 	}
-	return searchPager(c, liveSearchPath, func(offset int) string { return liveSearchQuery(keyword, offset) }, func(es []entry) []Video {
+	next := searchPager(c, liveSearchPath, func(offset int) string { return liveSearchQuery(keyword, offset) }, func(es []entry) []Video {
 		var out []Video
 		for _, e := range es {
 			if e.Type != 1 {
@@ -2066,6 +2081,55 @@ func (c *Client) SearchLive(keyword string) Pager[Video] {
 		}
 		return out
 	})
+	checked := false
+	return func() ([]Video, error) {
+		if !checked {
+			checked = true
+			if cur := c.cookies(); cur.verifyFp == "" {
+				c.refreshLiveSearchLogin(cur)
+			}
+		}
+		before := c.cookies()
+		vs, err := next()
+		if errors.Is(err, ErrVerify) && c.refreshLiveSearchLogin(before) {
+			return next()
+		}
+		return vs, err
+	}
+}
+
+// refreshLiveSearchLogin refreshes the client's active session from the live
+// web page or cookies.json when SearchLive lacks verifyFp or hits verify_check.
+// Keeping Cookie and verifyFp as one atomic snapshot avoids mixing tokens
+// across accounts or leaking disk cookies into explicit-login calls.
+func (c *Client) refreshLiveSearchLogin(prev login) bool {
+	if after := c.cookies(); after.cookie != "" && (after.verifyFp != prev.verifyFp || (after.signedIn && after.cookie != prev.cookie)) {
+		return true
+	}
+	if c.web != nil {
+		c.SyncCookies()
+		if after := c.cookies(); after.cookie != "" && (after.verifyFp != prev.verifyFp || after.cookie != prev.cookie) {
+			return true
+		}
+	}
+	if c.configDir == "" {
+		return false
+	}
+	cur := c.login.Load()
+	cookies, err := c.SavedCookies()
+	if err != nil || len(cookies) == 0 {
+		return false
+	}
+	l := loginFromCookies(cookies)
+	if l.verifyFp == prev.verifyFp && l.cookie == prev.cookie {
+		return false
+	}
+	if !c.login.CompareAndSwap(cur, &l) {
+		after := c.cookies()
+		return after.cookie != "" && (after.verifyFp != prev.verifyFp || after.cookie != prev.cookie)
+	}
+	c.needAnon.Store(false)
+	return true
 }
 
 const maxEmptySearchPages = 2
@@ -2121,10 +2185,15 @@ func searchPager[T any](c *Client, path string, query func(offset int) string, k
 }
 
 // SearchUsers returns the first accounts found for keyword, as 综合's row of
-// users atop the videos.
+// users atop the videos. Because Douyin's search index can lag behind live
+// start by 10+ minutes, top offline-looking matches are cross-checked against
+// real-time user profile status (#1301).
 func (c *Client) SearchUsers(keyword string) ([]User, error) {
 	users, _, err := c.searchUsers(keyword)
-	return users, err
+	if err != nil || len(users) == 0 {
+		return users, err
+	}
+	return c.enrichSearchUsersLive(context.Background(), keyword, users), nil
 }
 
 // SearchMention resolves an unstructured mention only when the search returned
@@ -2200,18 +2269,34 @@ func (c *Client) Suggest(keyword string) ([]string, error) {
 
 // Profile reads the account with the given sec_uid: its counts, 抖音号 and region.
 func (c *Client) Profile(secUID string) (User, error) {
+	return c.ProfileContext(context.Background(), secUID)
+}
+
+// ProfileContext is Profile with a request context.
+func (c *Client) ProfileContext(ctx context.Context, secUID string) (User, error) {
 	var r struct {
 		status
 		User profile
 	}
 	q := "publish_video_strategy_type=2&source=channel_pc_web&personal_center_strategy=1&sec_user_id=" + url.QueryEscape(secUID)
-	if err := c.getJSON("/aweme/v1/web/user/profile/other/", q, &r); err != nil {
+	if err := c.callJSONContext(ctx, "GET", "/aweme/v1/web/user/profile/other/", q, "", &r); err != nil {
 		return User{}, err
 	}
 	if r.User.SecUID == "" {
 		return User{}, errors.New("dy: no such account")
 	}
-	return r.User.user(), nil
+	u := r.User.user()
+	if r.User.LiveStatus == 1 && u.Live == nil && r.User.RoomID != "" && r.User.RoomID != "0" {
+		if v, err := c.liveRoomReflowPreview(ctx, r.User.RoomID, u.ID); err == nil {
+			v.Author = firstNonEmpty(v.Author, u.Name)
+			v.AuthorID = firstNonEmpty(v.AuthorID, u.ID)
+			v.AuthorUID = firstNonEmpty(v.AuthorUID, u.UID)
+			v.Avatar = firstNonEmpty(v.Avatar, u.Avatar)
+			v.AuthorFollow = max(v.AuthorFollow, u.FollowStatus)
+			u.Live = &v
+		}
+	}
+	return u, nil
 }
 
 // profile is an account as the profile and the user search give it.
@@ -2246,15 +2331,21 @@ func (p profile) user() User {
 	if p.LiveStatus != 1 || len(p.RoomData) == 0 {
 		return u
 	}
-	raw := []byte(p.RoomData)
+	raw := bytes.TrimSpace([]byte(p.RoomData))
+	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
+		return u
+	}
 	if raw[0] == '"' {
 		var data string
 		if json.Unmarshal(raw, &data) != nil {
 			return u
 		}
-		raw = []byte(data)
+		raw = bytes.TrimSpace([]byte(data))
+		if len(raw) == 0 {
+			return u
+		}
 	}
-	if v, ok := decodeRoom(raw, false); ok && v.Live.WebRID != "" {
+	if v, ok := decodeRoom(raw, true); ok && v.Live.WebRID != "" {
 		if v.Live.RoomID == "" && p.RoomID != "0" {
 			v.Live.RoomID = p.RoomID
 		}
@@ -2634,6 +2725,10 @@ type Comment struct {
 	Liked                   bool         // the user logged in has liked it
 	Pics                    []CommentPic // pictures it carries, its images then its sticker; Text has its [表情] (Emojis)
 	Links                   []CommentLink
+	// Replies the list shows under a top-level comment: a reply insert_ids
+	// asks for comes under its thread's comment, the only place a liked
+	// reply's notice leads to its thread (#1160).
+	Shown []string
 }
 
 // comment is a comment as the lists give it.
@@ -2659,12 +2754,16 @@ type comment struct {
 		Origin addr `json:"origin_url"`
 	} `json:"image_list"`
 	Sticker *DMSticker
+	Shown   []struct{ CID flexID } `json:"reply_comment"`
 }
 
 func (x comment) comment() Comment {
 	cm := Comment{ID: string(x.CID), Author: x.User.Nickname, AuthorID: x.User.SecUID, Avatar: x.User.Avatar.first(), Text: x.Text, Place: x.Place,
 		ReplyTo: x.ReplyTo, ReplyToID: x.ReplyToSecUID,
 		Likes: x.Likes, Replies: x.Replies, Time: time.Unix(x.Time, 0), Liked: x.Digged != 0, Links: x.links()}
+	for _, r := range x.Shown {
+		cm.Shown = append(cm.Shown, string(r.CID))
+	}
 	for _, im := range x.Images {
 		thumb := firstNonEmpty(im.Medium.first(), im.Thumb.first(), im.Origin.first())
 		origin := firstNonEmpty(im.Origin.first(), thumb)
@@ -3009,6 +3108,7 @@ type noticeComment struct {
 	// a reply names the reply it answers in reply_to_reply_id, which is not
 	// its thread.
 	ReplyID  flexID `json:"reply_id"`
+	RootID   flexID `json:"root_comment_id"` // as comment lists name a reply's thread
 	ParentID flexID `json:"parent_id"`
 	VideoID  flexID `json:"aweme_id"`
 	Text     string
@@ -3018,8 +3118,10 @@ type noticeComment struct {
 // noticeThread is the top-level comment whose thread holds comment id of
 // video, cm as the notice gives it; "" where it is a top-level comment.
 // Douyin's web notices name the thread in level1_comment, in the comment's
-// reply_id, or only in parent_id (#867), which is the video for a
-// top-level comment; failing those, in the comment it replies to.
+// root_comment_id or reply_id, or only in parent_id (#867), which is the
+// video for a top-level comment; failing those, in the comment it replies
+// to. A liked reply's notice may name none of them: Douyin's own page
+// opens it by its cid alone, and so does the app (Comment.Shown, #1160).
 func noticeThread(video, id string, cm, root, reply noticeComment, parent flexID) string {
 	notVideo := func(p flexID) flexID {
 		if string(p) == video {
@@ -3027,7 +3129,7 @@ func noticeThread(video, id string, cm, root, reply noticeComment, parent flexID
 		}
 		return p
 	}
-	thread := noticeID(root.CID, root.CommentID, cm.ReplyID, notVideo(parent), notVideo(cm.ParentID), reply.ReplyID, reply.CID, reply.CommentID)
+	thread := noticeID(root.CID, root.CommentID, cm.RootID, cm.ReplyID, notVideo(parent), notVideo(cm.ParentID), reply.ReplyID, reply.CID, reply.CommentID)
 	if thread == id {
 		return ""
 	}
@@ -3202,6 +3304,27 @@ func (c *Client) HotSearch() ([]Hot, error) {
 	return out, nil
 }
 
+// GuessSearch returns 猜你想搜: up to ten search terms Douyin picks for the
+// account, another ten each call (#1188). The reply has no status_code.
+func (c *Client) GuessSearch() ([]string, error) {
+	var r struct {
+		status
+		Data []struct{ Words []struct{ Word string } }
+	}
+	if err := c.getJSON("/aweme/v1/web/api/suggest_words/", "business_id=10006&query=&count=10&from_group_id=", &r); err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, d := range r.Data {
+		for _, w := range d.Words {
+			if word := strings.TrimSpace(w.Word); word != "" && !slices.Contains(out, word) {
+				out = append(out, word)
+			}
+		}
+	}
+	return out, nil
+}
+
 // Liked pages through the videos the user with the given sec_uid has liked,
 // the latest first: the logged-in user's own, or anyone's who shows them.
 func (c *Client) Liked(secUID string) Pager[Video] {
@@ -3249,6 +3372,8 @@ type CollectedMix struct {
 	Mix
 	Cover, Author, AuthorID string
 	Total                   int
+	CurrentEpisode          int
+	HasUpdatedEpisode       int
 }
 
 // CollectedMixes pages through the signed-in account's saved series.
@@ -3269,10 +3394,15 @@ func (c *Client) CollectedMixes() Pager[CollectedMix] {
 					SecUID   string `json:"sec_uid"`
 				} `json:"author"`
 				Statis struct {
-					Updated int `json:"updated_to_episode"`
-					Total   int `json:"total_episode"`
+					Updated           int `json:"updated_to_episode"`
+					Total             int `json:"total_episode"`
+					CurrentEpisode    int `json:"current_episode"`
+					WatchedEpisode    int `json:"watched_episode"`
+					HasUpdatedEpisode int `json:"has_updated_episode"`
 				} `json:"statis"`
-				Total int `json:"total_episode"`
+				Total          int `json:"total_episode"`
+				CurrentEpisode int `json:"current_episode"`
+				WatchedEpisode int `json:"watched_episode"`
 			} `json:"mix_infos"`
 		}
 		q := fmt.Sprintf("cursor=%d&count=20", cursor)
@@ -3286,9 +3416,13 @@ func (c *Client) CollectedMixes() Pager[CollectedMix] {
 			}
 			seen[m.ID] = true
 			out = append(out, CollectedMix{
-				Mix:   Mix{ID: string(m.ID), Name: m.Name, Updated: m.Statis.Updated},
-				Cover: m.Cover.first(), Author: m.Author.Nickname, AuthorID: m.Author.SecUID,
-				Total: max(m.Total, m.Statis.Total),
+				Mix:               Mix{ID: string(m.ID), Name: m.Name, Updated: m.Statis.Updated},
+				Cover:             m.Cover.first(),
+				Author:            m.Author.Nickname,
+				AuthorID:          m.Author.SecUID,
+				Total:             max(m.Total, m.Statis.Total),
+				CurrentEpisode:    max(m.Statis.CurrentEpisode, m.Statis.WatchedEpisode, m.CurrentEpisode, m.WatchedEpisode),
+				HasUpdatedEpisode: m.Statis.HasUpdatedEpisode,
 			})
 		}
 		more := (r.HasMore == "1" || r.HasMore == "true") && r.Cursor != cursor && r.Cursor != 0

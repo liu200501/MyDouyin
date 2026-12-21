@@ -289,7 +289,7 @@ func (a *app) prevOrbit() {
 }
 
 func (a *app) handleOrbitScroll(ev ui.InputEvent) bool {
-	if a.zoomWheel(ev) {
+	if a.windowWheel(ev) {
 		return true
 	}
 	if ev.Kind != ui.InputScroll || ev.Momentum || ev.DY == 0 || a.orbit.hidden {
@@ -380,6 +380,7 @@ func (a *app) playFromOrbit(src *page, idx int) {
 		return
 	}
 	a.open(&page{title: src.title, list: slices.Clone(src.list), idx: idx, from: src, fromGen: src.gen})
+	a.pickLiveRoom(src.list[idx])
 }
 
 const (
@@ -954,9 +955,9 @@ func (a *app) windowTopControls(c *ui.Context, compact bool) {
 func (a *app) topRight(c *ui.Context) {
 	horizSplit := a.splitHorizontal()
 	right := float32(18)
-	if !horizSplit {
+	if !horizSplit && !a.browserAbsorbsWindowCaption(c) {
 		right += windowTitleBarRight(c)
-	} else {
+	} else if horizSplit {
 		right = 14
 	}
 	row := ui.Row(c.Key("top-right")).Absolute().Top(11).Right(right).Gap(6).AlignItems(ui.Center).ZIndex(30)
@@ -975,14 +976,15 @@ func (a *app) topRight(c *ui.Context) {
 	availW := w - right
 	var nameW float32
 	switch {
-	case availW >= 1080:
+	case availW >= 1120:
 		nameW = 100
-	case availW >= 920:
+	case availW >= 960:
 		nameW = 56
 	}
 	row.Children(func() {
 		if !horizSplit {
 			a.updatePill(c)
+			a.browserTopRightButton(c)
 			ui.Box(c.Key("top-dl-wrap")).Children(func() {
 				active := a.hasActiveDownloads()
 				if iconButton(c.Key("top-downloads"), iconDownload, 16, onOff(active, pal.accent, pal.muted), "下载列表").Clicked() {
@@ -1800,7 +1802,7 @@ func (a *app) orbitCards(c *ui.Context, w, h float32) {
 		small := r.w < 200 // a little card, its text smaller
 		b.Children(func() {
 			if bmp := a.img.getSized(v.Cover, coverEdge); bmp != nil {
-				ui.Image(c.Key("cover"), bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover).Transition(coverFade)
+				ui.Image(c.Key("cover"), bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover).Transition(coverFadeFor(bmp))
 			}
 			if v.Live != nil {
 				liveBadge(c)

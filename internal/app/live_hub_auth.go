@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -21,6 +22,7 @@ import (
 	"douyin/internal/dy"
 	livepkg "douyin/internal/live"
 	"douyin/internal/live/huya"
+	"douyin/internal/live/livehub"
 	"douyin/internal/tiktok"
 )
 
@@ -328,6 +330,7 @@ func (a *app) liveSelectAuthPlatform(p livepkg.Platform) {
 		p = livepkg.PlatformHuya
 	}
 	if l.auth.platform != p {
+		l.auth.cookieDraft = ""
 		if l.auth.platform == livepkg.PlatformDouyin {
 			a.liveStopInlineDouyinLogin()
 		}
@@ -365,6 +368,8 @@ func (a *app) liveSelectAuthPlatform(p livepkg.Platform) {
 			l.auth.dyStarted = true
 			a.openLogin()
 		}
+	case livepkg.PlatformYouTube:
+		a.ensureYT()
 	}
 }
 
@@ -399,6 +404,7 @@ func (a *app) liveCloseAuthDialog() {
 	}
 	a.ml.auth.open = false
 	a.ml.auth.pasteOpen = false
+	a.ml.auth.cookieDraft = ""
 	a.ml.auth.showFullWeb = false
 	a.ml.auth.errMsg = ""
 	if a.ml.discoverOpen && a.ml.discoverNeedLogin && a.ml.discoverKeyword != "" && a.livePlatformLoggedIn(a.ml, livepkg.PlatformDouyin) {
@@ -642,25 +648,17 @@ func (a *app) liveImportCookieText(p livepkg.Platform, raw string) {
 
 func (a *app) liveSaveCookies(p livepkg.Platform, list []dy.Cookie) error {
 	l := a.ensureLive()
+	if p == livepkg.PlatformDouyu {
+		l.douyuPersistMu.Lock()
+		defer l.douyuPersistMu.Unlock()
+	}
 	header, ok := formatCookiePairs(list)
 	if !ok {
 		return errors.New("空 Cookie")
 	}
 	path := a.liveCookiePath(p)
 	if path != "" {
-		data, err := json.MarshalIndent(list, "", "  ")
-		if err != nil {
-			return err
-		}
-		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-			return err
-		}
-		tmp := path + ".tmp"
-		if err := os.WriteFile(tmp, data, 0o600); err != nil {
-			return err
-		}
-		if err := os.Rename(tmp, path); err != nil {
-			_ = os.Remove(tmp)
+		if err := writeLiveCookieListAtomic(path, list); err != nil {
 			return err
 		}
 	}
@@ -670,14 +668,122 @@ func (a *app) liveSaveCookies(p livepkg.Platform, list []dy.Cookie) error {
 		l.huyaCookieStr, l.huyaLoggedIn = header, true
 	case livepkg.PlatformDouyu:
 		l.douyuCookieStr, l.douyuLoggedIn = header, true
+		l.douyuCookieUpdatedAt = time.Now()
 	}
 	l.cookieMu.Unlock()
 	return nil
 }
 
+func writeLiveCookieListAtomic(path string, list []dy.Cookie) error {
+	data, err := json.MarshalIndent(list, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
+// liveMergeDouyuCookies merges renewed Set-Cookie headers returned by Douyu
+// HTTP responses into douyu-cookies.json and the live in-memory header without
+// clobbering unrelated cookies or resurrecting a logged-out session (#1307).
+func (a *app) liveMergeDouyuCookies(incoming []*http.Cookie) {
+	if len(incoming) == 0 || a == nil {
+		return
+	}
+	l := a.ml
+	if l == nil {
+		return
+	}
+	l.douyuPersistMu.Lock()
+	defer l.douyuPersistMu.Unlock()
+
+	l.cookieMu.RLock()
+	loggedIn := l.douyuLoggedIn
+	curHeader := l.douyuCookieStr
+	l.cookieMu.RUnlock()
+	if !loggedIn || strings.TrimSpace(curHeader) == "" {
+		return
+	}
+
+	path := a.liveCookiePath(livepkg.PlatformDouyu)
+	var existing []dy.Cookie
+	if path != "" {
+		if raw, err := os.ReadFile(path); err == nil {
+			existing = parseLiveCookieListBytes(raw, ".douyu.com")
+		}
+	}
+	if len(existing) == 0 {
+		existing = parseLiveCookieListBytes([]byte(curHeader), ".douyu.com")
+	}
+
+	now := time.Now()
+	merged, changed := livehub.MergeDYCookies(existing, incoming, ".douyu.com", now)
+	if !changed {
+		return
+	}
+	header, ok := formatCookiePairs(merged)
+	if !ok {
+		return
+	}
+	if path != "" {
+		if err := writeLiveCookieListAtomic(path, merged); err != nil {
+			log.Printf("mylive: persist refreshed douyu cookies: %v", err)
+			return
+		}
+	}
+	l.cookieMu.Lock()
+	if l.douyuLoggedIn {
+		l.douyuCookieStr = header
+		l.douyuCookieUpdatedAt = now
+	}
+	l.cookieMu.Unlock()
+}
+
+func parseLiveCookieListBytes(raw []byte, defaultDomain string) []dy.Cookie {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" {
+		return nil
+	}
+	var list []dy.Cookie
+	if json.Unmarshal([]byte(trimmed), &list) == nil && len(list) > 0 {
+		return list
+	}
+	var env struct {
+		Cookie  string      `json:"cookie"`
+		Cookies []dy.Cookie `json:"cookies"`
+	}
+	if json.Unmarshal([]byte(trimmed), &env) == nil {
+		if len(env.Cookies) > 0 {
+			return env.Cookies
+		}
+		trimmed = strings.TrimSpace(env.Cookie)
+	}
+	for part := range strings.SplitSeq(trimmed, ";") {
+		k, v, ok := strings.Cut(strings.TrimSpace(part), "=")
+		k, v = strings.TrimSpace(k), strings.Trim(strings.TrimSpace(v), `"`)
+		if ok && k != "" && v != "" {
+			list = append(list, dy.Cookie{Name: k, Value: v, Domain: defaultDomain, Path: "/"})
+		}
+	}
+	return list
+}
+
 func (a *app) liveLogoutPlatform(p livepkg.Platform) {
 	l := a.ensureLive()
 	switch p {
+	case livepkg.PlatformYouTube:
+		a.ytLogout()
+		return
 	case livepkg.PlatformBili:
 		a.biliLogout()
 		a.liveReloadPlatformCells(p)
@@ -688,6 +794,10 @@ func (a *app) liveLogoutPlatform(p livepkg.Platform) {
 		return
 	}
 	a.liveDestroyAuthWebView()
+	if p == livepkg.PlatformDouyu {
+		l.douyuPersistMu.Lock()
+		defer l.douyuPersistMu.Unlock()
+	}
 	if path := a.liveCookiePath(p); path != "" {
 		_ = os.Remove(path)
 	}
@@ -709,6 +819,7 @@ func (a *app) liveLogoutPlatform(p livepkg.Platform) {
 		l.huyaCookieStr, l.huyaLoggedIn = "", false
 	case livepkg.PlatformDouyu:
 		l.douyuCookieStr, l.douyuLoggedIn = "", false
+		l.douyuCookieUpdatedAt = time.Time{}
 	}
 	l.cookieMu.Unlock()
 	a.toast = "已退出 " + livePlatformLabel(p) + " 账号"
@@ -722,7 +833,57 @@ func (a *app) liveReloadPlatformCells(p livepkg.Platform) {
 	if l == nil {
 		return
 	}
+	// Account rows belong to the old login. Remove them immediately; the
+	// generation check in liveRefreshStatuses rejects its pending response.
+	results := slices.DeleteFunc(slices.Clone(l.account.results), func(f livepkg.AccountFollows) bool { return f.Platform == p })
+	var groups []string
+	if l.follows != nil {
+		groups = l.follows.Groups()
+	}
+	l.account.update(results, groups, l.statuses)
 	a.liveResyncAccounts()
+	// A failed link can remain in the sidebar without ever creating a cell.
+	// Discard the previous account's result without subscribing on login.
+	if p == livepkg.PlatformYouTube && (l.resolving || l.inputBrowserURL != "") {
+		fallback := l.inputPlatform
+		if fallback == "" {
+			fallback = l.platformFilter
+		}
+		if parsed := livepkg.ParseInput(strings.TrimSpace(l.rawInput), fallback); parsed.Platform == p {
+			l.cancelResolve()
+			l.inputHint = "账号状态已更新，请重新解析直播链接"
+			l.inputBrowserURL = livepkg.CanonicalURL(p, parsed.RoomID)
+		}
+	}
+	if p == livepkg.PlatformYouTube {
+		l.cancelYTEnrichment()
+		reload := func(cell *liveCell) {
+			if !cell.hasRoom() || cell.platform != p {
+				return
+			}
+			// Signed playback plans belong to the account that resolved them.
+			// Drop them even when a paused or hidden cell cannot restart yet.
+			cell.releaseStreamOnly()
+			cell.stopDanmaku()
+			cell.plan = livepkg.StreamPlan{}
+			cell.hasPlan = false
+			cell.activeURL, cell.activeProto = "", ""
+			if cell.paused || cell.occludedSuspended || cell.owner == nil && l.modeSuspended {
+				return
+			}
+			a.liveLoadStreamForCell(cell, true)
+			a.liveConnectDanmakuForCell(cell)
+		}
+		for _, cell := range l.cells {
+			reload(cell)
+		}
+		for _, lw := range l.windows {
+			if !lw.closed {
+				reload(lw.cell)
+			}
+		}
+		return
+	}
 	for i := range l.cells {
 		if l.cells[i].hasRoom() && l.cells[i].platform == p && !l.cells[i].paused && !l.cells[i].occludedSuspended {
 			a.liveLoadCellStream(i, true)
@@ -762,7 +923,7 @@ func (a *app) liveDialogs(c *ui.Context) {
 	if l == nil || !l.auth.open {
 		return
 	}
-	if !livepkg.IsLivePlatform(l.auth.platform) {
+	if !liveHasAccount(l.auth.platform) {
 		l.auth.platform = livepkg.PlatformHuya
 	}
 
@@ -772,7 +933,7 @@ func (a *app) liveDialogs(c *ui.Context) {
 
 	w, h := c.Size()
 	panelW := min(float32(onOff(fullWeb || dyVerify, 780, 620)), w-40)
-	panelH := min(float32(onOff(fullWeb || dyVerify, 560, 440)), h-40)
+	panelH := min(float32(onOff(fullWeb || dyVerify, 600, 470)), h-40)
 
 	open := l.auth.open
 	ui.DialogBase(c.Key("live-auth-dlg"), &open, func(back, panel ui.Element) {
@@ -794,7 +955,7 @@ func (a *app) liveDialogs(c *ui.Context) {
 				// Top dialog header
 				ui.Row(c.Key("live-auth-head")).Height(46).PaddingX(16).Gap(10).AlignItems(ui.Center).Children(func() {
 					ui.Text(c, tl("直播平台账号")).FontSize(14.5).FontWeight(600).TextColor(pal.strong)
-					ui.Text(c, tl("扫码解锁原画码率与弹幕互动")).FontSize(12).TextColor(pal.muted).Grow(1).SingleLine()
+					ui.Text(c, tl("管理直播平台登录状态")).FontSize(12).TextColor(pal.muted).Grow(1).SingleLine()
 					if iconButton(c.Key("live-auth-close"), iconClose, 15, pal.muted, "关闭").Clicked() {
 						a.liveCloseAuthDialog()
 					}
@@ -803,15 +964,15 @@ func (a *app) liveDialogs(c *ui.Context) {
 
 				// Two-Column Body: Left Platform Rail + Right QR / Account Pane
 				ui.Row(c.Key("live-auth-split")).Grow(1).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
-					// 1. Left Column: 4-Platform Selector Rail
-					ui.Column(c.Key("live-auth-rail")).Width(184).Shrink(0).Padding(10).Gap(6).
+					// Platform selector includes the desktop YouTube account.
+					ui.Scroll(c.Key("live-auth-rail")).Width(184).MinHeight(0).Shrink(0).Padding(10).Gap(6).
 						Background(pal.raised).Children(func() {
 						for _, p := range liveAccountPlatforms {
 							itemPlat := p
 							selected := l.auth.platform == itemPlat
 							logged := a.livePlatformLoggedIn(l, itemPlat)
 
-							btn := ui.ButtonBase(c.Key("auth-nav:" + string(itemPlat))).Row().Height(46).PaddingX(10).Gap(10).
+							btn := ui.ButtonBase(c.Key("auth-nav:" + string(itemPlat))).Row().Height(46).Shrink(0).PaddingX(10).Gap(10).
 								Radius(9).AlignItems(ui.Center).Justify(ui.Start).FocusRing(false).
 								Label(tl(livePlatformLabel(itemPlat)))
 							switch {
@@ -835,7 +996,7 @@ func (a *app) liveDialogs(c *ui.Context) {
 						ui.Spacer(c)
 						loggedCnt := a.liveLoggedInCount(l)
 						ui.Row(c).Padding(4, 6).AlignItems(ui.Center).Gap(6).Children(func() {
-							ui.Text(c, tl(onOff(loggedCnt > 0, fmt.Sprintf("已登录 %d/4 平台", loggedCnt), "尚未登录平台"))).
+							ui.Text(c, tl(fmt.Sprintf("已登录 %d/%d 平台", loggedCnt, len(liveAccountPlatforms)))).
 								FontSize(11.5).TextColor(pal.faint).SingleLine()
 						})
 					})
@@ -856,6 +1017,10 @@ func (a *app) liveDialogs(c *ui.Context) {
 }
 
 func (a *app) liveAuthRightPane(c *ui.Context, l *liveApp, plat livepkg.Platform, fullWeb, dyVerify bool) {
+	if plat == livepkg.PlatformYouTube {
+		a.liveYouTubeAccountPane(c, l)
+		return
+	}
 	logged := a.livePlatformLoggedIn(l, plat)
 	pCol := livePlatformColor(plat)
 

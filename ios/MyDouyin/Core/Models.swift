@@ -39,7 +39,9 @@ enum ChannelKind: String, Hashable, Sendable {
 enum SwipeFeedKind: Sendable {
     case shortVideo
     case dramaRecommend
-    case dramaBinge(card: MediaCard, detail: MediaDetailData, startEpisode: Int)
+    /// Without a `detail` the player opens at once on the card and loads its episodes (#1148);
+    /// without a `startEpisode` it starts where the series was left off.
+    case dramaBinge(card: MediaCard, detail: MediaDetailData?, startEpisode: Int?)
 }
 
 struct ChannelTab: Hashable, Sendable {
@@ -127,6 +129,13 @@ struct MediaCard: Hashable, Sendable {
     var destination: CardDestination {
         let kind = extra["kind"]?.stringValue
         if kind == "user" || id.hasPrefix("user:") { return .creator }
+        if source.isTimelineLayout {
+            return .post
+        }
+        if source.isFeedLayout {
+            if extra["contentKind"]?.stringValue == "video" { return .player(.longPlayer) }
+            return .post
+        }
         // A Bilibili post or a plugin's photo note has no stream; only the detail page shows it.
         if kind == "dynamic" || id.hasPrefix("dyn:") || isGalleryNote { return .post }
         if extra["reservationOnly"]?.boolValue == true { return .upcoming }
@@ -138,8 +147,9 @@ struct MediaCard: Hashable, Sendable {
         switch source.content {
         case .shortVideo: return .shortFeed
         case .drama: return .dramaBinge
-        case .reader: return .reader
+        case .reader, .feed: return extra["contentKind"]?.stringValue == "video" ? .longPlayer : .reader
         case .audio: return .audio
+        case .comic: return .comic
         case .video: return .longPlayer
         }
     }
@@ -204,13 +214,14 @@ struct MediaPostBody: Hashable, Sendable {
 /// How a list draws a card, from what its mode serves and the card's shape, so a plugin's cards
 /// look like the built-in cards of the same kind.
 enum CardPresentation: Equatable {
-    case shortVideo, poster, landscape, liveRoom, bookRow, audioRow
+    case shortVideo, poster, landscape, liveRoom, bookRow, audioRow, feedRow
 
     static func of(_ source: ModeID, aspect: MediaAspect?) -> CardPresentation {
         switch source.content {
         case .shortVideo: return .shortVideo
-        case .drama: return .poster
+        case .drama, .comic: return .poster
         case .reader: return .bookRow
+        case .feed: return .feedRow
         case .audio: return .audioRow
         case .video:
             // 聚合直播's rooms carry a streamer and viewers; other live cards are plain channels.
@@ -235,7 +246,21 @@ enum CardDestination: Equatable {
 }
 
 enum PlayerKind: Equatable {
-    case shortFeed, dramaBinge, longPlayer, reader, audio
+    case shortFeed, dramaBinge, longPlayer, reader, audio, comic
+}
+
+enum ComicReadingMode: String, CaseIterable, Hashable, Sendable {
+    case webtoon
+    case pagedLTR
+    case pagedRTL
+
+    var label: String {
+        switch self {
+        case .webtoon: return "条漫"
+        case .pagedLTR: return "左开"
+        case .pagedRTL: return "右开"
+        }
+    }
 }
 
 struct MediaShelf: Hashable, Sendable {
@@ -439,6 +464,13 @@ struct CommentItem: Hashable, Sendable {
     var segments: [CommentSegment] = []
 }
 
+struct ReadChapterImage: Hashable, Sendable {
+    let index: Int
+    let url: URL
+    /// Height over width (0 when unknown).
+    let ratio: Double
+}
+
 struct ReadChapterData: Hashable, Sendable {
     let bookId: String
     let bookTitle: String
@@ -457,6 +489,7 @@ struct ReadChapterData: Hashable, Sendable {
     /// A paid chapter the core could not read; `notice` says why.
     var locked: Bool = false
     var notice: String = ""
+    var images: [ReadChapterImage] = []
 }
 
 struct AudioTrackState: Hashable, Sendable {
@@ -667,6 +700,7 @@ struct PlaySessionData: Hashable, Sendable {
     let skipOutroSec: Int
     let qualities: [PlayOptionItem]
     let audioQualities: [PlayOptionItem]
+    var audioTracks: [PlayOptionItem] = []
     let routes: [PlayOptionItem]
     let episodes: [EpisodeItem]
     let currentEpisodeIndex: Int
@@ -778,6 +812,8 @@ struct AppSettings: Hashable, Sendable {
     var tiktokRegion: String = "US"
     var overseasProxyURL: String = "http://127.0.0.1:7890"
     var tvboxUseProxy: Bool = false
+    /// MyTV's tabs leave out 网盘 (#1152).
+    var hideTVBoxDisk: Bool = false
     var hiddenModes: Set<ModeID> = []
     var newModesDisabled: Bool = false
 

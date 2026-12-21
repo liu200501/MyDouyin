@@ -1,19 +1,19 @@
 package dev.margbug.mydouyin.tv.ui.phone
 
-import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.res.Configuration
-import android.media.AudioManager
-import android.provider.Settings
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.annotation.OptIn
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
@@ -21,10 +21,13 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitTouchSlopOrCancellation
 import androidx.compose.foundation.gestures.drag
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -67,6 +70,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -87,6 +91,9 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -103,7 +110,9 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.lerp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Popup
@@ -133,7 +142,6 @@ import dev.margbug.mydouyin.tv.player.SpeedBoostBadge
 import dev.margbug.mydouyin.tv.player.StageTap
 import dev.margbug.mydouyin.tv.player.SubtitleLayer
 import dev.margbug.mydouyin.tv.player.TouchLock
-import dev.margbug.mydouyin.tv.player.TouchLockLayer
 import dev.margbug.mydouyin.tv.player.TouchPlayerOrientation
 import dev.margbug.mydouyin.tv.player.TouchPlayerSurface
 import dev.margbug.mydouyin.tv.player.activeChapterIndex
@@ -177,6 +185,7 @@ import dev.margbug.mydouyin.tv.ui.theme.MyDouyinTvTheme
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
@@ -201,6 +210,9 @@ internal fun phoneLongTabs(s: PlaySession?): List<LongPanelTab> = buildList {
     }
 }
 
+/** Compact 16:9 stage height for portrait mode (minimum 210dp). */
+internal fun phoneLongCollapsedStageHeight(width: Dp): Dp = maxOf(210.dp, width * (9f / 16f))
+
 /**
  * Portrait stage height: an exact 16:9 for landscape video, growing for square or vertical video up
  * to 56% of the screen, and the grid's 16:9 plus a strip for its tiles' labels.
@@ -212,9 +224,15 @@ internal fun phoneLongStageHeight(width: Dp, screenHeight: Dp, videoAspect: Floa
         val aspect = videoAspect.takeIf { it.isFinite() && it > 0f } ?: (16f / 9f)
         val ratio = 1f / aspect
         if (ratio > 0.72f) minOf(screenHeight * 0.56f, maxOf(280.dp, width * minOf(ratio, 1.25f)))
-        else maxOf(210.dp, width * (9f / 16f))
+        else phoneLongCollapsedStageHeight(width)
     }
     return height.coerceAtMost(screenHeight * 0.62f)
+}
+
+internal fun resolvePortraitCollapseTarget(currentProgress: Float, velocityYPxPerSec: Float): Float = when {
+    velocityYPxPerSec < -400f -> 1f
+    velocityYPxPerSec > 400f -> 0f
+    else -> if (currentProgress >= 0.5f) 1f else 0f
 }
 
 /** Fullscreen turns a phone for landscape video; vertical or square video, and tablets, fill in place. */
@@ -232,8 +250,9 @@ internal fun stageScrubSpanMs(durationMs: Long): Long = when {
     else -> minOf(durationMs, maxOf(120_000L, durationMs / 4))
 }
 
-/** A double tap in the left or right 35% seeks back or forward 10 s; the middle does not. */
-internal fun doubleTapSeekDelta(xFraction: Float): Int = when {
+/** A double tap in the left or right 35% seeks back or forward 10 s; the middle does not, nor anywhere with 双击快进/后退 off (#1231). */
+internal fun doubleTapSeekDelta(xFraction: Float, seeks: Boolean = true): Int = when {
+    !seeks -> 0
     xFraction < 0.35f -> -10
     xFraction > 0.65f -> 10
     else -> 0
@@ -244,9 +263,11 @@ internal enum class StagePan { SCRUB, BRIGHTNESS, VOLUME, VERTICAL, NONE }
 /** The first movement past slop decides: horizontal scrubs, vertical is brightness (left 40%), volume (right 40%) or the middle's swipe. */
 internal fun classifyStagePan(dx: Float, dy: Float, startXFraction: Float, live: Boolean): StagePan = when {
     abs(dx) > abs(dy) * 1.15f -> if (live) StagePan.NONE else StagePan.SCRUB
-    startXFraction < 0.40f -> StagePan.BRIGHTNESS
-    startXFraction > 0.60f -> StagePan.VOLUME
-    else -> StagePan.VERTICAL
+    else -> when (stageMeterAt(startXFraction)) {
+        MeterKind.BRIGHTNESS -> StagePan.BRIGHTNESS
+        MeterKind.VOLUME -> StagePan.VOLUME
+        null -> StagePan.VERTICAL
+    }
 }
 
 internal enum class StageSwipe { ENTER_FULLSCREEN, EXIT_FULLSCREEN, DISMISS, NONE }
@@ -261,6 +282,8 @@ internal fun stageSwipeFor(fullscreen: Boolean, dyDp: Float): StageSwipe = when 
 
 internal const val LONG_STAGE_TAG = "phone_long_stage"
 internal const val LONG_PANEL_TAG = "phone_long_panel"
+internal const val LONG_PANEL_TAB_BAR_TAG = "phone_long_panel_tab_bar"
+internal const val LONG_PORTRAIT_GRABBER_TAG = "phone_long_portrait_grabber"
 internal const val LONG_PRESS_BOOST_MS = 300L
 
 private sealed interface LongSheet {
@@ -274,8 +297,6 @@ private sealed interface LongSheet {
 private enum class SettingsSection { SPEED, SUBTITLES, DANMAKU }
 
 private data class ScrubState(val startMs: Long, val targetMs: Long, val durationMs: Long, val chapter: String?)
-
-private enum class MeterKind { BRIGHTNESS, VOLUME }
 
 // ---------------------------------------------------------------- screen
 
@@ -424,6 +445,9 @@ fun PhoneLongPlayerScreen(vm: AppViewModel, state: RemoteState.LongPlayer) {
     }
 
     val position = rememberPositionState(pb, session?.sessionId)
+    val layoutPrefs = rememberPhoneLiveLayoutPrefs(context)
+    val density = LocalDensity.current
+    var fullscreenSidebarOpen by rememberSaveable { mutableStateOf(false) }
     val share = { shareSession(context, session, card) }
     val host = OverviewHost(
         share = share,
@@ -435,15 +459,123 @@ fun PhoneLongPlayerScreen(vm: AppViewModel, state: RemoteState.LongPlayer) {
     )
 
     BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black)) {
-        val stageHeight by animateDpAsState(phoneLongStageHeight(maxWidth, maxHeight, pb.videoAspect, grid), label = "stageHeight")
-        Column(Modifier.fillMaxSize()) {
-            val stageMod = if (fullscreen) {
-                Modifier.fillMaxSize()
-            } else {
-                Modifier.fillMaxWidth().background(Color.Black)
-                    .windowInsetsPadding(WindowInsets.statusBars.only(WindowInsetsSides.Top))
-                    .height(stageHeight)
+        val screenWidth = maxWidth
+        val screenHeight = maxHeight
+        val sideBySide = isLiveSideBySide(state.live, station, screenWidth, screenHeight)
+        val portraitLiveSplit = state.live && !station && !fullscreen && !sideBySide
+        val sidebarOpen = sideBySide && (if (inPlaceFullscreen) fullscreenSidebarOpen else layoutPrefs.landscapeSidebarOpen)
+        fun setSidebarOpen(open: Boolean) {
+            if (inPlaceFullscreen) fullscreenSidebarOpen = open
+            else layoutPrefs.updateLandscapeSidebarOpen(open)
+        }
+
+        var draggingPortrait by remember { mutableStateOf(false) }
+        var portraitDragRatio by remember { mutableStateOf<Float?>(null) }
+        val activePortraitRatio = portraitDragRatio ?: layoutPrefs.portraitStageRatio
+        val rawPortraitHeight = if (portraitLiveSplit) {
+            livePortraitStageHeight(screenWidth, screenHeight, pb.videoAspect, grid, activePortraitRatio)
+        } else {
+            phoneLongStageHeight(screenWidth, screenHeight, pb.videoAspect, grid)
+        }
+        val animatedExpandedHeight by animateDpAsState(rawPortraitHeight, label = "stageHeight")
+        val expandedStageHeight = if (draggingPortrait) rawPortraitHeight else animatedExpandedHeight
+        val collapsedStageHeight = phoneLongCollapsedStageHeight(screenWidth)
+        val portraitStageCollapsible = !fullscreen && !sideBySide && !grid && !draggingPortrait &&
+            expandedStageHeight > collapsedStageHeight + 8.dp
+        val collapseResetKey = session?.sessionId ?: card?.id
+        var collapseProgress by remember { mutableFloatStateOf(0f) }
+        var collapseSnapJob by remember { mutableStateOf<Job?>(null) }
+        LaunchedEffect(collapseResetKey) {
+            collapseSnapJob?.cancel()
+            collapseSnapJob = null
+            collapseProgress = 0f
+        }
+        LaunchedEffect(portraitStageCollapsible) {
+            if (!portraitStageCollapsible && collapseProgress != 0f) {
+                collapseSnapJob?.cancel()
+                collapseSnapJob = null
+                collapseProgress = 0f
             }
+        }
+        val collapseTravelPx = with(density) { (expandedStageHeight - collapsedStageHeight).toPx() }.coerceAtLeast(0f)
+        val collapsibleNow by rememberUpdatedState(portraitStageCollapsible)
+        val travelPxNow by rememberUpdatedState(collapseTravelPx)
+        fun snapCollapse(velocityY: Float) {
+            if (!collapsibleNow || collapseProgress <= 0.001f || collapseProgress >= 0.999f) return
+            val target = resolvePortraitCollapseTarget(collapseProgress, velocityY)
+            collapseSnapJob?.cancel()
+            collapseSnapJob = scope.launch {
+                try {
+                    animate(
+                        initialValue = collapseProgress,
+                        targetValue = target,
+                        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+                    ) { value, _ ->
+                        collapseProgress = value
+                    }
+                } finally {
+                    collapseSnapJob = null
+                }
+            }
+        }
+        val portraitCollapseNestedScroll = remember {
+            object : NestedScrollConnection {
+                override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                    if (source != NestedScrollSource.UserInput || !collapsibleNow) return Offset.Zero
+                    val travel = travelPxNow
+                    if (travel <= 0f || available.y >= 0f || collapseProgress >= 1f) return Offset.Zero
+                    collapseSnapJob?.cancel()
+                    collapseSnapJob = null
+                    val remaining = (1f - collapseProgress) * travel
+                    val consumed = minOf(-available.y, remaining)
+                    collapseProgress = (collapseProgress + consumed / travel).coerceIn(0f, 1f)
+                    return Offset(0f, -consumed)
+                }
+
+                override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                    if (source != NestedScrollSource.UserInput || !collapsibleNow) return Offset.Zero
+                    val travel = travelPxNow
+                    if (travel <= 0f || available.y <= 0f || collapseProgress <= 0f) return Offset.Zero
+                    collapseSnapJob?.cancel()
+                    collapseSnapJob = null
+                    val remaining = collapseProgress * travel
+                    val consumedBack = minOf(available.y, remaining)
+                    collapseProgress = (collapseProgress - consumedBack / travel).coerceIn(0f, 1f)
+                    return Offset(0f, consumedBack)
+                }
+
+                override suspend fun onPreFling(available: Velocity): Velocity {
+                    if (collapsibleNow && collapseProgress > 0.001f && collapseProgress < 0.999f) {
+                        snapCollapse(available.y)
+                        return Velocity(0f, available.y)
+                    }
+                    return Velocity.Zero
+                }
+
+                override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                    if (collapsibleNow && collapseProgress > 0.001f && collapseProgress < 0.999f) {
+                        snapCollapse(available.y)
+                    }
+                    return Velocity.Zero
+                }
+            }
+        }
+        val stageHeight = if (portraitStageCollapsible) {
+            lerp(expandedStageHeight, collapsedStageHeight, collapseProgress.coerceIn(0f, 1f))
+        } else {
+            expandedStageHeight
+        }
+        val currentPortraitRatio = if (screenHeight > 0.dp) (rawPortraitHeight / screenHeight).coerceIn(0f, 1f) else 0.5f
+
+        var draggingSidebar by remember { mutableStateOf(false) }
+        var sidebarDragRatio by remember { mutableStateOf<Float?>(null) }
+        val activeSidebarRatio = sidebarDragRatio ?: layoutPrefs.landscapeSidebarRatio
+        val rawSidebarWidth = liveLandscapeSidebarWidth(screenWidth, activeSidebarRatio)
+        val animatedSidebarWidth by animateDpAsState(rawSidebarWidth, label = "liveSidebarWidth")
+        val sidebarWidth = if (draggingSidebar) rawSidebarWidth else animatedSidebarWidth
+        val currentSidebarRatio = if (screenWidth > 0.dp) (rawSidebarWidth / screenWidth).coerceIn(0f, 1f) else LIVE_LANDSCAPE_DEFAULT_SIDEBAR_RATIO
+
+        val stageContent: @Composable (Modifier) -> Unit = { stageMod ->
             // A mouse wheel steps episodes or the queue, as on every player, unless something holds the stage.
             Box(stageMod.clipToBounds().testTag(LONG_STAGE_TAG).playerWheel(vm) { lock.locked || scrub != null || barPreviewMs != null || sheet != null || grid }) {
                 if (grid) {
@@ -459,7 +591,7 @@ fun PhoneLongPlayerScreen(vm: AppViewModel, state: RemoteState.LongPlayer) {
                     } else StageCover(vm, session, card)
                     DanmakuLayer(
                         pb, vm.settings, state.live,
-                        Modifier.align(Alignment.TopCenter).padding(top = if (fullscreen) 12.dp else 4.dp),
+                        Modifier.align(Alignment.TopCenter).padding(top = if (fullscreen || sideBySide) 12.dp else 4.dp),
                         baseSp = 14.5f, paused = !pb.isPlaying,
                     )
                     SubtitleLayer(
@@ -474,6 +606,7 @@ fun PhoneLongPlayerScreen(vm: AppViewModel, state: RemoteState.LongPlayer) {
                             live = state.live,
                             fullscreen = fullscreen,
                             tapToPause = vm.settings.tapToPause,
+                            doubleTapSeek = vm.settings.doubleTapSeek,
                             onTap = { action ->
                                 when (action) {
                                     // iOS: pausing brings the controls up, playing hides them.
@@ -515,6 +648,13 @@ fun PhoneLongPlayerScreen(vm: AppViewModel, state: RemoteState.LongPlayer) {
                     Box(Modifier.fillMaxSize()) {
                         StageTopBar(
                             vm, session, card, state.live, fullscreen,
+                            sideBySide = sideBySide,
+                            sidebarOpen = sidebarOpen,
+                            onToggleSidebar = {
+                                haptics.tap()
+                                setSidebarOpen(!sidebarOpen)
+                                pokeHud()
+                            },
                             showGridToggle = gridSupported,
                             grid = pool.mode,
                             showPip = pip?.supported == true && !grid && session != null,
@@ -527,6 +667,8 @@ fun PhoneLongPlayerScreen(vm: AppViewModel, state: RemoteState.LongPlayer) {
                         if (session != null && !(grid && !fullscreen)) {
                             StageBottomBar(
                                 vm, session, position, fullscreen,
+                                sideBySide = sideBySide,
+                                sidebarOpen = sidebarOpen,
                                 onPreview = { barPreviewMs = it },
                                 onFullscreen = { if (fullscreen) exitFullscreen() else enterFullscreen() },
                                 onPicker = { sheet = LongSheet.Picker(it) },
@@ -538,7 +680,7 @@ fun PhoneLongPlayerScreen(vm: AppViewModel, state: RemoteState.LongPlayer) {
                     }
                 }
                 if (fullscreen) {
-                    TouchLockLayer(lock, controlsShown = hud && session != null && !grid) { next ->
+                    PhoneScreenLock(lock, controlsShown = hud && session != null && !grid) { next ->
                         if (next.locked != lock.locked) {
                             haptics.tap()
                             hud = !next.locked
@@ -548,13 +690,106 @@ fun PhoneLongPlayerScreen(vm: AppViewModel, state: RemoteState.LongPlayer) {
                     }
                 }
             }
-            if (!fullscreen) {
-                MyDouyinTvTheme(LocalAccent.current, darkTheme = appDark, onAccent = LocalOnAccent.current) {
-                    LowerPanel(
-                        vm, session, detail, card, host, comments, position,
-                        onDanmakuSettings = { sheet = LongSheet.Settings(SettingsSection.DANMAKU) },
-                        modifier = Modifier.weight(1f),
+        }
+
+        if (sideBySide) {
+            Row(Modifier.fillMaxSize()) {
+                stageContent(Modifier.weight(1f).fillMaxHeight().background(Color.Black))
+                if (sidebarOpen) {
+                    val totalWidthPx = with(density) { screenWidth.toPx() }.coerceAtLeast(1f)
+                    LiveSplitHandle(
+                        verticalDrag = false,
+                        currentRatio = currentSidebarRatio,
+                        range = LIVE_LANDSCAPE_MIN_SIDEBAR_RATIO..LIVE_LANDSCAPE_MAX_SIDEBAR_RATIO,
+                        tag = LIVE_LANDSCAPE_DIVIDER_TAG,
+                        description = "拖动调节侧边弹幕栏宽度，双击恢复默认",
+                        dragging = draggingSidebar,
+                        onDragStart = { draggingSidebar = true; sidebarDragRatio = currentSidebarRatio; haptics.tick() },
+                        onDragDeltaPx = { dx -> sidebarDragRatio = clampLandscapeSidebarRatio((sidebarDragRatio ?: currentSidebarRatio) - dx / totalWidthPx) },
+                        onDragEnd = {
+                            val finalRatio = sidebarDragRatio
+                            draggingSidebar = false
+                            sidebarDragRatio = null
+                            if (finalRatio != null) layoutPrefs.updateLandscapeSidebarRatio(finalRatio)
+                        },
+                        onSetRatio = layoutPrefs::updateLandscapeSidebarRatio,
+                        onReset = { draggingSidebar = false; sidebarDragRatio = null; layoutPrefs.resetLandscapeSidebarRatio(); haptics.tap() },
                     )
+                    MyDouyinTvTheme(LocalAccent.current, darkTheme = appDark, onAccent = LocalOnAccent.current) {
+                        Box(Modifier.width(sidebarWidth).fillMaxHeight().testTag(LIVE_SIDEBAR_TAG)) {
+                            LowerPanel(
+                                vm, session, detail, card, host, comments, position,
+                                onDanmakuSettings = { sheet = LongSheet.Settings(SettingsSection.DANMAKU) },
+                                preferChatTab = !lockedLandscape,
+                                inSidebar = true,
+                                onCollapseSidebar = {
+                                    haptics.tap()
+                                    setSidebarOpen(false)
+                                },
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                    }
+                }
+            }
+        } else {
+            Column(Modifier.fillMaxSize()) {
+                val stageMod = if (fullscreen) {
+                    Modifier.fillMaxSize()
+                } else {
+                    Modifier.fillMaxWidth().background(Color.Black)
+                        .windowInsetsPadding(WindowInsets.statusBars.only(WindowInsetsSides.Top))
+                        .height(stageHeight)
+                }
+                stageContent(stageMod)
+                if (portraitLiveSplit) {
+                    val totalHeightPx = with(density) { screenHeight.toPx() }.coerceAtLeast(1f)
+                    MyDouyinTvTheme(LocalAccent.current, darkTheme = appDark, onAccent = LocalOnAccent.current) {
+                        LiveSplitHandle(
+                            verticalDrag = true,
+                            currentRatio = currentPortraitRatio,
+                            range = LIVE_PORTRAIT_MIN_RATIO..LIVE_PORTRAIT_MAX_RATIO,
+                            tag = LIVE_PORTRAIT_DIVIDER_TAG,
+                            description = "拖动调节直播画面与弹幕窗口比例，双击恢复默认",
+                            dragging = draggingPortrait,
+                            onDragStart = {
+                                collapseSnapJob?.cancel()
+                                collapseSnapJob = null
+                                collapseProgress = 0f
+                                draggingPortrait = true
+                                portraitDragRatio = currentPortraitRatio
+                                haptics.tick()
+                            },
+                            onDragDeltaPx = { dy -> portraitDragRatio = clampPortraitLiveRatio((portraitDragRatio ?: currentPortraitRatio) + dy / totalHeightPx) },
+                            onDragEnd = {
+                                val finalRatio = portraitDragRatio
+                                draggingPortrait = false
+                                portraitDragRatio = null
+                                if (finalRatio != null) layoutPrefs.updatePortraitRatio(finalRatio)
+                            },
+                            onSetRatio = layoutPrefs::updatePortraitRatio,
+                            onReset = { draggingPortrait = false; portraitDragRatio = null; layoutPrefs.resetPortraitRatio(); haptics.tap() },
+                        )
+                    }
+                }
+                if (!fullscreen) {
+                    MyDouyinTvTheme(LocalAccent.current, darkTheme = appDark, onAccent = LocalOnAccent.current) {
+                        LowerPanel(
+                            vm, session, detail, card, host, comments, position,
+                            onDanmakuSettings = { sheet = LongSheet.Settings(SettingsSection.DANMAKU) },
+                            collapsiblePortrait = portraitStageCollapsible,
+                            onTabBarDragDeltaPx = { deltaPx ->
+                                val travel = travelPxNow
+                                if (collapsibleNow && travel > 0f) {
+                                    collapseSnapJob?.cancel()
+                                    collapseSnapJob = null
+                                    collapseProgress = (collapseProgress - deltaPx / travel).coerceIn(0f, 1f)
+                                }
+                            },
+                            onTabBarDragStopped = { velocityY -> snapCollapse(velocityY) },
+                            modifier = Modifier.weight(1f).nestedScroll(portraitCollapseNestedScroll),
+                        )
+                    }
                 }
             }
         }
@@ -673,25 +908,24 @@ private fun BoxScope.StageGestureLayer(
     live: Boolean,
     fullscreen: Boolean,
     tapToPause: TapToPause,
+    doubleTapSeek: Boolean,
     onTap: (StageTap) -> Unit,
     onSwipe: (StageSwipe) -> Unit,
     onScrub: (ScrubState?) -> Unit,
     onTick: () -> Unit,
     onLongPress: () -> Unit,
 ) {
-    val activity = LocalActivity.current
-    val context = LocalContext.current
     val density = LocalDensity.current
     val tap by rememberUpdatedState(onTap)
     val mode by rememberUpdatedState(tapToPause)
+    val seeks by rememberUpdatedState(doubleTapSeek)
     val swipe by rememberUpdatedState(onSwipe)
     val scrubTo by rememberUpdatedState(onScrub)
     val tick by rememberUpdatedState(onTick)
     val press by rememberUpdatedState(onLongPress)
     val isFullscreen by rememberUpdatedState(fullscreen)
     var ripple by remember { mutableStateOf<Pair<Int, Int>?>(null) } // (delta, serial)
-    var meter by remember { mutableStateOf<Pair<MeterKind, Float>?>(null) }
-    val audio = remember(context) { context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager }
+    val meters = rememberStageMeters()
     val sessionId = pb.session?.sessionId
     Box(
         Modifier.matchParentSize().pointerInput(sessionId, live) {
@@ -722,7 +956,7 @@ private fun BoxScope.StageGestureLayer(
                         }
                     }
                     2 -> {
-                        val delta = if (live) 0 else doubleTapSeekDelta(xf)
+                        val delta = if (live) 0 else doubleTapSeekDelta(xf, seeks)
                         val single = longStageTap(double = false, mode, delta)
                         val double = longStageTap(double = true, mode, delta)
                         if (double == StageTap.NONE) {
@@ -777,26 +1011,16 @@ private fun BoxScope.StageGestureLayer(
                                 }
                             }
                             StagePan.BRIGHTNESS, StagePan.VOLUME -> {
-                                val kind = if (xf < 0.5f) MeterKind.BRIGHTNESS else MeterKind.VOLUME
-                                val sensitivity = maxOf(h * 0.72f, with(density) { 160.dp.toPx() })
-                                val startValue = when (kind) {
-                                    MeterKind.BRIGHTNESS -> activity?.currentScreenBrightness() ?: 0.5f
-                                    MeterKind.VOLUME -> audio?.musicVolumeFraction() ?: 0.5f
-                                }
-                                fun apply(dy: Float) {
-                                    val next = (startValue - dy / sensitivity).coerceIn(0f, 1f)
-                                    when (kind) {
-                                        MeterKind.BRIGHTNESS -> activity?.setScreenBrightness(next.coerceAtLeast(0.01f))
-                                        MeterKind.VOLUME -> audio?.setMusicVolumeFraction(next)
+                                val pan = meters.begin(if (xf < 0.5f) MeterKind.BRIGHTNESS else MeterKind.VOLUME, h)
+                                pan.move(start.y)
+                                try {
+                                    drag(first.id) {
+                                        pan.move(it.position.y - down.position.y)
+                                        it.consume()
                                     }
-                                    meter = kind to next
+                                } finally {
+                                    pan.end()
                                 }
-                                apply(start.y)
-                                drag(first.id) {
-                                    apply(it.position.y - down.position.y)
-                                    it.consume()
-                                }
-                                meter = null
                             }
                             StagePan.VERTICAL -> {
                                 var dy = start.y
@@ -827,44 +1051,7 @@ private fun BoxScope.StageGestureLayer(
             PhoneText(if (delta < 0) "« ${-delta}s" else "${delta}s »", style = PhoneTypography.label, color = Color.White)
         }
     }
-    meter?.let { (kind, value) -> MeterPill(kind, value, Modifier.align(Alignment.TopCenter).padding(top = 40.dp)) }
-}
-
-@Composable
-private fun MeterPill(kind: MeterKind, value: Float, modifier: Modifier) {
-    val accent = LocalAccent.current
-    Row(
-        modifier.background(Color(0xCC000000), CircleShape).padding(horizontal = 14.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        PhoneText(if (kind == MeterKind.BRIGHTNESS) "☀" else if (value <= 0.01f) "🔇" else "🔊", style = PhoneTypography.label, color = Color.White)
-        Canvas(Modifier.width(120.dp).height(4.dp)) {
-            drawRoundRect(Color(0x55FFFFFF), cornerRadius = CornerRadius(size.height / 2))
-            drawRoundRect(accent, size = Size(size.width * value, size.height), cornerRadius = CornerRadius(size.height / 2))
-        }
-        PhoneText("${(value * 100).toInt()}%", style = PhoneTypography.meta, color = Color.White)
-    }
-}
-
-private fun Activity.currentScreenBrightness(): Float {
-    val own = window.attributes.screenBrightness
-    if (own >= 0f) return own
-    return runCatching { Settings.System.getInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS) / 255f }.getOrDefault(0.5f)
-}
-
-private fun Activity.setScreenBrightness(value: Float) {
-    window.attributes = window.attributes.apply { screenBrightness = value }
-}
-
-private fun AudioManager.musicVolumeFraction(): Float {
-    val max = getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-    return getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / max
-}
-
-private fun AudioManager.setMusicVolumeFraction(fraction: Float) {
-    val max = getStreamMaxVolume(AudioManager.STREAM_MUSIC)
-    runCatching { setStreamVolume(AudioManager.STREAM_MUSIC, (fraction * max).toInt().coerceIn(0, max), 0) }
+    meters.shown?.let { (kind, value) -> MeterPill(kind, value, Modifier.align(Alignment.TopCenter).padding(top = 40.dp)) }
 }
 
 // ---------------------------------------------------------------- HUD
@@ -894,6 +1081,9 @@ private fun StageTopBar(
     card: MediaCard?,
     live: Boolean,
     fullscreen: Boolean,
+    sideBySide: Boolean,
+    sidebarOpen: Boolean,
+    onToggleSidebar: () -> Unit,
     showGridToggle: Boolean,
     grid: LiveGridMode,
     showPip: Boolean,
@@ -903,7 +1093,12 @@ private fun StageTopBar(
     onMore: () -> Unit,
     modifier: Modifier,
 ) {
-    val insets = if (fullscreen) Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)) else Modifier
+    val insets = when {
+        fullscreen && sideBySide && sidebarOpen -> Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Start))
+        fullscreen -> Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+        sideBySide -> Modifier.windowInsetsPadding(WindowInsets.statusBars.only(WindowInsetsSides.Top))
+        else -> Modifier
+    }
     Row(
         modifier.fillMaxWidth()
             .background(Brush.verticalGradient(listOf(Color(0x99000000), Color.Transparent)))
@@ -932,6 +1127,28 @@ private fun StageTopBar(
                 )
             }
         }
+        if (sideBySide) {
+            Row(
+                Modifier
+                    .padding(end = 4.dp)
+                    .clip(CircleShape)
+                    .background(if (sidebarOpen) LocalAccent.current.copy(alpha = 0.28f) else Color(0x40000000))
+                    .clickable(onClick = onToggleSidebar)
+                    .testTag(LIVE_SIDEBAR_TOGGLE_TAG)
+                    .semantics { contentDescription = if (sidebarOpen) "收起弹幕栏" else "展开弹幕栏" }
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                PhoneIcon(PhoneIcons.Comment, null, Modifier.size(15.dp), tint = Color.White)
+                PhoneText(
+                    if (sidebarOpen) "收起" else "弹幕栏",
+                    style = PhoneTypography.meta.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
+                    color = Color.White,
+                    maxLines = 1,
+                )
+            }
+        }
         if (showGridToggle) StageIconButton(PhoneIcons.Grid, "多屏直播：${grid.label}", onGrid)
         if (showPip) PipButton(onPip)
         StageIconButton(PhoneIcons.More, "更多", onMore)
@@ -944,6 +1161,8 @@ private fun StageBottomBar(
     s: PlaySession,
     position: State<Long>,
     fullscreen: Boolean,
+    sideBySide: Boolean,
+    sidebarOpen: Boolean,
     onPreview: (Long?) -> Unit,
     onFullscreen: () -> Unit,
     onPicker: (LongPickerTab) -> Unit,
@@ -952,7 +1171,11 @@ private fun StageBottomBar(
     modifier: Modifier,
 ) {
     val pb = vm.playback
-    val insets = if (fullscreen) Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal)) else Modifier
+    val insets = when {
+        sideBySide && sidebarOpen -> Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Start))
+        fullscreen || sideBySide -> Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
+        else -> Modifier
+    }
     var preview by remember { mutableStateOf<Long?>(null) }
     val shown = preview ?: position.value
     val duration = pb.durationMs()
@@ -960,7 +1183,7 @@ private fun StageBottomBar(
     val playIcon = if (pb.isPlaying) PhoneIcons.Pause else PhoneIcons.Play
     val play = { pb.togglePlayPause(); onPoke() }
     val scrubber: @Composable (Modifier) -> Unit = { mod ->
-        val segments = if (vm.youtubeSponsorBlock) s.skipSegments else emptyList()
+        val segments = if (vm.skipsSponsors(s)) s.skipSegments else emptyList()
         if (s.isLive) Spacer(mod) else StageScrubber(shown, duration, s, segments, { preview = it; onPreview(it) }, { pb.seekTo(it); onPoke() }, mod)
     }
     Column(
@@ -994,6 +1217,8 @@ private fun StageBottomBar(
             }
             if (!s.isLive) StageTextButton(if (pb.speed == 1f) "倍速" else "${pb.speed}x", onSpeed, pb.speed != 1f)
             if (s.episodes.size > 1) StageTextButton("选集", { onPicker(LongPickerTab.EPISODES) })
+            // Chapters out of full screen are in 简介; here they open over the picture (#1232).
+            if (LongPickerTab.CHAPTERS in longPickerTabs(s)) StageTextButton("章节", { onPicker(LongPickerTab.CHAPTERS) })
             StageIconButton(PhoneIcons.Maximize, "退出全屏", onFullscreen)
         }
     }
@@ -1137,68 +1362,134 @@ private fun LowerPanel(
     position: State<Long>,
     onDanmakuSettings: () -> Unit,
     modifier: Modifier,
+    preferChatTab: Boolean = false,
+    inSidebar: Boolean = false,
+    onCollapseSidebar: (() -> Unit)? = null,
+    collapsiblePortrait: Boolean = false,
+    onTabBarDragDeltaPx: ((Float) -> Unit)? = null,
+    onTabBarDragStopped: ((Float) -> Unit)? = null,
 ) {
     val tokens = MyDouyinColors.current
     val accent = LocalAccent.current
     val panelBg = if (tokens.isDark) tokens.canvas else tokens.surface
     val tabs = phoneLongTabs(session)
-    val pager = rememberPagerState { tabs.size }
+    val initialPage = if (preferChatTab) tabs.indexOf(LongPanelTab.CHAT).coerceAtLeast(0) else 0
+    val pager = rememberPagerState(initialPage = initialPage) { tabs.size }
+    LaunchedEffect(preferChatTab, tabs) {
+        if (preferChatTab) {
+            val chatIndex = tabs.indexOf(LongPanelTab.CHAT)
+            if (chatIndex >= 0 && pager.currentPage != chatIndex) {
+                pager.scrollToPage(chatIndex)
+            }
+        }
+    }
     val scope = rememberCoroutineScope()
-    Column(modifier.fillMaxWidth().background(panelBg).navigationBarsPadding().testTag(LONG_PANEL_TAG)) {
-        Row(
-            Modifier.fillMaxWidth().height(44.dp).padding(start = 16.dp, end = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
+    val panelInsets = if (inSidebar) {
+        Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.End + WindowInsetsSides.Bottom))
+    } else {
+        Modifier.fillMaxWidth().navigationBarsPadding()
+    }
+    val tabBarDragState = rememberDraggableState { delta -> onTabBarDragDeltaPx?.invoke(delta) }
+    val tabBarDragModifier = if (collapsiblePortrait && onTabBarDragDeltaPx != null) {
+        Modifier.draggable(
+            state = tabBarDragState,
+            orientation = Orientation.Vertical,
+            onDragStopped = { velocity -> onTabBarDragStopped?.invoke(velocity) },
+        )
+    } else {
+        Modifier
+    }
+    Column(modifier.background(panelBg).then(panelInsets).testTag(LONG_PANEL_TAG)) {
+        Box(
+            Modifier.fillMaxWidth()
+                .height(44.dp)
+                .then(tabBarDragModifier)
+                .testTag(LONG_PANEL_TAB_BAR_TAG),
         ) {
-            Row(Modifier.fillMaxHeight(), horizontalArrangement = Arrangement.spacedBy(24.dp), verticalAlignment = Alignment.CenterVertically) {
-                tabs.forEachIndexed { i, tab ->
-                    val selected = pager.currentPage == i
-                    val count = if (tab == LongPanelTab.COMMENTS) {
-                        maxOf(comments?.countFor(comments.activeScope) ?: 0L, session?.actions?.commentCount ?: 0L)
-                    } else 0L
-                    val color = if (selected) accent else tokens.textSecondary
-                    val weight = if (selected) FontWeight.SemiBold else FontWeight.Medium
-                    Box(
-                        Modifier.fillMaxHeight()
-                            .clickable { scope.launch { pager.animateScrollToPage(i) } }
-                            .semantics { this.selected = selected },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        if (tab == LongPanelTab.COMMENTS && count > 0) {
-                            val text = buildAnnotatedString {
-                                withStyle(SpanStyle(color = color, fontSize = 15.sp, fontWeight = weight)) {
-                                    append("评论")
+            if (collapsiblePortrait) {
+                Box(
+                    Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 4.dp)
+                        .size(width = 34.dp, height = 4.dp)
+                        .clip(CircleShape)
+                        .background(tokens.textTertiary.copy(alpha = 0.35f))
+                        .testTag(LONG_PORTRAIT_GRABBER_TAG),
+                )
+            }
+            Row(
+                Modifier.fillMaxSize().padding(start = if (inSidebar) 12.dp else 16.dp, end = if (inSidebar) 8.dp else 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    Modifier.fillMaxHeight(),
+                    horizontalArrangement = Arrangement.spacedBy(if (inSidebar) 16.dp else 24.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    tabs.forEachIndexed { i, tab ->
+                        val selected = pager.currentPage == i
+                        val count = if (tab == LongPanelTab.COMMENTS) {
+                            maxOf(comments?.countFor(comments.activeScope) ?: 0L, session?.actions?.commentCount ?: 0L)
+                        } else 0L
+                        val color = if (selected) accent else tokens.textSecondary
+                        val weight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                        Box(
+                            Modifier.fillMaxHeight()
+                                .clickable { scope.launch { pager.animateScrollToPage(i) } }
+                                .semantics { this.selected = selected },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (tab == LongPanelTab.COMMENTS && count > 0) {
+                                val text = buildAnnotatedString {
+                                    withStyle(SpanStyle(color = color, fontSize = 15.sp, fontWeight = weight)) {
+                                        append("评论")
+                                    }
+                                    withStyle(SpanStyle(color = color.copy(alpha = if (selected) 0.9f else 0.75f), fontSize = 12.5.sp, fontWeight = FontWeight.Medium)) {
+                                        append(" ${compactCount(count)}")
+                                    }
                                 }
-                                withStyle(SpanStyle(color = color.copy(alpha = if (selected) 0.9f else 0.75f), fontSize = 12.5.sp, fontWeight = FontWeight.Medium)) {
-                                    append(" ${compactCount(count)}")
-                                }
+                                androidx.compose.foundation.text.BasicText(
+                                    text = text,
+                                    style = PhoneTypography.label.copy(fontFeatureSettings = "tnum"),
+                                    maxLines = 1,
+                                )
+                            } else {
+                                PhoneText(
+                                    tab.label,
+                                    maxLines = 1,
+                                    style = PhoneTypography.label.copy(fontSize = 15.sp, fontWeight = weight),
+                                    color = color,
+                                )
                             }
-                            androidx.compose.foundation.text.BasicText(
-                                text = text,
-                                style = PhoneTypography.label.copy(fontFeatureSettings = "tnum"),
-                                maxLines = 1,
-                            )
-                        } else {
-                            PhoneText(
-                                tab.label,
-                                maxLines = 1,
-                                style = PhoneTypography.label.copy(fontSize = 15.sp, fontWeight = weight),
-                                color = color,
-                            )
-                        }
-                        if (selected) {
-                            Box(
-                                Modifier.align(Alignment.BottomCenter)
-                                    .padding(bottom = 1.dp)
-                                    .size(width = 24.dp, height = 2.5.dp)
-                                    .clip(CircleShape)
-                                    .background(accent),
-                            )
+                            if (selected) {
+                                Box(
+                                    Modifier.align(Alignment.BottomCenter)
+                                        .padding(bottom = 1.dp)
+                                        .size(width = 24.dp, height = 2.5.dp)
+                                        .clip(CircleShape)
+                                        .background(accent),
+                                )
+                            }
                         }
                     }
                 }
+                Spacer(Modifier.weight(1f))
+                if (session?.danmaku?.supported == true) DanmakuPill(vm, onDanmakuSettings)
+                if (onCollapseSidebar != null) {
+                    Box(
+                        Modifier
+                            .padding(start = 4.dp)
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .clickable(onClick = onCollapseSidebar)
+                            .testTag(LIVE_SIDEBAR_CLOSE_TAG)
+                            .semantics { contentDescription = "关闭弹幕栏" },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        PhoneIcon(PhoneIcons.ChevronRight, null, Modifier.size(18.dp), tint = tokens.textSecondary)
+                    }
+                }
             }
-            Spacer(Modifier.weight(1f))
-            if (session?.danmaku?.supported == true) DanmakuPill(vm, onDanmakuSettings)
         }
         PhoneHairlineDivider(Modifier)
         HorizontalPager(pager, Modifier.weight(1f).fillMaxWidth(), key = { tabs[it] }) { page ->
@@ -1315,7 +1606,7 @@ private fun MoreSheet(vm: AppViewModel, s: PlaySession, card: MediaCard?, onOpen
         val close: () -> Unit = { dismiss() }
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             PhoneText("播放设置", style = PhoneTypography.sheetTitle)
-            val pickers = longPickerTabs(s)
+            val pickers = longPickerTabs(s, vm.playback.embeddedAudioTracks)
             if (pickers.isNotEmpty()) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (LongPickerTab.QUALITY in pickers) PhoneSecondaryButton(
                     listOfNotNull(s.qualities.firstOrNull { it.active }?.label, s.routes.firstOrNull { it.active }?.name).joinToString(" · ").ifBlank { "画质与线路" },

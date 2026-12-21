@@ -45,6 +45,11 @@ type dmCursor struct {
 	Keys map[string]bool
 }
 
+type dmReadTrack struct {
+	sent       uint64
+	retryAfter time.Time
+}
+
 type dmSnapshot struct {
 	Baseline time.Time
 	Seen     map[string]dmCursor
@@ -185,10 +190,18 @@ func (a *app) syncDMWatch() {
 	}
 }
 
-func (a *app) finishDMPoll(w *dmWatch, account string, chats []dy.Chat, err error, started time.Time) {
+func (a *app) dmRedraw() {
+	if a.onDMRedraw != nil {
+		a.onDMRedraw()
+	}
+	a.redraw()
+}
+
+func (a *app) finishDMPoll(w *dmWatch, account string, chats []dy.Chat, err error, started time.Time) bool {
+	prevUnread := a.dmUnread()
 	if !a.dmSignedIn() {
 		a.stopDMWatch()
-		return
+		return a.dmUnread() != prevUnread
 	}
 	if w.timer != nil {
 		w.timer.Stop()
@@ -202,19 +215,25 @@ func (a *app) finishDMPoll(w *dmWatch, account string, chats []dy.Chat, err erro
 	}
 	var timer *time.Timer
 	timer = time.AfterFunc(w.delay, func() {
-		a.post(func() {
+		a.postQuiet(func() {
 			if a.dmWatch == w && w.timer == timer {
 				w.timer = nil
+				prev := a.dmUnread()
 				a.syncDMWatch()
+				if a.dmUnread() != prev && !a.quitting {
+					a.dmRedraw()
+				}
 			}
 		})
 	})
 	w.timer = timer
+	opened := false
 	if err == nil && account != "" && a.dmLaunch != "" {
 		id := a.dmLaunch
 		a.dmLaunch = ""
-		a.openDMNotice(id)
+		opened = a.openDMNotice(id)
 	}
+	return a.dmUnread() != prevUnread || opened
 }
 
 func (a *app) readingDM() string {
@@ -251,6 +270,7 @@ func (a *app) receiveDMs(w *dmWatch, chats []dy.Chat, started time.Time) {
 		}
 		_, hidden := a.hiddenDMs[w.account][ch.ID]
 		cursor := w.seen[ch.ID]
+		serverRead := max(ch.ReadIndex, ch.MinIndex)
 		// Later syncs can fill gaps in the history even for known chats.
 		n := 0
 		var last dy.Message
@@ -272,15 +292,20 @@ func (a *app) receiveDMs(w *dmWatch, chats []dy.Chat, started time.Time) {
 			cursor.Keys[key] = true
 			w.seen[ch.ID] = cursor
 			changed = true
-			// Chats has no read receipt. A reply on another device covers
-			// messages through that reply, including earlier ones in this poll.
+			// A reply on another device or a server read_index covering this
+			// message means it was already read elsewhere.
 			if m.Mine {
 				delete(w.unread, ch.ID)
 				n = 0
+			} else if serverRead > 0 && m.Index > 0 && m.Index <= serverRead {
+				continue
 			} else if !first && !hidden && reading != ch.ID {
 				n++
 				last = m
 			}
+		}
+		if reading == ch.ID {
+			a.syncChatRead(ch, false)
 		}
 		if n > 0 {
 			w.unread[ch.ID] += n
@@ -289,6 +314,16 @@ func (a *app) receiveDMs(w *dmWatch, chats []dy.Chat, started time.Time) {
 			if !last.Time.Before(latest.Time) {
 				target, latest = ch.ID, last
 				name = cmp.Or(ch.Peer.Name, last.Sender.Name, tl("抖音私信"))
+			}
+		}
+		if cur := w.unread[ch.ID]; cur > 0 {
+			if next, ok := reconcileServerRead(ch, w.baseline, cur); ok && next != cur {
+				if next == 0 {
+					delete(w.unread, ch.ID)
+				} else {
+					w.unread[ch.ID] = next
+				}
+				changed = true
 			}
 		}
 	}
@@ -327,6 +362,106 @@ func (a *app) receiveDMs(w *dmWatch, chats []dy.Chat, started time.Time) {
 			}
 		}()
 	}
+}
+
+// reconcileServerRead shrinks a conversation's local unread count when
+// Douyin's server read_index/min_index shows messages were read on another
+// device. It returns ok=false if the conversation carries no server read
+// state or if the returned message window is truncated above serverRead.
+func reconcileServerRead(ch dy.Chat, baseline time.Time, current int) (int, bool) {
+	serverRead := max(ch.ReadIndex, ch.MinIndex)
+	if serverRead == 0 {
+		return current, false
+	}
+	maxIdx := ch.LastMsgIndex()
+	if maxIdx > 0 && serverRead >= maxIdx {
+		return 0, true
+	}
+	var minIdx uint64
+	stillUnread := 0
+	for _, m := range ch.Msgs {
+		if m.Index == 0 {
+			continue
+		}
+		if minIdx == 0 || m.Index < minIdx {
+			minIdx = m.Index
+		}
+		if m.Tip || m.Time.IsZero() || m.Time.Before(baseline) {
+			continue
+		}
+		if m.Mine {
+			stillUnread = 0
+			continue
+		}
+		if m.Index > serverRead {
+			stillUnread++
+		}
+	}
+	if minIdx == 0 || serverRead < minIdx {
+		return current, false
+	}
+	if stillUnread < current {
+		return stillUnread, true
+	}
+	return current, false
+}
+
+func (a *app) syncChatRead(ch dy.Chat, force bool) {
+	if a.quitting || a.acctBusy || ch.ID == "" || ch.ShortID == 0 {
+		return
+	}
+	readIndex := ch.LastMsgIndex()
+	if readIndex == 0 || readIndex <= ch.ReadIndex {
+		return
+	}
+	mark := a.markDMRead
+	if mark == nil && a.c != nil {
+		mark = a.c.MarkChatRead
+	}
+	if mark == nil {
+		return
+	}
+	if a.dmReadSent == nil || a.dmReadGen != a.acctGen {
+		a.dmReadSent = make(map[string]dmReadTrack)
+		a.dmReadGen = a.acctGen
+	}
+	track := a.dmReadSent[ch.ID]
+	if track.sent >= readIndex {
+		return
+	}
+	now := a.clockNow()
+	if !force && !track.retryAfter.IsZero() && now.Before(track.retryAfter) {
+		return
+	}
+	prevSent := track.sent
+	a.dmReadSent[ch.ID] = dmReadTrack{sent: readIndex}
+	a.dmReadBusy++
+	gen := a.acctGen
+	chatID := ch.ID
+	go func() {
+		err := mark(ch)
+		a.post(func() {
+			a.dmReadBusy--
+			if a.quitting || gen != a.acctGen {
+				return
+			}
+			if err != nil {
+				log.Printf("douyin: mark DM read: %v", err)
+				if cur := a.dmReadSent[chatID]; cur.sent == readIndex {
+					a.dmReadSent[chatID] = dmReadTrack{sent: prevSent, retryAfter: a.clockNow().Add(dmPollInterval)}
+				}
+				return
+			}
+			if cur := a.dmReadSent[chatID]; cur.sent < readIndex {
+				a.dmReadSent[chatID] = dmReadTrack{sent: readIndex}
+			}
+			if a.dms != nil {
+				if i := slices.IndexFunc(a.dms.chats, func(c dy.Chat) bool { return c.ID == chatID }); i >= 0 {
+					a.dms.chats[i].ReadIndex = max(a.dms.chats[i].ReadIndex, readIndex)
+				}
+			}
+		})
+	}()
 }
 
 func (a *app) readDMs(id string) {
@@ -368,7 +503,7 @@ func (a *app) openDMNotice(id string) bool {
 		a.setFullScreen(false)
 	}
 	a.openDMTarget(target)
-	a.redraw()
+	a.dmRedraw()
 	return true
 }
 

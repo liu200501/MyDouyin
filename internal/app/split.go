@@ -39,10 +39,9 @@ type splitState struct {
 	seeking       bool    // the side's progress bar is being dragged
 	seekAt        float32 // where along it, 0 to 1
 
-	menu       sideMenuKind // the side bar's open menu, one at a time (split_controls.go)
-	reveal     bool         // 选集 scrolls to the episode playing as it opens
-	volumeRect ui.Rect      // the side's volume slider as laid out last: one hover target with its button
-	volumeHeld bool         // the side's volume slider is being dragged
+	menu     sideMenuKind // the side bar's open menu, one at a time (split_controls.go)
+	winMenus barMenus     // the bar menus of its own window, popped out (#1296)
+	reveal   bool         // 选集 scrolls to the episode playing as it opens
 
 	detached  bool   // popped out into independent secondary window a.splitWin (#431)
 	winPinned bool   // always-on-top toggle for a.splitWin
@@ -159,6 +158,9 @@ func (a *app) setSideVolume(v float64, muted bool) {
 // c.Size.
 func (a *app) roomSize(c *ui.Context) (float32, float32) {
 	w, h := c.Size()
+	bw, bh := a.browserChromeInset(c)
+	w = max(0, w-bw)
+	h = max(0, h-bh)
 	if !a.split.on || a.split.detached || a.split.zoomed {
 		return w, h
 	}
@@ -176,6 +178,9 @@ func (a *app) roomSize(c *ui.Context) (float32, float32) {
 // of the window, or all of it while the side is 全屏.
 func (a *app) sideRoom(c *ui.Context) (float32, float32) {
 	w, h := c.Size()
+	bw, bh := a.browserChromeInset(c)
+	w = max(0, w-bw)
+	h = max(0, h-bh)
 	if a.split.detached || a.split.zoomed {
 		return w, h
 	}
@@ -821,7 +826,7 @@ func (a *app) sidePane(c *ui.Context, sp sidePlay, playing bool, sideW float32) 
 			stage = ui.ButtonBase(c.Key("split-side-stage")).Fill().Clip().FocusRing(false).Label(tl("副栏画面"))
 			if !picking {
 				stage.HandleInput(func(ev ui.InputEvent) bool {
-					if a.zoomWheel(ev) {
+					if a.windowWheel(ev) {
 						return true
 					}
 					if d, ok := a.wheelVolume(ev); ok {
