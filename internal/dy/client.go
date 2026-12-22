@@ -1423,7 +1423,7 @@ type aweme struct {
 		PrimaryLabelUser *struct {
 			User struct {
 				Nickname string
-				UID      string `json:"uid"`
+				UID      flexID `json:"uid"`
 				SecUID   string `json:"sec_uid"`
 				Avatar   addr   `json:"avatar_thumb"`
 			} `json:"user"`
@@ -1431,7 +1431,7 @@ type aweme struct {
 		LabelUserList []struct {
 			User struct {
 				Nickname string
-				UID      string `json:"uid"`
+				UID      flexID `json:"uid"`
 				SecUID   string `json:"sec_uid"`
 				Avatar   addr   `json:"avatar_thumb"`
 			} `json:"user"`
@@ -1474,7 +1474,7 @@ func (a aweme) friendRecommenders() []Recommender {
 	seen := map[string]bool{}
 	add := func(x struct {
 		Nickname string
-		UID      string `json:"uid"`
+		UID      flexID `json:"uid"`
 		SecUID   string `json:"sec_uid"`
 		Avatar   addr   `json:"avatar_thumb"`
 	}) {
@@ -1482,13 +1482,13 @@ func (a aweme) friendRecommenders() []Recommender {
 		if name == "" {
 			return
 		}
-		key := cmp.Or(x.SecUID, x.UID, name)
+		key := cmp.Or(x.SecUID, string(x.UID), name)
 		if seen[key] {
 			return
 		}
 		seen[key] = true
 		out = append(out, Recommender{User: User{
-			ID: x.SecUID, UID: x.UID, Name: name, Avatar: x.Avatar.first(),
+			ID: x.SecUID, UID: string(x.UID), Name: name, Avatar: x.Avatar.first(),
 		}})
 	}
 	if a.FriendRecommend.PrimaryLabelUser != nil {
