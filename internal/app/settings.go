@@ -231,7 +231,7 @@ type settings struct {
 	BiliWindowSize        [2]int                  `json:"biliWindowSize,omitzero"`   // last normal video window size in DIPs
 	BiliRightClick        string                  `json:"biliRightClick,omitempty"`  // a right click on the picture: a biliRightAction, "" for none (#361)
 	BiliRightDouble       string                  `json:"biliRightDouble,omitempty"` // a right double click on it
-	BiliSlippy            bool                    `json:"biliSlippy,omitempty"`
+	BiliSlippyOff         bool                    `json:"biliSlippyOff,omitempty"`
 	BiliSlippyWidths      [3]int                  `json:"biliSlippyWidths,omitempty"`
 	BiliSlippyBinds       [3][2]biliSlippyBinding `json:"biliSlippyBinds,omitempty"`
 
@@ -447,7 +447,7 @@ func (s settings) equal(other settings) bool {
 		s.BlurAction == other.BlurAction &&
 		s.BiliRightClick == other.BiliRightClick &&
 		s.BiliRightDouble == other.BiliRightDouble &&
-		s.BiliSlippy == other.BiliSlippy &&
+		s.BiliSlippyOff == other.BiliSlippyOff &&
 		s.BiliSlippyWidths == other.BiliSlippyWidths &&
 		s.BiliSlippyBinds == other.BiliSlippyBinds &&
 		s.KeepOverlays == other.KeepOverlays &&
@@ -1002,7 +1002,7 @@ func (a *app) loadSettings(file string) {
 		a.blurAction = s.BlurAction
 	}
 	a.biliRight = [2]biliRightAction{parseBiliRightAction(s.BiliRightClick), parseBiliRightAction(s.BiliRightDouble)}
-	a.biliSlippy = s.BiliSlippy
+	a.biliSlippy = !s.BiliSlippyOff
 	a.biliSlippyWidths = normalizeBiliSlippyWidths(s.BiliSlippyWidths)
 	a.biliSlippyBinds = normalizeBiliSlippyBinds(s.BiliSlippyBinds)
 	a.keepOverlay = s.KeepOverlays
@@ -1305,7 +1305,7 @@ func (a *app) current() settings {
 		BlurAction:            a.blurAction,
 		BiliRightClick:        string(a.biliRight[0]),
 		BiliRightDouble:       string(a.biliRight[1]),
-		BiliSlippy:            a.biliSlippy,
+		BiliSlippyOff:         !a.biliSlippy,
 		BiliSlippyWidths:      a.biliSlippyWidths,
 		BiliSlippyBinds:       a.biliSlippyBinds,
 		KeepOverlays:          a.keepOverlay,
@@ -2859,7 +2859,10 @@ func (a *app) settingsModeSection(s *settingsUI, m appMode, isCurrent, collapsib
 				"在 B 站视频画面上按左、中、右三区滚动滚轮：默认左区调音量、中区快进快退、右区调倍速；Alt+Shift+Z 显示分区",
 				onOff(a.biliSlippy, "已开启", "未开启"), a.biliSlippy, &a.settingsSlippyOpen, func() {
 					s.row("开启 B 站三分区滚轮", "关闭后恢复 B 站画面原来的滚轮行为；Ctrl/Cmd + 滚轮缩放界面仍然优先", func() {
-						ui.Switch(c.Key("biliSlippyOn"), &a.biliSlippy).Label(tl("B 站三分区滚轮开关"))
+						on := a.biliSlippy
+						if ui.Switch(c.Key("biliSlippyOn"), &on).Label(tl("B 站三分区滚轮开关")).Changed() {
+							a.biliSlippy = on
+						}
 					})
 					s.row("分区宽度", "左区、中区、右区的宽度占比，铺满整个视频画面", func() {
 						presets := []string{"30 / 40 / 30", "25 / 50 / 25", "20 / 60 / 20", "50 / 25 / 25"}
