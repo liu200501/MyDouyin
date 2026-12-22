@@ -14,6 +14,8 @@ const (
 	localPageRoot localPageKind = iota
 	localPageFolder
 	localPageRemote
+	localPageCreator
+	localPageCollection
 )
 
 // localPageState tells which local source a grid page shows: the root
@@ -23,6 +25,8 @@ type localPageState struct {
 	path       string
 	libID      string
 	remotePath string
+	creatorID  string
+	collection string
 }
 
 const (
@@ -30,6 +34,7 @@ const (
 	openListLibPrefix = "openlistlib:"
 	openListDirPrefix = "openlistdir:"
 	openListLocalName = "openlist:"
+	localCreatorIDPfx = "lc:"
 )
 
 func isLocalFolderID(id string) bool { return strings.HasPrefix(id, localFolderPrefix) }
@@ -38,6 +43,13 @@ func isOpenListDirID(id string) bool { return strings.HasPrefix(id, openListDirP
 
 func makeOpenListVideoID(libID, path string) string {
 	return localIDPrefix + openListLocalName + url.QueryEscape(libID) + ":" + url.QueryEscape(path)
+}
+
+func localCreatorKey(libID, path string) string {
+	if libID == "" {
+		return localCreatorIDPfx + "local:" + path
+	}
+	return localCreatorIDPfx + "ol:" + libID + ":" + path
 }
 
 func parseOpenListVideoID(id string) (libID, path string, ok bool) {

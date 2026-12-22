@@ -163,13 +163,19 @@ func (f localFilter) keeps(st localStat) bool {
 
 // localVideos is 本地's state.
 type localVideos struct {
-	file    string // local-videos.json; "" keeps nothing
-	store   localStore
-	page    *page // 本地 in the dock
-	filter  localFilter
-	counted *slot // whose play was counted last: another plays before it counts again
-	picking bool  // the folder dialog is open
-	files   localFileServer
+	file      string // local-videos.json; "" keeps nothing
+	openFile  string // local-openlist.json; "" keeps nothing
+	store     localStore
+	openLists []localOpenList
+	olSvc     localOpenListService
+	ol        localOLDialog
+	following localFollowing
+	sort      localSort
+	page      *page // 本地 in the dock
+	filter    localFilter
+	counted   *slot // whose play was counted last: another plays before it counts again
+	picking   bool  // the folder dialog is open
+	files     localFileServer
 
 	trash    func(path string) error // to the system's trash; nil for mygo.Shell.TrashItem
 	confirm  *slot                   // the video asked to go to the trash, until confirmed
@@ -185,24 +191,37 @@ type localVideos struct {
 
 // modalOpen reports whether a dialog of 本地 is over the window, which the
 // player's keys stay out of.
-func (l *localVideos) modalOpen() bool { return l.confirm != nil || l.manageOpen }
+func (l *localVideos) modalOpen() bool {
+	return l.confirm != nil || l.manageOpen || l.ol.open
+}
 
 // loadLocalVideos reads local-videos.json and makes 本地's page.
 func (a *app) loadLocalVideos() {
 	l := &a.lv
 	if a.settingsFile != "" {
 		l.file = filepath.Join(filepath.Dir(a.settingsFile), "local-videos.json")
+		l.openFile = filepath.Join(filepath.Dir(a.settingsFile), "local-openlist.json")
 		if raw, err := os.ReadFile(l.file); err == nil {
 			if err := json.Unmarshal(raw, &l.store); err != nil {
 				log.Printf("local: read %s: %v", l.file, err)
 				l.store = localStore{}
 			}
 		}
+		if raw, err := os.ReadFile(l.openFile); err == nil {
+			if err := json.Unmarshal(raw, &l.openLists); err != nil {
+				log.Printf("local openlist: read %s: %v", l.openFile, err)
+				l.openLists = nil
+			}
+		}
 	}
 	p := &page{title: "本地", grid: true, covers: portraitCovers, local: &localPageState{kind: localPageRoot}}
-	p.restart = func() dy.Pager[dy.Video] { return a.localRootPager() }
+	p.restart = func() dy.Pager[dy.Video] { return a.localFollowingPager() }
 	p.next = p.restart()
 	l.page = p
+	l.following = localFollowing{}
+	if l.olSvc == nil {
+		l.olSvc = a.localOpenListSvc()
+	}
 }
 
 func (l *localVideos) save() {
@@ -624,6 +643,13 @@ func (a *app) localHeader(c *ui.Context) {
 			}
 		})
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			if p.local.kind == localPageRoot {
+				cur := onOff(l.sort == localSortLatest, "最新发布", "综合排序")
+				if trSelect(c.Key("local-following-sort"), &cur, []string{"综合排序", "最新发布"}).
+					Width(104).Label(tl("本地排序")).Changed() {
+					a.setLocalSort(onOff(cur == "最新发布", localSortLatest, localSortCombined))
+				}
+			}
 			if ui.Button(c.Key("local-manage"), tl("管理分类")).Clicked() {
 				l.manageOpen = true
 			}
@@ -636,8 +662,8 @@ func (a *app) localHeader(c *ui.Context) {
 			if len(l.store.Folders) > 0 && ui.Button(c.Key("local-folders"), tl("管理文件夹")).Clicked() {
 				a.openModeSettings(modeDouyin)
 			}
-			if ui.Button(c.Key("local-openlist"), tl("管理网盘")).Clicked() {
-				a.openModeSettings(modeTVBox)
+			if ui.Button(c.Key("local-openlist"), tl("OpenList")).Clicked() {
+				a.openLocalOLDialog()
 			}
 		})
 	})
@@ -680,6 +706,8 @@ func (a *app) localGrid(c *ui.Context, p *page) {
 	if len(p.list) == 0 {
 		text := "这些文件夹里没有视频"
 		switch {
+		case p.local != nil && (p.local.kind == localPageCreator || p.local.kind == localPageCollection):
+			text = "还没有作品"
 		case p.local != nil && p.local.kind == localPageRemote:
 			text = "这个网盘文件夹里没有视频"
 		case p.local != nil && p.local.kind == localPageFolder:
@@ -701,7 +729,7 @@ func (a *app) localGrid(c *ui.Context, p *page) {
 			ui.Icon(c, iconFolder).Size(40, 40).TextColor(pal.faint)
 			ui.Text(c, tl(text)).FontSize(14).TextColor(pal.muted)
 			if p.local.kind == localPageRoot {
-				ui.Text(c, tl("也可以在 MyTV 设置里添加 OpenList 网盘，文件会显示在这里")).FontSize(12.5).TextColor(pal.faint)
+				ui.Text(c, tl("把名字以 @ 开头的文件夹加进来，就会按博主显示在这里")).FontSize(12.5).TextColor(pal.faint)
 			}
 			if len(l.store.Folders) == 0 && ui.Button(c.Key("local-empty-add"), tl("添加文件夹")).Disabled(l.picking).Clicked() {
 				a.pickLocalFolders()
@@ -966,6 +994,7 @@ func (a *app) localDialogs(c *ui.Context) {
 			l.confirm = nil
 		}
 	}
+	a.localOpenListDialog(c)
 	if !l.manageOpen {
 		l.drafts = nil
 		return

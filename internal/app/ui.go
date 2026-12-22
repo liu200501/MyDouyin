@@ -1124,6 +1124,10 @@ func (a *app) pageBody(c *ui.Context, p *page, beside bool) {
 			a.dyDramaBrowseHeader(c)
 		case p == a.live:
 			a.liveCategoriesRow(c)
+		case p.local != nil && p.local.kind == localPageCreator:
+			a.localCreatorHeader(c, p)
+		case p.local != nil && p.local.kind == localPageCollection:
+			a.localCollectionHeader(c, p)
 		case p.local != nil:
 			a.localHeader(c)
 		case p == a.follow || p == a.ttFollow:
@@ -1164,6 +1168,8 @@ func (a *app) pageBody(c *ui.Context, p *page, beside bool) {
 				a.threeColPanel(c, a.sheet, leftW)
 			}
 			a.stage(c, p)
+		case p.local != nil && p.local.kind == localPageRoot:
+			a.localFollowingView(c, p)
 		case p.local != nil:
 			a.localGrid(c, p)
 		case p.replays:

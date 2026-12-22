@@ -1,13 +1,18 @@
 package app
 
 import (
-	"douyin/internal/dy"
-	"path"
+	pathpkg "path"
 	"path/filepath"
 	"strings"
+
+	"douyin/internal/dy"
 )
 
 func (a *app) openLocalFolderPath(dir string) {
+	if strings.HasPrefix(filepath.Base(filepath.Clean(dir)), "@") {
+		a.openLocalCreator(localCreatorKey("", dir))
+		return
+	}
 	q := &page{title: filepath.Base(dir), grid: true, covers: portraitCovers,
 		local: &localPageState{kind: localPageFolder, path: dir}}
 	q.restart = func() dy.Pager[dy.Video] { return a.localFolderPager(dir, a.lv.filter) }
@@ -16,13 +21,41 @@ func (a *app) openLocalFolderPath(dir string) {
 }
 
 func (a *app) openRemoteLocalFolder(libID, remotePath string) {
+	if remotePath != "" && remotePath != "/" && strings.HasPrefix(pathpkg.Base(strings.TrimRight(remotePath, "/")), "@") {
+		a.openLocalCreator(localCreatorKey(libID, remotePath))
+		return
+	}
 	title := "OpenList"
 	if remotePath != "" && remotePath != "/" {
-		title = path.Base(strings.TrimRight(remotePath, "/"))
+		title = pathpkg.Base(strings.TrimRight(remotePath, "/"))
 	}
 	q := &page{title: title, grid: true, covers: portraitCovers,
 		local: &localPageState{kind: localPageRemote, libID: libID, remotePath: remotePath}}
 	q.restart = func() dy.Pager[dy.Video] { return a.localRemotePager(libID, remotePath, a.lv.filter) }
+	q.next = q.restart()
+	a.open(q)
+}
+
+func (a *app) openLocalCreator(creatorID string) {
+	title := "博主"
+	if c, ok := a.localCreatorByID(creatorID); ok {
+		title = "@" + c.Name
+	}
+	q := &page{title: title, grid: true, covers: portraitCovers,
+		local: &localPageState{kind: localPageCreator, creatorID: creatorID}}
+	q.restart = func() dy.Pager[dy.Video] { return a.localCreatorPager(creatorID, "") }
+	q.next = q.restart()
+	a.open(q)
+}
+
+func (a *app) openLocalCollection(creatorID, collection string) {
+	title := collection
+	if title == "" {
+		title = "合集"
+	}
+	q := &page{title: title, grid: true, covers: portraitCovers,
+		local: &localPageState{kind: localPageCollection, creatorID: creatorID, collection: collection}}
+	q.restart = func() dy.Pager[dy.Video] { return a.localCreatorPager(creatorID, collection) }
 	q.next = q.restart()
 	a.open(q)
 }
@@ -33,8 +66,8 @@ func (a *app) openLocalEntry(id string) {
 		a.openLocalFolderPath(strings.TrimPrefix(id, localFolderPrefix))
 	case strings.HasPrefix(id, openListLibPrefix):
 		libID := strings.TrimPrefix(id, openListLibPrefix)
-		if lib, ok := a.localOpenListLibrary(libID); ok {
-			a.openRemoteLocalFolder(lib.ID, "")
+		if cfg, ok := a.localOpenListByID(libID); ok {
+			a.openRemoteLocalFolder(cfg.ID, "")
 		}
 	case strings.HasPrefix(id, openListDirPrefix):
 		rest := strings.TrimPrefix(id, openListDirPrefix)

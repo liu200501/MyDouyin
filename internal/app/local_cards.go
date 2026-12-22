@@ -50,8 +50,8 @@ func (a *app) localCardInfo(v dy.Video) localCardInfo {
 		info.remoteLib, info.remotePath = libID, remotePath
 		info.ext = strings.ToUpper(strings.TrimPrefix(pathpkg.Ext(remotePath), "."))
 		info.dir = pathpkg.Dir(remotePath)
-		if lib, ok := a.localOpenListLibrary(libID); ok {
-			info.dir = lib.Name + " · " + info.dir
+		if lib, ok := a.localOpenListByID(libID); ok {
+			info.dir = lib.displayName() + " · " + info.dir
 		}
 		info.tint = libID + ":" + remotePath
 		return info
@@ -72,8 +72,8 @@ func (a *app) localVideoLocation(v dy.Video) string {
 			dir = ""
 		}
 		name := libID
-		if lib, ok := a.localOpenListLibrary(libID); ok {
-			name = lib.Name
+		if lib, ok := a.localOpenListByID(libID); ok {
+			name = lib.displayName()
 		}
 		if dir != "" {
 			return name + " · " + dir

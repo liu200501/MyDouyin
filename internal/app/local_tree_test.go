@@ -14,9 +14,9 @@ func TestLocalTreeKeepsFolderStructure(t *testing.T) {
 	writeVideos(t, root, "10.mp4", "2.mp4", "sub/3.mp4", "sub/deep/4.mp4")
 	a.addLocalFolders([]string{root})
 
-	roots, err := a.localRootPager()()
-	if err != nil || len(roots) != 1 || !isLocalFolderID(roots[0].ID) {
-		t.Fatalf("root = %+v, %v", roots, err)
+	f := a.buildLocalFollowing()
+	if len(f.folders) != 1 || !isLocalFolderID(f.folders[0].ID) {
+		t.Fatalf("folders = %+v", f.folders)
 	}
 	entries, err := a.localFolderPager(root, localFilter{})()
 	if err != nil {
@@ -35,13 +35,39 @@ func TestLocalTreeKeepsFolderStructure(t *testing.T) {
 	}
 }
 
+func TestLocalCreatorsAndCollections(t *testing.T) {
+	a, home := localApp(t)
+	root := filepath.Join(home, "library")
+	writeVideos(t, root,
+		"@泪未凉/作品一.mp4", "@泪未凉/作品二.mp4",
+		"@泪未凉/合集A/1.mp4", "@泪未凉/合集A/2.mp4",
+		"@泪未凉/合集B/3.mp4")
+	a.addLocalFolders([]string{root})
+
+	f := a.buildLocalFollowing()
+	a.lv.following = f
+	if len(f.creators) != 1 || f.creators[0].Name != "泪未凉" || f.creators[0].WorkCount != 5 {
+		t.Fatalf("creators = %+v", f.creators)
+	}
+	cr := f.creators[0]
+	if len(cr.Collections) != 2 || cr.Collections[0].Name != "合集A" || cr.Collections[0].Count != 2 ||
+		cr.Collections[1].Name != "合集B" || cr.Collections[1].Count != 1 {
+		t.Fatalf("collections = %+v", cr.Collections)
+	}
+	vs, err := a.localCreatorPager(cr.ID, "")()
+	if err != nil || len(vs) != 5 {
+		t.Fatalf("creator works = %d, %v", len(vs), err)
+	}
+	col, err := a.localCreatorPager(cr.ID, "合集A")()
+	if err != nil || len(col) != 2 {
+		t.Fatalf("collection works = %d, %v", len(col), err)
+	}
+}
+
 func TestLocalOpenListBrowseAndResolve(t *testing.T) {
 	a, _ := localApp(t)
-	store := tvbox.NewStore(a.tvDir())
-	lib, _, err := store.AddLibrary(tvbox.RemoteLibrary{Name: "NAS", Kind: tvbox.RemoteOpenList, BaseURL: "http://nas"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	cfg := localOpenList{ID: "ol-local", Name: "NAS", BaseURL: "http://nas"}
+	a.lv.openLists = []localOpenList{cfg}
 	fake := newFakeTVService()
 	fake.remote = map[string][]tvbox.RemoteEntry{
 		"": {
@@ -50,9 +76,9 @@ func TestLocalOpenListBrowseAndResolve(t *testing.T) {
 		},
 	}
 	fake.remotePlay = &tvbox.RemotePlayResult{URL: "http://nas/movie.mp4", Headers: map[string]string{"X-OpenList": "1"}}
-	a.tv = &tvApp{svc: fake, store: store}
+	a.lv.olSvc = fake
 
-	vs, err := a.localRemotePager(lib.ID, "", localFilter{})()
+	vs, err := a.localRemotePager(cfg.ID, "", localFilter{})()
 	if err != nil || len(vs) != 2 {
 		t.Fatalf("entries = %+v, %v", vs, err)
 	}
@@ -68,5 +94,17 @@ func TestLocalOpenListBrowseAndResolve(t *testing.T) {
 	}
 	if got.PlayURL != "http://nas/movie.mp4" || got.StreamHeaders["X-OpenList"] != "1" {
 		t.Fatalf("resolved = %+v", got)
+	}
+}
+
+func TestLocalOpenListIsIndependentOfMyTV(t *testing.T) {
+	a, _ := localApp(t)
+	store := tvbox.NewStore(a.tvDir())
+	if _, _, err := store.AddLibrary(tvbox.RemoteLibrary{Name: "MyTV NAS", Kind: tvbox.RemoteOpenList, BaseURL: "http://mytv"}); err != nil {
+		t.Fatal(err)
+	}
+	f := a.buildLocalFollowing()
+	if len(f.folders) != 0 {
+		t.Fatalf("本地 read MyTV libraries: %+v", f.folders)
 	}
 }

@@ -2,9 +2,7 @@ package app
 
 import (
 	"cmp"
-	mrand "math/rand/v2"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 
@@ -34,58 +32,6 @@ func sortLocalEntries(entries []os.DirEntry) {
 		}
 		return cmp.Compare(a.Name(), b.Name())
 	})
-}
-
-var _ = filepath.Base
-
-func (a *app) localFlatPager(filter localFilter) dy.Pager[dy.Video] {
-	l := &a.lv
-	folders, stats := slices.Clone(l.store.Folders), cloneLocalStats(l.store.Videos)
-	rng := mrand.New(mrand.NewPCG(mrand.Uint64(), mrand.Uint64()))
-	served := false
-	return func() ([]dy.Video, error) {
-		if served || len(folders) == 0 {
-			return nil, nil
-		}
-		served = true
-		files, err := scanLocal(folders)
-		if err != nil {
-			if len(files) == 0 {
-				return nil, err
-			}
-		}
-		files = orderLocal(files, stats, filter, rng)
-		vs := make([]dy.Video, len(files))
-		for i, f := range files {
-			vs[i] = f.video(stats[f.path], l.files.playURL(f.path))
-		}
-		return vs, nil
-	}
-}
-
-func (a *app) localRootPager() dy.Pager[dy.Video] {
-	l := &a.lv
-	folders := slices.Clone(l.store.Folders)
-	filter := l.filter
-	libs := a.localOpenListLibraries()
-	if filter.category != "" || filter.shelf != localAll {
-		return a.localFlatPager(filter)
-	}
-	served := false
-	return func() ([]dy.Video, error) {
-		if served {
-			return nil, nil
-		}
-		served = true
-		out := make([]dy.Video, 0, len(folders)+len(libs))
-		for _, dir := range folders {
-			out = append(out, localFolderVideo(dir))
-		}
-		for _, lib := range libs {
-			out = append(out, openListLibVideo(lib.ID, lib.Name))
-		}
-		return out, nil
-	}
 }
 
 func (a *app) localFolderPager(dir string, filter localFilter) dy.Pager[dy.Video] {

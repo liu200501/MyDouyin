@@ -57,9 +57,9 @@ func openLocal(t *testing.T, a *app, tt *ui.Tester, n int) {
 	if err := tt.Click("本地"); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, a, tt, func() bool { return a.cur() == a.lv.page && !a.lv.page.fetching && len(a.lv.page.list) > 0 })
-	if len(a.lv.page.list) == 1 && isLocalFolderID(a.lv.page.list[0].v.ID) {
-		if err := tt.Click(a.lv.page.list[0].v.Desc); err != nil {
+	waitFor(t, a, tt, func() bool { return a.cur() == a.lv.page && a.lv.following.loaded })
+	if len(a.lv.following.folders) > 0 {
+		if err := tt.Click(a.lv.following.folders[0].Desc); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -80,8 +80,8 @@ func TestLocalListsVideosOfEveryFolderOnce(t *testing.T) {
 	if err := tt.Click("本地"); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, a, tt, func() bool { return a.cur() == a.lv.page && len(a.lv.page.list) == 3 })
-	if !tt.HasText("共 3 个文件夹") {
+	waitFor(t, a, tt, func() bool { return a.cur() == a.lv.page && a.lv.following.loaded })
+	if len(a.lv.following.folders) != 3 {
 		t.Fatalf("root shows %q", tt.Texts())
 	}
 	if err := tt.Click("下载 视频"); err != nil {
