@@ -94,7 +94,7 @@ func TestExtLocal1311CardAndStartBrowseLaunchExternalDirectly(t *testing.T) {
 		tt := newTester(a)
 		tt.Frame()
 		openLocal(t, a, tt, 2)
-		p := a.lv.page
+		p := a.cur()
 		second := p.list[1]
 		secondPath := localVideoPath(second.v)
 		firstPath := localVideoPath(p.list[0].v)
@@ -213,7 +213,7 @@ func TestExtLocal1311FallbackToBuiltinOnMissingOrFailedPlayer(t *testing.T) {
 		tt := newTester(a)
 		tt.Frame()
 		openLocal(t, a, tt, 1)
-		p := a.lv.page
+		p := a.cur()
 		ready(t, p.list[0])
 
 		if err := tt.Click(p.list[0].v.Desc); err != nil {
@@ -245,7 +245,7 @@ func TestExtLocal1311FallbackToBuiltinOnMissingOrFailedPlayer(t *testing.T) {
 		tt := newTester(a)
 		tt.Frame()
 		openLocal(t, a, tt, 1)
-		p := a.lv.page
+		p := a.cur()
 		ready(t, p.list[0])
 
 		if err := tt.Click("开始刷播"); err != nil {
@@ -297,7 +297,7 @@ func TestExtLocal1311ManualMidPlaybackHandoffIntactWhenDefaultOff(t *testing.T) 
 	tt := newTester(a)
 	tt.Frame()
 	openLocal(t, a, tt, 1)
-	p := a.lv.page
+	p := a.cur()
 	s := p.list[0]
 	// Give PlayURL an HTTP URL (as macOS localFileServer produces) and a fake player.
 	s.v.PlayURL = "http://127.0.0.1:41234/tok/clip.mp4"

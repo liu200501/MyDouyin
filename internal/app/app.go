@@ -255,15 +255,16 @@ type page struct {
 	done         bool // next returned its last page
 	msg          string
 	order        worksSort
-	paused       bool         // playback state while another page is open
-	authorID     string       // an author's works, where is_top is meaningful
-	replays      bool         // this creator's 直播回放 grid
-	dramas       *dyDramaList // creator or saved 短剧 poster list (#1236)
-	dramaMeta    *dy.Drama    // header metadata for a 短剧 episode list (#1236)
-	worksFeed    *sheetFeed   // TA的作品 feed backing this page, for bidirectional newer-works paging (#567)
-	worksDetour  bool         // stepped into from the page under it while TA的作品 showed: off that tab, a step goes back to it (#1003)
-	covers       coverShape   // the shape of the covers Douyin serves this list, which its cards take
-	related      *relatedSpot // 相关推荐 played from its list there: what it fetches goes through that spot's filter (#1041)
+	paused       bool            // playback state while another page is open
+	authorID     string          // an author's works, where is_top is meaningful
+	replays      bool            // this creator's 直播回放 grid
+	dramas       *dyDramaList    // creator or saved 短剧 poster list (#1236)
+	dramaMeta    *dy.Drama       // header metadata for a 短剧 episode list (#1236)
+	worksFeed    *sheetFeed      // TA的作品 feed backing this page, for bidirectional newer-works paging (#567)
+	worksDetour  bool            // stepped into from the page under it while TA的作品 showed: off that tab, a step goes back to it (#1003)
+	covers       coverShape      // the shape of the covers Douyin serves this list, which its cards take
+	related      *relatedSpot    // 相关推荐 played from its list there: what it fetches goes through that spot's filter (#1041)
+	local        *localPageState // 本地 page or a folder inside it
 
 	refreshBack    []pageRefreshSnapshot
 	refreshForward []pageRefreshSnapshot
@@ -533,58 +534,61 @@ type app struct {
 
 	mentionSeq int // invalidates a pending mention lookup on another click or navigation
 
-	speeds         [modeCount]float64 // each mode's own speed (#217); 0 plays at 1x
-	defaultSpeeds  [modeCount]float64 // per-mode global default speed (#576); 0 remembers last speed
-	pluginSpeeds   map[string]float64 // per-plugin speeds keyed by plugin ID
-	speedStep      float64            // 调速步进, one of speedSteps; 0 for the default
-	volumeStepPct  int                // 音量步进 in percent; 0 defaults to 10
-	wheelStepPct   int                // 滚轮音量步进 in percent (#1000), apart from the keys'; 0 defaults to 10
-	seekStepSec    int                // 快进 / 快退步进 in seconds (#1046); 0 defaults to 5
-	holdForward    holdForward        // 长按前进键行为 (#1045)
-	volumeBoost    bool               // 超 100% 音量增益: the volume goes up to volumeMaxPct (#922)
-	volumeMaxPct   int                // that ceiling, one of volumeMaxSteps
-	keys           keyBindings        // every action's keys (shortcuts.go); zero for the defaults
-	keyOverrides   map[string]string
-	keyRec         *keyRecording      // 快捷键 waiting for a key, nil otherwise
-	speedBits      atomic.Uint64      // speed for the decoders
-	speedDue       time.Time          // when the speed the keys set reaches the players; zero once it has
-	fwd            forward            // → held down (shortcuts.go)
-	keyAt          keyTimes           // when each action's keys last ran it, for onKey's repeats (#1042)
-	autoNext       bool               // 连播: the next video once one ends, rather than again
-	biliAutoNext   bool               // B 站连播: the next part, episode or list entry once one ends (#949)
-	reverseNext    bool               // 倒序连播: in an author's works or a 合集, 连播 goes up the list (#229)
-	followLatest   bool               // 关注 sorted 最新: the newest videos first, not Douyin's order (#227)
-	followFilter   string             // 关注 filter: "" (全部), "live" (直播中), "video" (视频)
-	searchVideos   bool               // 抖音 searches 视频 only, not 综合 (#358)
-	blurAction     string             // 切走窗口时, one of blurActions (#220)
-	biliRight      [2]biliRightAction // a right click and a right double click on MyBili's picture (#361)
-	biliRightGen   int                // a right click waiting to see whether a second follows
-	blurAutoPause  bool               // streams opening while away must also start paused
-	blurResume     func()             // plays on what leaving the app paused, as it comes back
-	blurClick      blurResumeClick    // absorbs the window-activating click after cameBack auto-resumes (#510)
-	blurPip        bool               // 小窗 opened as the app was left, closed as it comes back
-	skipLive       bool               // 跳过直播: skip live rooms in mixed feeds (not 直播 tab)
-	liveStay       bool               // 连播刷到直播间: stay on a live room rather than skip it after liveSkipWait (#1020)
-	skipAds        bool               // 跳过广告带货: skip Douyin's ads in 推荐 (#183)
-	dyf            dyFilterState      // how far 跳过广告带货 goes, and 推荐流过滤与屏蔽 (#908, #909; dy_filter.go)
-	quietLikes     bool               // 点赞不计入通知红点: the bell counts no likes (#766)
-	hideDouyinHot  bool               // 隐藏抖音热搜: no 热搜 under the search box (#753)
-	hideGuess      bool               // 隐藏抖音猜你想搜: no 猜你想搜 under it, and none asked for (#1188)
-	guess          dyGuess            // 猜你想搜 under the empty search box (#1188)
-	loudnessNorm   bool               // 音量均衡: level every stream's loudness
-	comp           companionSvc       // 客厅伴侣服务 (companion.go)
-	dmOff          bool               // bullet comments hidden in a mode whose 弹 was never toggled: the one 弹 of before #771
-	dmOffBy        map[string]bool    // each mode's own 弹, by appMode.String (#771)
-	dmStyle        danmakuStyle       // bullet-comment speed, font size, stroke, opacity
-	dmMergeOff     bool               // repeats each shown, rather than folded into one as 来了×12
-	dmMergeText    bool               // a folded one's count as 来了(12) in its own white, not a pill (#349)
-	dmOverBars     bool               // comments fly from the stage's top, over the black bar above a wide picture (#349)
-	dmBlock        []string           // words whose bullet comments are not shown, kept on this computer
-	dmBlockText    string             // the blocked word being written in the settings
-	dmBlockBox     ui.Handle
-	dmBadges       map[dmBadgeKey]*dmBadge // merged comments' count pills, by count and size
-	dmSprites      dmSpriteCache           // cached GPU canvases for flying bullet comments
-	dmSettingsOpen bool                    // the bar's danmaku style popover
+	speeds           [modeCount]float64 // each mode's own speed (#217); 0 plays at 1x
+	defaultSpeeds    [modeCount]float64 // per-mode global default speed (#576); 0 remembers last speed
+	pluginSpeeds     map[string]float64 // per-plugin speeds keyed by plugin ID
+	speedStep        float64            // 调速步进, one of speedSteps; 0 for the default
+	volumeStepPct    int                // 音量步进 in percent; 0 defaults to 10
+	wheelStepPct     int                // 滚轮音量步进 in percent (#1000), apart from the keys'; 0 defaults to 10
+	seekStepSec      int                // 快进 / 快退步进 in seconds (#1046); 0 defaults to 5
+	holdForward      holdForward        // 长按前进键行为 (#1045)
+	volumeBoost      bool               // 超 100% 音量增益: the volume goes up to volumeMaxPct (#922)
+	volumeMaxPct     int                // that ceiling, one of volumeMaxSteps
+	keys             keyBindings        // every action's keys (shortcuts.go); zero for the defaults
+	keyOverrides     map[string]string
+	keyRec           *keyRecording      // 快捷键 waiting for a key, nil otherwise
+	speedBits        atomic.Uint64      // speed for the decoders
+	speedDue         time.Time          // when the speed the keys set reaches the players; zero once it has
+	fwd              forward            // → held down (shortcuts.go)
+	keyAt            keyTimes           // when each action's keys last ran it, for onKey's repeats (#1042)
+	autoNext         bool               // 连播: the next video once one ends, rather than again
+	biliAutoNext     bool               // B 站连播: the next part, episode or list entry once one ends (#949)
+	reverseNext      bool               // 倒序连播: in an author's works or a 合集, 连播 goes up the list (#229)
+	followLatest     bool               // 关注 sorted 最新: the newest videos first, not Douyin's order (#227)
+	followFilter     string             // 关注 filter: "" (全部), "live" (直播中), "video" (视频)
+	searchVideos     bool               // 抖音 searches 视频 only, not 综合 (#358)
+	blurAction       string             // 切走窗口时, one of blurActions (#220)
+	biliRight        [2]biliRightAction // a right click and a right double click on MyBili's picture (#361)
+	biliRightGen     int                // a right click waiting to see whether a second follows
+	biliSlippy       bool
+	biliSlippyWidths [3]int
+	biliSlippyBinds  [3][2]biliSlippyBinding
+	blurAutoPause    bool            // streams opening while away must also start paused
+	blurResume       func()          // plays on what leaving the app paused, as it comes back
+	blurClick        blurResumeClick // absorbs the window-activating click after cameBack auto-resumes (#510)
+	blurPip          bool            // 小窗 opened as the app was left, closed as it comes back
+	skipLive         bool            // 跳过直播: skip live rooms in mixed feeds (not 直播 tab)
+	liveStay         bool            // 连播刷到直播间: stay on a live room rather than skip it after liveSkipWait (#1020)
+	skipAds          bool            // 跳过广告带货: skip Douyin's ads in 推荐 (#183)
+	dyf              dyFilterState   // how far 跳过广告带货 goes, and 推荐流过滤与屏蔽 (#908, #909; dy_filter.go)
+	quietLikes       bool            // 点赞不计入通知红点: the bell counts no likes (#766)
+	hideDouyinHot    bool            // 隐藏抖音热搜: no 热搜 under the search box (#753)
+	hideGuess        bool            // 隐藏抖音猜你想搜: no 猜你想搜 under it, and none asked for (#1188)
+	guess            dyGuess         // 猜你想搜 under the empty search box (#1188)
+	loudnessNorm     bool            // 音量均衡: level every stream's loudness
+	comp             companionSvc    // 客厅伴侣服务 (companion.go)
+	dmOff            bool            // bullet comments hidden in a mode whose 弹 was never toggled: the one 弹 of before #771
+	dmOffBy          map[string]bool // each mode's own 弹, by appMode.String (#771)
+	dmStyle          danmakuStyle    // bullet-comment speed, font size, stroke, opacity
+	dmMergeOff       bool            // repeats each shown, rather than folded into one as 来了×12
+	dmMergeText      bool            // a folded one's count as 来了(12) in its own white, not a pill (#349)
+	dmOverBars       bool            // comments fly from the stage's top, over the black bar above a wide picture (#349)
+	dmBlock          []string        // words whose bullet comments are not shown, kept on this computer
+	dmBlockText      string          // the blocked word being written in the settings
+	dmBlockBox       ui.Handle
+	dmBadges         map[dmBadgeKey]*dmBadge // merged comments' count pills, by count and size
+	dmSprites        dmSpriteCache           // cached GPU canvases for flying bullet comments
+	dmSettingsOpen   bool                    // the bar's danmaku style popover
 
 	quality         string  // the definition chosen, "" or "智能" for Douyin's pick
 	liveQuality     string  // the live room definition chosen, "" or "智能" for live default
@@ -875,6 +879,7 @@ type app struct {
 	settingsAISubOpen        bool              // collapsible AI 实时字幕接口 panel
 	settingsTVAdvOpen        bool              // collapsible MyTV 高级 · TMDB 与安卓源引擎 panel
 	settingsExtAdvOpen       bool              // collapsible 外部播放器高级选项 panel
+	settingsSlippyOpen       bool              // collapsible B 站三分区滚轮 panel
 	settingsCompOpen         bool              // collapsible 客厅电视伴侣 panel
 	settingsDAVOpen          bool              // collapsible WebDAV 云同步 panel
 	settingsSponsorOpen      bool              // collapsible B 站空降助手 panel (#278)
@@ -3669,6 +3674,9 @@ func (a *app) moreFeed(sh *sheet, t sheetTab) {
 			p.done = f.done
 			for _, v := range vs {
 				s := &slot{v: v}
+				if _, _, ok := parseOpenListVideoID(v.ID); ok {
+					s.resolve = a.resolveOpenListVideo
+				}
 				if v.Live != nil && (len(v.Live.Streams) > 0 || v.Live.HLS != "") {
 					// Feed entries already carry fresh live stream URLs; stamp them
 					// so prepare opens playback immediately instead of blocking up to

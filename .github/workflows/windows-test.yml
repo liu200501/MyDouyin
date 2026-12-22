@@ -3,12 +3,13 @@ name: Windows Test
 on:
   pull_request:
     types: [opened, synchronize, reopened]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: windows-test-${{ github.event.pull_request.number }}
+  group: windows-test-${{ github.event.pull_request.number || github.ref_name }}
   cancel-in-progress: true
 
 jobs:
@@ -24,16 +25,9 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: douyin client tests
+      - name: All Go tests (short)
         shell: pwsh
         env:
           GOOS: windows
           GOARCH: amd64
-        run: go test -short -count=1 ./internal/dy
-
-      - name: 我的、侧栏与视频过滤 UI tests
-        shell: pwsh
-        env:
-          GOOS: windows
-          GOARCH: amd64
-        run: go test -short -count=1 ./internal/app -run '^(TestMine|TestMineBackReturnsToWhereItCameFrom|TestAccountCard|TestDouyinDock.*|TestRootsKeepWhatWasOpen|TestVideoFilter.*|TestEnglishHasEveryString)$'
+        run: go test -short -count=1 . ./internal/...

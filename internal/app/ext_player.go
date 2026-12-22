@@ -450,7 +450,7 @@ func (a *app) playLocalOrExternal(p *page, i int) {
 	if p == nil || i < 0 || i >= len(p.list) {
 		return
 	}
-	if !a.ext.localDefault || !isLocalVideo(p.list[i].v) {
+	if !a.ext.localDefault || !isLocalVideo(p.list[i].v) || isOpenListLocal(p.list[i].v) {
 		a.play(p, i)
 		return
 	}

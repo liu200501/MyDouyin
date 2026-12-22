@@ -221,16 +221,19 @@ type settings struct {
 	BiliGridDensity        string `json:"biliGridDensity,omitempty"`        // default large
 	BiliDynamicGridDensity string `json:"biliDynamicGridDensity,omitempty"` // default medium
 
-	BiliWatchLayout       string         `json:"biliWatchLayout,omitempty"` // MyBili watch page layout: "" (classic wide) or "immersive"
-	BiliWindowMode        string         `json:"biliWindowMode,omitempty"`  // MyBili window mode: "" (single window) or "multi" (independent video windows, #541)
-	BiliFocusMainOnReturn bool           `json:"biliFocusMainOnReturn,omitempty"`
-	BiliNoHoverPreview    bool           `json:"biliNoHoverPreview,omitempty"`
-	BiliReplyAutoLoad     bool           `json:"biliReplyAutoLoad,omitempty"` // 楼中楼回复自动加载 (#1164); off, a thread pages by 加载更多回复
-	LiveWindowSize        [2]int         `json:"liveWindowSize,omitzero"`
-	LiveRoomDelays        map[string]int `json:"liveRoomDelays,omitempty"`  // MyLive per-room playback delay in seconds (1..30)
-	BiliWindowSize        [2]int         `json:"biliWindowSize,omitzero"`   // last normal video window size in DIPs
-	BiliRightClick        string         `json:"biliRightClick,omitempty"`  // a right click on the picture: a biliRightAction, "" for none (#361)
-	BiliRightDouble       string         `json:"biliRightDouble,omitempty"` // a right double click on it
+	BiliWatchLayout       string                  `json:"biliWatchLayout,omitempty"` // MyBili watch page layout: "" (classic wide) or "immersive"
+	BiliWindowMode        string                  `json:"biliWindowMode,omitempty"`  // MyBili window mode: "" (single window) or "multi" (independent video windows, #541)
+	BiliFocusMainOnReturn bool                    `json:"biliFocusMainOnReturn,omitempty"`
+	BiliNoHoverPreview    bool                    `json:"biliNoHoverPreview,omitempty"`
+	BiliReplyAutoLoad     bool                    `json:"biliReplyAutoLoad,omitempty"` // 楼中楼回复自动加载 (#1164); off, a thread pages by 加载更多回复
+	LiveWindowSize        [2]int                  `json:"liveWindowSize,omitzero"`
+	LiveRoomDelays        map[string]int          `json:"liveRoomDelays,omitempty"`  // MyLive per-room playback delay in seconds (1..30)
+	BiliWindowSize        [2]int                  `json:"biliWindowSize,omitzero"`   // last normal video window size in DIPs
+	BiliRightClick        string                  `json:"biliRightClick,omitempty"`  // a right click on the picture: a biliRightAction, "" for none (#361)
+	BiliRightDouble       string                  `json:"biliRightDouble,omitempty"` // a right double click on it
+	BiliSlippy            bool                    `json:"biliSlippy,omitempty"`
+	BiliSlippyWidths      [3]int                  `json:"biliSlippyWidths,omitempty"`
+	BiliSlippyBinds       [3][2]biliSlippyBinding `json:"biliSlippyBinds,omitempty"`
 
 	// 空降助手 (#278): off with no server until the user fills one in, and
 	// each category's policy where not its default.
@@ -444,6 +447,9 @@ func (s settings) equal(other settings) bool {
 		s.BlurAction == other.BlurAction &&
 		s.BiliRightClick == other.BiliRightClick &&
 		s.BiliRightDouble == other.BiliRightDouble &&
+		s.BiliSlippy == other.BiliSlippy &&
+		s.BiliSlippyWidths == other.BiliSlippyWidths &&
+		s.BiliSlippyBinds == other.BiliSlippyBinds &&
 		s.KeepOverlays == other.KeepOverlays &&
 		s.RevealOnSwitch == other.RevealOnSwitch &&
 		s.KeepIdleCaption == other.KeepIdleCaption &&
@@ -996,6 +1002,9 @@ func (a *app) loadSettings(file string) {
 		a.blurAction = s.BlurAction
 	}
 	a.biliRight = [2]biliRightAction{parseBiliRightAction(s.BiliRightClick), parseBiliRightAction(s.BiliRightDouble)}
+	a.biliSlippy = s.BiliSlippy
+	a.biliSlippyWidths = normalizeBiliSlippyWidths(s.BiliSlippyWidths)
+	a.biliSlippyBinds = normalizeBiliSlippyBinds(s.BiliSlippyBinds)
 	a.keepOverlay = s.KeepOverlays
 	a.revealOnSwitch = s.RevealOnSwitch
 	a.keepIdleCaption = s.KeepIdleCaption
@@ -1296,6 +1305,9 @@ func (a *app) current() settings {
 		BlurAction:            a.blurAction,
 		BiliRightClick:        string(a.biliRight[0]),
 		BiliRightDouble:       string(a.biliRight[1]),
+		BiliSlippy:            a.biliSlippy,
+		BiliSlippyWidths:      a.biliSlippyWidths,
+		BiliSlippyBinds:       a.biliSlippyBinds,
 		KeepOverlays:          a.keepOverlay,
 		RevealOnSwitch:        a.revealOnSwitch,
 		KeepIdleCaption:       a.keepIdleCaption,
@@ -2843,6 +2855,60 @@ func (a *app) settingsModeSection(s *settingsUI, m appMode, isCurrent, collapsib
 					})
 				})
 			}
+			s.disclosure("bili-slippy", "B 站三分区滚轮（Slippy Mouse）",
+				"在 B 站视频画面上按左、中、右三区滚动滚轮：默认左区调音量、中区快进快退、右区调倍速；Alt+Shift+Z 显示分区",
+				onOff(a.biliSlippy, "已开启", "未开启"), a.biliSlippy, &a.settingsSlippyOpen, func() {
+					s.row("开启 B 站三分区滚轮", "关闭后恢复 B 站画面原来的滚轮行为；Ctrl/Cmd + 滚轮缩放界面仍然优先", func() {
+						ui.Switch(c.Key("biliSlippyOn"), &a.biliSlippy).Label(tl("B 站三分区滚轮开关"))
+					})
+					s.row("分区宽度", "左区、中区、右区的宽度占比，铺满整个视频画面", func() {
+						presets := []string{"30 / 40 / 30", "25 / 50 / 25", "20 / 60 / 20", "50 / 25 / 25"}
+						labels := make([]string, len(presets))
+						cur := ""
+						now := fmt.Sprintf("%d / %d / %d", a.biliSlippyWidths[0], a.biliSlippyWidths[1], a.biliSlippyWidths[2])
+						for i, p := range presets {
+							if p == now {
+								cur = p
+							}
+							labels[i] = p
+						}
+						if trSelect(c.Key("biliSlippyWidths"), &cur, labels).Width(150).Label(tl("分区宽度选择")).Changed() {
+							var w [3]int
+							if _, err := fmt.Sscanf(cur, "%d / %d / %d", &w[0], &w[1], &w[2]); err == nil {
+								a.biliSlippyWidths = normalizeBiliSlippyWidths(w)
+							}
+						}
+					})
+					for z := range 3 {
+						for d := range 2 {
+							zone, dir := z, d
+							title := fmt.Sprintf("%s · %s", biliSlippyZoneNames[zone], onOff(dir == 0, "向上滚动", "向下滚动"))
+							s.row(title, "设成「无」时这一格的滚轮不处理，交还给页面滚动", func() {
+								labels := make([]string, len(biliSlippyActions))
+								cur := biliSlippyActionLabel(a.biliSlippyBinds[zone][dir].Action)
+								for i, d := range biliSlippyActions {
+									labels[i] = d.label
+									if d.action == a.biliSlippyBinds[zone][dir].Action {
+										cur = d.label
+									}
+								}
+								key := fmt.Sprintf("biliSlippyBind%d%d", zone, dir)
+								if trSelect(c.Key(key), &cur, labels).Width(140).Label(tl("滚轮动作选择")).Changed() {
+									for _, d := range biliSlippyActions {
+										if d.label == cur {
+											val := d.value
+											if d.action == "seek" && dir == 0 {
+												val = -val
+											}
+											a.biliSlippyBinds[zone][dir] = biliSlippyBinding{Action: d.action, Value: val}
+											break
+										}
+									}
+								}
+							})
+						}
+					}
+				})
 			sponsorPill := onOff(a.sponsor.ready(), "已开启", "未开启")
 			s.disclosure("sponsor", "B 站空降助手", "按社区标注跳过广告、片头片尾，兼容 SponsorBlock 协议", sponsorPill, a.sponsor.ready(), &a.settingsSponsorOpen, func() {
 				a.sponsorRows(c, s.row, s.seg)

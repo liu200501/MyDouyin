@@ -252,6 +252,9 @@ type biliPlayer struct {
 	finished    bool
 	dragging    bool
 	dragAt      float32
+	slippyWheel biliSlippyWheelState
+	slippyW     float32
+	slippyZones bool
 
 	hud            hgStageHUD
 	immTopAt       time.Time
@@ -2394,12 +2397,18 @@ func (a *app) biliStage(c *ui.Context, b *biliApp, bp *biliPlayer, attachFooter 
 	}
 
 	box.Children(func() {
+		bounds := box.Bounds()
+		bp.slippyW = bounds.W
 		picture := ui.Box(c.Key("bili-picture")).Absolute().Top(0).Left(0).Right(0).Bottom(0)
 		if !pipActive {
 			picture.HandleInput(a.biliPictureInput(bp))
 		}
+		c.OnShortcut(ui.Alt|ui.Shift, ui.KeyZ, func() {
+			if a.biliSlippy {
+				bp.slippyZones = !bp.slippyZones
+			}
+		})
 
-		bounds := box.Bounds()
 		now := c.Now()
 		px, py, over := box.PointerPosition()
 		overBar := over && bounds.H > 0 && py >= bounds.H-72
@@ -2457,6 +2466,9 @@ func (a *app) biliStage(c *ui.Context, b *biliApp, bp *biliPlayer, attachFooter 
 				})
 			}
 		})
+		if a.biliSlippy && bp.slippyZones && !pipActive && !clear {
+			a.biliSlippyOverlay(c, bp, bounds)
+		}
 
 		at := bp.at()
 		dur := bp.duration()
@@ -4039,6 +4051,12 @@ func (a *app) biliPictureInput(bp *biliPlayer) func(ui.InputEvent) bool {
 		left = bw.pictureInput(bp)
 	}
 	return func(ev ui.InputEvent) bool {
+		if ev.Kind == ui.InputScroll && a.biliSlippy {
+			if a.biliSlippyWheel(bp, ev) {
+				return true
+			}
+			return left(ev)
+		}
 		if ev.Button != 1 || ev.Kind != ui.InputPointerDown && ev.Kind != ui.InputPointerUp {
 			return left(ev)
 		}

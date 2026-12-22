@@ -231,12 +231,26 @@ func (a *app) videoOptions(v dy.Video) media.StreamOptions {
 // later off the UI thread, where a mode switch writes a.mode and a.tt.
 // TikTok's headers are read when it is called, after a refresh's cookies.
 func (a *app) videoOptionsFunc() func(dy.Video) media.StreamOptions {
+	direct := func(v dy.Video) (media.StreamOptions, bool) {
+		if len(v.StreamHeaders) > 0 {
+			return media.StreamOptions{Headers: v.StreamHeaders}, true
+		}
+		return media.StreamOptions{}, false
+	}
 	if tt := a.tt; a.isTikTok() && tt != nil {
 		return func(v dy.Video) media.StreamOptions {
+			if opts, ok := direct(v); ok {
+				return opts
+			}
 			return media.StreamOptions{Headers: tt.MediaHeaders(v), Client: tt.MediaClient()}
 		}
 	}
-	return func(dy.Video) media.StreamOptions { return media.StreamOptions{Headers: videoHeaders} }
+	return func(v dy.Video) media.StreamOptions {
+		if opts, ok := direct(v); ok {
+			return opts
+		}
+		return media.StreamOptions{Headers: videoHeaders}
+	}
 }
 
 // videoRefetch is how a video of the platform playing is fetched again once
@@ -271,6 +285,9 @@ func (a *app) liveOptions() media.StreamOptions {
 // fetchImage routes cover/avatar downloads to the matching platform client so
 // TikTok CDN images use the configured proxy, Referer, and cookies.
 func (a *app) fetchImage(u string) ([]byte, error) {
+	if data, ok, err := a.localThumbBytes(u); ok {
+		return data, err
+	}
 	if strings.Contains(u, "tiktok") || (a.isTikTok() && a.tt != nil) {
 		if c := a.tt; c != nil {
 			return c.Image(u)

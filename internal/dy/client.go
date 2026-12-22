@@ -125,9 +125,10 @@ type Video struct {
 	AuthorHandle     string // uniqueId / @handle (TikTok profile fallback)
 	AuthorFollow     int    // 0: not following, 1: following, 2: mutual
 	Size             int64
-	PlayURL          string   // carries audio unless ReplayAudioURLs supplies a separate track
-	PlayBackupURLs   []string // backup HTTP(S) CDN addresses for PlayURL, tried on preflight failure
-	ReplayAudioURLs  []string // audio track and backups for a fragmented live replay
+	PlayURL          string            // carries audio unless ReplayAudioURLs supplies a separate track
+	StreamHeaders    map[string]string // request headers for a direct stream, e.g. OpenList / WebDAV
+	PlayBackupURLs   []string          // backup HTTP(S) CDN addresses for PlayURL, tried on preflight failure
+	ReplayAudioURLs  []string          // audio track and backups for a fragmented live replay
 	W, H             int
 	Duration         time.Duration
 	Likes, Comments  int
@@ -156,8 +157,9 @@ type Video struct {
 
 	Mentions []Mention // the @某人 in Desc that Douyin names, each with their sec_uid
 
-	CoCreators []CoCreator // the 共创 Douyin names beside the author, in its order; nil for most videos
-	AuthorRole string      // the author's own part in a 共创 (策划…), where co_creators names them too; "" otherwise
+	CoCreators   []CoCreator   // the 共创 Douyin names beside the author, in its order; nil for most videos
+	AuthorRole   string        // the author's own part in a 共创 (策划…), where co_creators names them too; "" otherwise
+	Recommenders []Recommender // friends who recommended the video to the signed-in user, primary one first
 
 	Chapters []Chapter     // the 章节 Douyin marks on the progress bar, by time; nil for most videos
 	Thumbs   *media.Frames // the frames shown over the progress bar where the pointer is, if Douyin gave them (big_thumbs)
@@ -170,6 +172,13 @@ type Video struct {
 type CoCreator struct {
 	User
 	Role string
+}
+
+// Recommender is a friend who recommended a video to the signed-in user:
+// Douyin's friend_recommend_info.primary_label_user / label_user_list. The
+// player shows their avatar and "推荐" over the lower left of the video.
+type Recommender struct {
+	User
 }
 
 // Chapter is one 章节 of a video, as chapter_list gives it: where it starts
@@ -1410,6 +1419,25 @@ type aweme struct {
 		} `json:"co_creators"`
 	} `json:"cooperation_info"`
 
+	FriendRecommend *struct {
+		PrimaryLabelUser *struct {
+			User struct {
+				Nickname string
+				UID      string `json:"uid"`
+				SecUID   string `json:"sec_uid"`
+				Avatar   addr   `json:"avatar_thumb"`
+			} `json:"user"`
+		} `json:"primary_label_user"`
+		LabelUserList []struct {
+			User struct {
+				Nickname string
+				UID      string `json:"uid"`
+				SecUID   string `json:"sec_uid"`
+				Avatar   addr   `json:"avatar_thumb"`
+			} `json:"user"`
+		} `json:"label_user_list"`
+	} `json:"friend_recommend_info"`
+
 	commerceMarks // 挂车带货 and 商单 marks beyond is_ads (#909)
 }
 
@@ -1434,6 +1462,42 @@ func (a aweme) coCreators() (out []CoCreator, authorRole string) {
 		})
 	}
 	return out, authorRole
+}
+
+// friendRecommenders lists the friends Douyin names as recommending the
+// video to the signed-in user, the primary one first, each once.
+func (a aweme) friendRecommenders() []Recommender {
+	if a.FriendRecommend == nil {
+		return nil
+	}
+	var out []Recommender
+	seen := map[string]bool{}
+	add := func(x struct {
+		Nickname string
+		UID      string `json:"uid"`
+		SecUID   string `json:"sec_uid"`
+		Avatar   addr   `json:"avatar_thumb"`
+	}) {
+		name := strings.TrimSpace(x.Nickname)
+		if name == "" {
+			return
+		}
+		key := cmp.Or(x.SecUID, x.UID, name)
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		out = append(out, Recommender{User: User{
+			ID: x.SecUID, UID: x.UID, Name: name, Avatar: x.Avatar.first(),
+		}})
+	}
+	if a.FriendRecommend.PrimaryLabelUser != nil {
+		add(a.FriendRecommend.PrimaryLabelUser.User)
+	}
+	for _, x := range a.FriendRecommend.LabelUserList {
+		add(x.User)
+	}
+	return out
 }
 
 // chapters is a's chapter_list in order of time, the untitled left out.
@@ -1543,6 +1607,7 @@ func videos(list []aweme) []Video {
 			Mentions: a.mentions(), Chapters: a.chapters(), Thumbs: media.BigThumbFrames(a.Video.Thumbs),
 			Commerce: a.commerce()}
 		v.CoCreators, v.AuthorRole = a.coCreators()
+		v.Recommenders = a.friendRecommenders()
 		if album := a.album(); album != nil {
 			first := album.Photos[0]
 			v.Album, v.W, v.H = album, first.W, first.H

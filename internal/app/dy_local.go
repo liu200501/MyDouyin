@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	pathpkg "path"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -58,6 +59,10 @@ type localSidecars struct {
 // reads them in the background, once for the slot.
 func (a *app) localSidecars(s *slot) *localSidecars {
 	if s.sidecars != nil || s.sidecarsLoading || !isLocalVideo(s.v) {
+		return s.sidecars
+	}
+	if isOpenListLocal(s.v) {
+		s.sidecars = &localSidecars{}
 		return s.sidecars
 	}
 	s.sidecarsLoading = true
@@ -195,8 +200,8 @@ func (a *app) loadLocalVideos() {
 			}
 		}
 	}
-	p := &page{title: "本地", grid: true, covers: portraitCovers}
-	p.restart = a.localPager
+	p := &page{title: "本地", grid: true, covers: portraitCovers, local: &localPageState{kind: localPageRoot}}
+	p.restart = func() dy.Pager[dy.Video] { return a.localRootPager() }
 	p.next = p.restart()
 	l.page = p
 }
@@ -453,6 +458,10 @@ func (a *app) toggleLocalCategory(s *slot, name string) {
 // again, it moves it.
 func (a *app) askTrashLocal(s *slot) {
 	l := &a.lv
+	if isOpenListLocal(s.v) {
+		a.toast = "网盘里的视频不能移到回收站"
+		return
+	}
 	if l.confirm == s {
 		a.trashLocal(s)
 		return
@@ -469,6 +478,10 @@ func (a *app) askTrashLocal(s *slot) {
 func (a *app) trashLocal(s *slot) {
 	l := &a.lv
 	l.confirm = nil
+	if isOpenListLocal(s.v) {
+		a.toast = "网盘里的视频不能移到回收站"
+		return
+	}
 	if l.trashing {
 		return
 	}
@@ -523,7 +536,11 @@ func (a *app) setLocalFilter(f localFilter) {
 		return
 	}
 	a.lv.filter = f
-	a.refresh(a.lv.page)
+	p := a.lv.page
+	if cur := a.cur(); cur != nil && cur.local != nil {
+		p = cur
+	}
+	a.refresh(p)
 }
 
 // pickLocalFolders asks for folders to add to 本地.
@@ -568,6 +585,9 @@ func (a *app) removeLocalFolder(dir string) {
 // it does.
 func (a *app) reloadLocal() {
 	p := a.lv.page
+	if len(a.pages) > 0 && a.cur().local != nil {
+		p = a.cur()
+	}
 	if len(a.pages) > 0 && a.cur() == p {
 		a.refresh(p)
 	} else {
@@ -579,7 +599,10 @@ func (a *app) reloadLocal() {
 // and adding folders.
 func (a *app) localHeader(c *ui.Context) {
 	l := &a.lv
-	p := l.page
+	p := a.cur()
+	if p.local == nil {
+		p = l.page
+	}
 	ui.Row(c.Key("local-head")).Height(40+barGutter).Padding(0, barGutter+16, barGutter, 24).Gap(16).AlignItems(ui.Center).Children(func() {
 		ui.ScrollHorizontal(c.Key("local-tabs")).Grow(1).Shrink(1).MinWidth(0).Gap(22).AlignItems(ui.Center).Children(func() {
 			for i, name := range localShelfNames {
@@ -602,18 +625,32 @@ func (a *app) localHeader(c *ui.Context) {
 			if ui.Button(c.Key("local-manage"), tl("管理分类")).Clicked() {
 				l.manageOpen = true
 			}
-			if len(p.list) > 0 && ui.Button(c.Key("local-play"), tl("开始刷播")).Clicked() {
-				a.playLocalOrExternal(p, 0)
+			if i := localFirstVideo(p.list); i >= 0 && ui.Button(c.Key("local-play"), tl("开始刷播")).Clicked() {
+				a.playLocalOrExternal(p, i)
 			}
-			if ui.Button(c.Key("local-add"), tl("添加文件夹")).Disabled(l.picking).Clicked() {
+			if p.local.kind != localPageRemote && ui.Button(c.Key("local-add"), tl("添加文件夹")).Disabled(l.picking).Clicked() {
 				a.pickLocalFolders()
 			}
 			if len(l.store.Folders) > 0 && ui.Button(c.Key("local-folders"), tl("管理文件夹")).Clicked() {
 				a.openModeSettings(modeDouyin)
 			}
+			if ui.Button(c.Key("local-openlist"), tl("管理网盘")).Clicked() {
+				a.openModeSettings(modeTVBox)
+			}
 		})
 	})
 }
+
+func localFirstVideo(list []*slot) int {
+	for i, s := range list {
+		if s != nil && !isLocalFolderEntry(s.v.ID) && !isOpenListLibID(s.v.ID) && !isOpenListDirID(s.v.ID) {
+			return i
+		}
+	}
+	return -1
+}
+
+func isLocalFolderEntry(id string) bool { return isLocalFolderID(id) }
 
 // localTab is a tab of localHeader, as 精选's.
 func localTab(c *ui.Context, key, label string, on bool) bool {
@@ -641,6 +678,10 @@ func (a *app) localGrid(c *ui.Context, p *page) {
 	if len(p.list) == 0 {
 		text := "这些文件夹里没有视频"
 		switch {
+		case p.local != nil && p.local.kind == localPageRemote:
+			text = "这个网盘文件夹里没有视频"
+		case p.local != nil && p.local.kind == localPageFolder:
+			text = "这个文件夹里没有视频"
 		case len(l.store.Folders) == 0:
 			text = "把电脑里的视频文件夹加进来，像刷抖音一样刷本地视频"
 		case p.fetching || !p.done:
@@ -657,6 +698,9 @@ func (a *app) localGrid(c *ui.Context, p *page) {
 		ui.Column(c.Key("local-empty")).Grow(1).Center().Gap(14).Padding(0, barGutter, 80, 0).Children(func() {
 			ui.Icon(c, iconFolder).Size(40, 40).TextColor(pal.faint)
 			ui.Text(c, tl(text)).FontSize(14).TextColor(pal.muted)
+			if p.local.kind == localPageRoot {
+				ui.Text(c, tl("也可以在 MyTV 设置里添加 OpenList 网盘，文件会显示在这里")).FontSize(12.5).TextColor(pal.faint)
+			}
 			if len(l.store.Folders) == 0 && ui.Button(c.Key("local-empty-add"), tl("添加文件夹")).Disabled(l.picking).Clicked() {
 				a.pickLocalFolders()
 			}
@@ -667,19 +711,33 @@ func (a *app) localGrid(c *ui.Context, p *page) {
 	inner := w - a.pageLeft() - 24 - barGutter - 16
 	cols := max(2, int((inner+16)/(180+16)))
 	rows := (len(p.list) + cols - 1) / cols
+	videos, folders := 0, 0
+	for _, s := range p.list {
+		if isLocalFolderEntry(s.v.ID) || isOpenListLibID(s.v.ID) || isOpenListDirID(s.v.ID) {
+			folders++
+		} else {
+			videos++
+		}
+	}
+	footer := fmt.Sprintf("共 %d 个视频", videos)
+	if folders > 0 && videos > 0 {
+		footer = fmt.Sprintf("共 %d 个文件夹 · %d 个视频", folders, videos)
+	} else if folders > 0 {
+		footer = fmt.Sprintf("共 %d 个文件夹", folders)
+	}
 	p.gridList.KeepOffset = true
 	a.registerBackToTopList(&p.gridList)
 	ui.List(c.Key("local-grid"), &p.gridList, rows+1, func(row int) {
 		if row == rows {
 			ui.Row(c.Key("local-foot")).Padding(24, 0, 32, 0).Justify(ui.Center).Children(func() {
-				ui.Text(c, tl(fmt.Sprintf("共 %d 个视频", len(p.list)))).FontSize(12.5).TextColor(pal.faint)
+				ui.Text(c, tl(footer)).FontSize(12.5).TextColor(pal.faint)
 			})
 			return
 		}
 		ui.Row(c).Padding(0, barGutter, 26, 24).Gap(16).AlignItems(ui.Start).Children(func() {
 			for j := range cols {
 				if i := row*cols + j; i < len(p.list) {
-					a.localCard(c.Key(fmt.Sprint(i)), p, i, p.list[i]).Grow(1).Basis(0).MinWidth(0)
+					a.localMediaCard(c.Key(fmt.Sprint(i)), p, i, p.list[i]).Grow(1).Basis(0).MinWidth(0)
 				} else {
 					ui.Box(c).Grow(1).Basis(0).MinWidth(0)
 				}
@@ -761,7 +819,7 @@ func (a *app) localCaption(c *ui.Context, s *slot, stageH, alpha float32, active
 	col.Children(func() {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.Icon(c, iconFolder).Size(15, 15).TextColor(white)
-			ui.Text(c, tl(filepath.Base(filepath.Dir(path)))).FontSize(16).FontWeight(700).TextColor(white).TextShadow(0, 1, 2, shadow).SingleLine().Shrink(1).MinWidth(0)
+			ui.Text(c, tl(a.localVideoLocation(s.v))).FontSize(16).FontWeight(700).TextColor(white).TextShadow(0, 1, 2, shadow).SingleLine().Shrink(1).MinWidth(0)
 			ui.Text(c, tl(fmt.Sprintf("· 播放 %d 次", st.Plays))).FontSize(12.5).TextColor(ui.RGBA(255, 255, 255, 0.6))
 		})
 		if len(st.Categories) > 0 {

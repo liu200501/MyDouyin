@@ -57,7 +57,13 @@ func openLocal(t *testing.T, a *app, tt *ui.Tester, n int) {
 	if err := tt.Click("本地"); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, a, tt, func() bool { return a.cur() == a.lv.page && len(a.lv.page.list) == n })
+	waitFor(t, a, tt, func() bool { return a.cur() == a.lv.page && !a.lv.page.fetching && len(a.lv.page.list) > 0 })
+	if len(a.lv.page.list) == 1 && isLocalFolderID(a.lv.page.list[0].v.ID) {
+		if err := tt.Click(a.lv.page.list[0].v.Desc); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waitFor(t, a, tt, func() bool { return len(a.cur().list) == n })
 }
 
 // 本地 lists the videos of every folder added and of the folders under
@@ -71,15 +77,25 @@ func TestLocalListsVideosOfEveryFolderOnce(t *testing.T) {
 	tt := newTester(a)
 	tt.Frame()
 	a.addLocalFolders([]string{one, two, filepath.Join(one, "子文件夹")})
-	openLocal(t, a, tt, 8)
-
-	got := localNames(a.lv.page)
-	slices.Sort(got)
-	if want := []string{"B.MOV", "a.mp4", "c.mkv", "d.webm", "e.ts", "f.flv", "g.avi", "h.m4v"}; !slices.Equal(got, want) {
-		t.Fatalf("listed %q, want %q", got, want)
+	if err := tt.Click("本地"); err != nil {
+		t.Fatal(err)
 	}
-	if !tt.HasText("共 8 个视频") {
-		t.Fatalf("cards show %q", tt.Texts())
+	waitFor(t, a, tt, func() bool { return a.cur() == a.lv.page && len(a.lv.page.list) == 3 })
+	if !tt.HasText("共 3 个文件夹") {
+		t.Fatalf("root shows %q", tt.Texts())
+	}
+	if err := tt.Click("下载 视频"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, a, tt, func() bool {
+		return a.cur().local != nil && a.cur().local.kind == localPageFolder && len(a.cur().list) == 3
+	})
+	var top []string
+	for _, s := range a.cur().list {
+		top = append(top, s.v.Desc)
+	}
+	if !slices.Equal(top, []string{"B.MOV", "a.mp4", "子文件夹"}) && !slices.Equal(top, []string{"子文件夹", "B.MOV", "a.mp4"}) && !slices.Equal(top, []string{"子文件夹", "a.mp4", "B.MOV"}) {
+		t.Fatalf("folder listed %q", top)
 	}
 	if folders := reloaded(a).lv.store.Folders; len(folders) != 3 {
 		t.Fatalf("folders kept: %q", folders)
@@ -175,7 +191,7 @@ func TestLocalLikeAndSaveFilterTheCards(t *testing.T) {
 	tt.Frame()
 	openLocal(t, a, tt, 3)
 
-	p := a.lv.page
+	p := a.cur()
 	second := p.list[1]
 	ready(t, second)
 	if err := tt.Click(second.v.Desc); err != nil {
@@ -227,7 +243,7 @@ func TestLocalLikeAndSaveFilterTheCards(t *testing.T) {
 func playLocal(t *testing.T, a *app, tt *ui.Tester, n int) *page {
 	t.Helper()
 	openLocal(t, a, tt, n)
-	p := a.lv.page
+	p := a.cur()
 	for _, s := range p.list {
 		ready(t, s)
 	}

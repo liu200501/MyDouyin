@@ -1124,7 +1124,7 @@ func (a *app) pageBody(c *ui.Context, p *page, beside bool) {
 			a.dyDramaBrowseHeader(c)
 		case p == a.live:
 			a.liveCategoriesRow(c)
-		case p == a.lv.page:
+		case p.local != nil:
 			a.localHeader(c)
 		case p == a.follow || p == a.ttFollow:
 			a.followsRow(c)
@@ -1164,7 +1164,7 @@ func (a *app) pageBody(c *ui.Context, p *page, beside bool) {
 				a.threeColPanel(c, a.sheet, leftW)
 			}
 			a.stage(c, p)
-		case p == a.lv.page:
+		case p.local != nil:
 			a.localGrid(c, p)
 		case p.replays:
 			a.replayList(c, p)
@@ -2987,6 +2987,9 @@ func (a *app) caption(c *ui.Context, p *page, s *slot, stageH, alpha float32, ac
 	}
 	hovered := false
 	col.Children(func() {
+		if len(s.v.Recommenders) > 0 && !compact {
+			a.friendRecommendPill(c, p, s.v.Recommenders, &hovered)
+		}
 		if s.coCreatorsOpen && len(s.v.CoCreators) > 0 {
 			hovered = a.coCreatorList(c, p, s.v) || hovered
 		}
@@ -3093,6 +3096,32 @@ func (a *app) caption(c *ui.Context, p *page, s *slot, stageH, alpha float32, ac
 		}
 	})
 	return hovered
+}
+
+// friendRecommendPill is the official lower-left badge of a video a friend
+// recommended: the friend's round avatar beside their name and 推荐, in a
+// translucent rounded pill above the author line.
+func (a *app) friendRecommendPill(c *ui.Context, p *page, recs []dy.Recommender, hovered *bool) {
+	rec := recs[0]
+	label := rec.Name + " 推荐"
+	if uiEnglish.Load() {
+		label = rec.Name + " recommended"
+	}
+	pill := ui.ButtonBase(c.Key("friend-recommend")).AlignSelf(ui.Start).Row().Height(28).Padding(3, 10, 3, 4).
+		Radius(8).Gap(6).AlignItems(ui.Center).FocusRing(false).Label(tl(label))
+	pill.Background(ui.RGBA(255, 255, 255, onOff[float32](pill.Hovered(), 0.28, 0.16)))
+	pill.Children(func() {
+		if a.img != nil {
+			a.avatar(c, vid, rec.Avatar, rec.Name, 22)
+		}
+		ui.Text(c, tl(label)).FontSize(12.5).FontWeight(600).TextColor(white).SingleLine().Shrink(1).MinWidth(0)
+	})
+	if hovered != nil {
+		*hovered = *hovered || pill.Hovered()
+	}
+	if pill.Clicked() && rec.ID != "" {
+		a.openAuthorHandle(p, rec.Name, rec.ID, "")
+	}
 }
 
 // captionDesc renders a short-video caption over the bottom of the stage:
