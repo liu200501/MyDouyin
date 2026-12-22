@@ -128,7 +128,7 @@ func (a *app) localOpenListDialog(c *ui.Context) {
 				ui.Row(c.Key("local-ol-item:" + o.ID)).Gap(8).AlignItems(ui.Center).Children(func() {
 					ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Children(func() {
 						ui.Text(c, tl(o.displayName())).FontSize(13.5).FontWeight(600).TextColor(pal.text).SingleLine()
-						ui.Text(c, o.BaseURL).FontSize(11.5).TextColor(pal.faint).SingleLine()
+						ui.Text(c, tl(o.BaseURL)).FontSize(11.5).TextColor(pal.faint).SingleLine()
 					})
 					if ui.Button(c.Key("local-ol-edit:"+o.ID), tl("编辑")).Clicked() {
 						a.editLocalOL(o)
