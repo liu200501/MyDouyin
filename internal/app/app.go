@@ -4731,6 +4731,7 @@ func picksPage(c *dy.Client, title string, id int) *page {
 func (a *app) root(r *page) {
 	a.mentionSeq++
 	a.mineFrom = nil
+	a.closeLocalWorksPanel()
 	if r == a.follow || r == a.ttFollow { // who is followed may have changed elsewhere
 		a.refreshMe()
 		a.refreshFollows()
@@ -4998,6 +4999,9 @@ func (a *app) back() {
 	a.chaptersOpen = false
 	a.scaleOpen = false
 	if p := a.cur(); p.grid && p.playing {
+		if p.local != nil {
+			a.closeLocalWorksPanel()
+		}
 		p.paused = a.paused
 		if p.idx < len(p.list) {
 			a.hold(p.list[p.idx])

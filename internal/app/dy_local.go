@@ -162,6 +162,12 @@ func (f localFilter) keeps(st localStat) bool {
 }
 
 // localVideos is 本地's state.
+type localWorksPanel struct {
+	open      bool
+	creatorID string
+	list      ui.ListState
+}
+
 type localVideos struct {
 	file       string // local-videos.json; "" keeps nothing
 	openFile   string // local-openlist.json; "" keeps nothing
@@ -171,6 +177,7 @@ type localVideos struct {
 	olSvc      localOpenListService
 	ol         localOLDialog
 	following  localFollowing
+	panel      localWorksPanel
 	sort       localSort
 	page       *page // 本地 in the dock
 	filter     localFilter
@@ -193,7 +200,7 @@ type localVideos struct {
 // modalOpen reports whether a dialog of 本地 is over the window, which the
 // player's keys stay out of.
 func (l *localVideos) modalOpen() bool {
-	return l.confirm != nil || l.manageOpen || l.ol.open
+	return l.confirm != nil || l.manageOpen || l.ol.open || l.panel.open
 }
 
 // loadLocalVideos reads local-videos.json and makes 本地's page.
@@ -859,8 +866,20 @@ func (a *app) localCaption(c *ui.Context, s *slot, stageH, alpha float32, active
 	hovered := false
 	col.Children(func() {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, iconFolder).Size(15, 15).TextColor(white)
-			ui.Text(c, tl(a.localVideoLocation(s.v))).FontSize(16).FontWeight(700).TextColor(white).TextShadow(0, 1, 2, shadow).SingleLine().Shrink(1).MinWidth(0)
+			if w, ok := a.localWorkOf(s.v.ID); ok && w.CreatorName != "" {
+				nb := ui.ButtonBase(c.Key("local-caption-creator")).Row().Gap(8).AlignItems(ui.Center).
+					FocusRing(false).Cursor(ui.CursorPointer).Label(tl("@" + w.CreatorName))
+				nb.Children(func() {
+					ui.Text(c, tl("@"+w.CreatorName)).FontSize(16).FontWeight(700).TextColor(white).
+						TextShadow(0, 1, 2, shadow).SingleLine().Shrink(1).MinWidth(0)
+				})
+				if nb.Clicked() {
+					a.openLocalCreator(w.CreatorID)
+				}
+			} else {
+				ui.Icon(c, iconFolder).Size(15, 15).TextColor(white)
+				ui.Text(c, tl(a.localVideoLocation(s.v))).FontSize(16).FontWeight(700).TextColor(white).TextShadow(0, 1, 2, shadow).SingleLine().Shrink(1).MinWidth(0)
+			}
 			ui.Text(c, tl(fmt.Sprintf("· 播放 %d 次", st.Plays))).FontSize(12.5).TextColor(ui.RGBA(255, 255, 255, 0.6))
 		})
 		if len(st.Categories) > 0 {
@@ -886,6 +905,17 @@ func (a *app) localRail(c *ui.Context, s *slot, icon, gap, alpha float32, active
 		col.PassThrough()
 	}
 	col.Children(func() {
+		if w, ok := a.localWorkOf(s.v.ID); ok {
+			if cr, ok := a.localCreatorByID(w.CreatorID); ok {
+				size := icon + 16
+				ab := ui.ButtonBase(c.Key("local-author")).Size(size, size).Radius(999).
+					Border(2, white).FocusRing(false).Label(tl("TA的作品"))
+				ab.Children(func() { a.avatar(c, vid, cr.Avatar, cr.Name, size) })
+				if ab.Clicked() {
+					a.toggleLocalWorksPanel(cr.ID)
+				}
+			}
+		}
 		if railAction(c, "like", iconHeartFill, icon, onOff(s.v.Liked, "取消喜欢", "喜欢"), "喜欢", onOff(s.v.Liked, vid.accent, white)).Clicked() {
 			a.toggleLocal(s, false)
 		}

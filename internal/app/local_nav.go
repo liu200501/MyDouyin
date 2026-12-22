@@ -37,6 +37,7 @@ func (a *app) openRemoteLocalFolder(libID, remotePath string) {
 }
 
 func (a *app) openLocalCreator(creatorID string) {
+	a.closeLocalWorksPanel()
 	title := "博主"
 	if c, ok := a.localCreatorByID(creatorID); ok {
 		title = "@" + c.Name
@@ -50,6 +51,7 @@ func (a *app) openLocalCreator(creatorID string) {
 
 // openLocalCreatorWorks opens the compact TA的作品 view an avatar press shows.
 func (a *app) openLocalCreatorWorks(creatorID string) {
+	a.closeLocalWorksPanel()
 	q := &page{title: "TA的作品", grid: true, covers: portraitCovers,
 		local: &localPageState{kind: localPageCreatorWorks, creatorID: creatorID}}
 	q.restart = func() dy.Pager[dy.Video] { return a.localCreatorPager(creatorID, "") }

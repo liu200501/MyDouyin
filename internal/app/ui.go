@@ -1152,6 +1152,13 @@ func (a *app) pageBody(c *ui.Context, p *page, beside bool) {
 	ui.Row(c).Grow(1).Padding(0, 16, 16, 0).Gap(16).AlignItems(ui.Stretch).Children(func() {
 		if p.plays() && a.commentsBelow && a.notes == nil && a.dms == nil {
 			stage := func() { a.stage(c, p) }
+			if a.lv.panel.open && p.local != nil {
+				w, _ := a.roomSize(c)
+				a.belowSplit(c, "local-panel-below", 240, stage, func() {
+					a.localWorksPanelView(c, p, w-a.pageLeft()-16)
+				})
+				return
+			}
 			if sh := a.sheet; sh != nil {
 				w, _ := a.roomSize(c)
 				a.belowSplit(c, "comments-below", 240, stage, func() { a.commentPanel(c, sh, w-a.pageLeft()-16) })
@@ -1189,6 +1196,8 @@ func (a *app) pageBody(c *ui.Context, p *page, beside bool) {
 			a.dmPanel(c, a.dms)
 		case a.sheet != nil && p.plays():
 			a.commentPanel(c, a.sheet, rightW)
+		case a.lv.panel.open && p.plays() && p.local != nil:
+			a.localWorksPanelView(c, p, rightW)
 		case a.liveChat != nil && !a.liveChat.hidden && !a.clear:
 			a.liveMessagePanel(c, a.liveChat)
 		}
