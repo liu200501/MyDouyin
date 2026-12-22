@@ -48,6 +48,15 @@ func (a *app) openLocalCreator(creatorID string) {
 	a.open(q)
 }
 
+// openLocalCreatorWorks opens the compact TA的作品 view an avatar press shows.
+func (a *app) openLocalCreatorWorks(creatorID string) {
+	q := &page{title: "TA的作品", grid: true, covers: portraitCovers,
+		local: &localPageState{kind: localPageCreatorWorks, creatorID: creatorID}}
+	q.restart = func() dy.Pager[dy.Video] { return a.localCreatorPager(creatorID, "") }
+	q.next = q.restart()
+	a.open(q)
+}
+
 func (a *app) openLocalCollection(creatorID, collection string) {
 	title := collection
 	if title == "" {

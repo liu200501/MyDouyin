@@ -4452,6 +4452,9 @@ func (a *app) more(p *page) {
 					}
 				}
 				s := &slot{v: v}
+				if _, _, ok := parseOpenListVideoID(v.ID); ok {
+					s.resolve = a.resolveOpenListVideo
+				}
 				if v.Live != nil && (len(v.Live.Streams) > 0 || v.Live.HLS != "") {
 					// Feed entries already carry fresh live stream URLs; stamp them
 					// so prepare opens playback immediately instead of blocking up to
@@ -4833,6 +4836,11 @@ func (a *app) refreshKey() {
 	}
 	p := a.cur()
 	if p.restart == nil && p != a.feed && p != a.ttFeed || p.grid && p.playing {
+		return
+	}
+	if p.local != nil && (p.local.kind == localPageRoot || p.local.kind == localPageCreator ||
+		p.local.kind == localPageCollection || p.local.kind == localPageCreatorWorks) {
+		a.refreshLocalFollowing()
 		return
 	}
 	a.refresh(p)

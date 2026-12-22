@@ -1124,7 +1124,7 @@ func (a *app) pageBody(c *ui.Context, p *page, beside bool) {
 			a.dyDramaBrowseHeader(c)
 		case p == a.live:
 			a.liveCategoriesRow(c)
-		case p.local != nil && p.local.kind == localPageCreator:
+		case p.local != nil && (p.local.kind == localPageCreator || p.local.kind == localPageCreatorWorks):
 			a.localCreatorHeader(c, p)
 		case p.local != nil && p.local.kind == localPageCollection:
 			a.localCollectionHeader(c, p)
@@ -1170,6 +1170,8 @@ func (a *app) pageBody(c *ui.Context, p *page, beside bool) {
 			a.stage(c, p)
 		case p.local != nil && p.local.kind == localPageRoot:
 			a.localFollowingView(c, p)
+		case p.local != nil && (p.local.kind == localPageCreator || p.local.kind == localPageCreatorWorks):
+			a.localCreatorWorksView(c, p)
 		case p.local != nil:
 			a.localGrid(c, p)
 		case p.replays:

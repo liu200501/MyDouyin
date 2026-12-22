@@ -163,19 +163,20 @@ func (f localFilter) keeps(st localStat) bool {
 
 // localVideos is 本地's state.
 type localVideos struct {
-	file      string // local-videos.json; "" keeps nothing
-	openFile  string // local-openlist.json; "" keeps nothing
-	store     localStore
-	openLists []localOpenList
-	olSvc     localOpenListService
-	ol        localOLDialog
-	following localFollowing
-	sort      localSort
-	page      *page // 本地 in the dock
-	filter    localFilter
-	counted   *slot // whose play was counted last: another plays before it counts again
-	picking   bool  // the folder dialog is open
-	files     localFileServer
+	file       string // local-videos.json; "" keeps nothing
+	openFile   string // local-openlist.json; "" keeps nothing
+	followFile string // local-following.json; cached scan of folders and OpenList
+	store      localStore
+	openLists  []localOpenList
+	olSvc      localOpenListService
+	ol         localOLDialog
+	following  localFollowing
+	sort       localSort
+	page       *page // 本地 in the dock
+	filter     localFilter
+	counted    *slot // whose play was counted last: another plays before it counts again
+	picking    bool  // the folder dialog is open
+	files      localFileServer
 
 	trash    func(path string) error // to the system's trash; nil for mygo.Shell.TrashItem
 	confirm  *slot                   // the video asked to go to the trash, until confirmed
@@ -201,6 +202,7 @@ func (a *app) loadLocalVideos() {
 	if a.settingsFile != "" {
 		l.file = filepath.Join(filepath.Dir(a.settingsFile), "local-videos.json")
 		l.openFile = filepath.Join(filepath.Dir(a.settingsFile), "local-openlist.json")
+		l.followFile = filepath.Join(filepath.Dir(a.settingsFile), "local-following.json")
 		if raw, err := os.ReadFile(l.file); err == nil {
 			if err := json.Unmarshal(raw, &l.store); err != nil {
 				log.Printf("local: read %s: %v", l.file, err)
@@ -219,6 +221,7 @@ func (a *app) loadLocalVideos() {
 	p.next = p.restart()
 	l.page = p
 	l.following = localFollowing{}
+	a.loadLocalFollowingCache()
 	if l.olSvc == nil {
 		l.olSvc = a.localOpenListSvc()
 	}
@@ -546,6 +549,7 @@ func (a *app) trashLocal(s *slot) {
 				delete(l.store.Videos, path)
 				l.save()
 			}
+			a.resetLocalFollowing()
 			a.toast = onOff(runtime.GOOS == "darwin", "已移入废纸篓", "已移入回收站")
 			a.fill()
 		})
@@ -605,6 +609,7 @@ func (a *app) removeLocalFolder(dir string) {
 // reloadLocal reads the folders again: at once where 本地 shows, else once
 // it does.
 func (a *app) reloadLocal() {
+	a.resetLocalFollowing()
 	p := a.lv.page
 	if len(a.pages) > 0 && a.cur().local != nil {
 		p = a.cur()
@@ -648,6 +653,12 @@ func (a *app) localHeader(c *ui.Context) {
 				if trSelect(c.Key("local-following-sort"), &cur, []string{"综合排序", "最新发布"}).
 					Width(104).Label(tl("本地排序")).Changed() {
 					a.setLocalSort(onOff(cur == "最新发布", localSortLatest, localSortCombined))
+				}
+			}
+			if ui.Button(c.Key("local-refresh"), tl("刷新")).Clicked() {
+				a.refreshLocalFollowing()
+				if p.local.kind == localPageFolder || p.local.kind == localPageRemote {
+					a.refresh(p)
 				}
 			}
 			if ui.Button(c.Key("local-manage"), tl("管理分类")).Clicked() {

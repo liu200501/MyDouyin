@@ -52,7 +52,7 @@ func (a *app) localOLFormSave() {
 	}
 	l.saveOpenLists()
 	l.ol.msg = "已保存，正在重新读取"
-	a.invalidateLocalFollowing()
+	a.refreshLocalFollowing()
 }
 
 func (a *app) localOLTest() {
@@ -98,7 +98,13 @@ func (a *app) localOLDelete(id string) {
 	}
 	l.saveOpenLists()
 	l.ol.msg = "已移除，正在重新读取"
-	a.invalidateLocalFollowing()
+	a.refreshLocalFollowing()
+}
+
+func (a *app) localOLRefresh() {
+	l := &a.lv
+	l.ol.msg = "正在刷新本地与 OpenList…"
+	a.refreshLocalFollowing()
 }
 
 func (a *app) localOpenListDialog(c *ui.Context) {
@@ -144,6 +150,9 @@ func (a *app) localOpenListDialog(c *ui.Context) {
 			ui.Text(c, tl(l.ol.msg)).FontSize(12.5).TextColor(pal.muted).MaxLines(2)
 		}
 		ui.Row(c).Gap(8).Justify(ui.End).Margin(6, 0, 0, 0).Children(func() {
+			if ui.Button(c.Key("local-ol-refresh"), tl("刷新")).Clicked() {
+				a.localOLRefresh()
+			}
 			if ui.Button(c.Key("local-ol-test"), tl("测试连接")).Disabled(l.ol.testing).Clicked() {
 				a.localOLTest()
 			}

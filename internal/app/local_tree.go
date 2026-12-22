@@ -15,6 +15,7 @@ const (
 	localPageFolder
 	localPageRemote
 	localPageCreator
+	localPageCreatorWorks
 	localPageCollection
 )
 
@@ -27,6 +28,7 @@ type localPageState struct {
 	remotePath string
 	creatorID  string
 	collection string
+	tab        string // creator profile tab: "" or 作品, 合集
 }
 
 const (

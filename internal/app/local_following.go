@@ -2,6 +2,9 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"log"
 	"os"
 	pathpkg "path"
@@ -62,6 +65,55 @@ type localFollowing struct {
 	workIndex map[string]localWork
 }
 
+const localFollowingCacheVersion = 1
+
+type localFollowingVideoDisk struct {
+	ID      string    `json:"id"`
+	Desc    string    `json:"desc,omitempty"`
+	Size    int64     `json:"size,omitempty"`
+	Created time.Time `json:"created,omitempty"`
+	Cover   string    `json:"cover,omitempty"`
+	Poster  string    `json:"poster,omitempty"`
+}
+
+type localFollowingCollectionDisk struct {
+	Name  string `json:"name"`
+	Path  string `json:"path,omitempty"`
+	Count int    `json:"count,omitempty"`
+	Cover string `json:"cover,omitempty"`
+}
+
+type localFollowingCreatorDisk struct {
+	ID          string                         `json:"id"`
+	Name        string                         `json:"name"`
+	Avatar      string                         `json:"avatar,omitempty"`
+	Path        string                         `json:"path,omitempty"`
+	LibID       string                         `json:"libId,omitempty"`
+	Updated     time.Time                      `json:"updated,omitempty"`
+	Order       int                            `json:"order,omitempty"`
+	WorkCount   int                            `json:"workCount"`
+	PlayCount   int                            `json:"playCount,omitempty"`
+	Collections []localFollowingCollectionDisk `json:"collections,omitempty"`
+}
+
+type localFollowingWorkDisk struct {
+	Video       localFollowingVideoDisk `json:"video"`
+	CreatorID   string                  `json:"creatorId"`
+	CreatorName string                  `json:"creatorName"`
+	Collection  string                  `json:"collection,omitempty"`
+	Mod         time.Time               `json:"mod,omitempty"`
+	Order       int                     `json:"order,omitempty"`
+}
+
+type localFollowingDisk struct {
+	Version   int                         `json:"version"`
+	SavedAt   time.Time                   `json:"savedAt"`
+	SourceKey string                      `json:"sourceKey"`
+	Folders   []localFollowingVideoDisk   `json:"folders,omitempty"`
+	Creators  []localFollowingCreatorDisk `json:"creators,omitempty"`
+	Works     []localFollowingWorkDisk    `json:"works,omitempty"`
+}
+
 func localCreatorName(dir string) string {
 	name := strings.TrimSpace(filepath.Base(dir))
 	name = strings.TrimPrefix(name, "@")
@@ -85,6 +137,134 @@ func (a *app) localWorkAvatar(v dy.Video) string {
 		return v.Cover
 	}
 	return localThumbURL(localVideoPath(v))
+}
+
+func localFollowingVideoToDisk(v dy.Video) localFollowingVideoDisk {
+	return localFollowingVideoDisk{
+		ID: v.ID, Desc: v.Desc, Size: v.Size, Created: v.Created,
+		Cover: v.Cover, Poster: v.Poster,
+	}
+}
+
+func (a *app) localFollowingVideoFromDisk(d localFollowingVideoDisk) dy.Video {
+	v := dy.Video{
+		ID: d.ID, Desc: d.Desc, Size: d.Size, Created: d.Created,
+		Cover: d.Cover, Poster: d.Poster,
+	}
+	if isLocalVideo(v) && !isOpenListLocal(v) {
+		v.PlayURL = a.lv.files.playURL(localVideoPath(v))
+	}
+	return v
+}
+
+// localFollowingSourceKey changes whenever the configured folders or
+// OpenList connections change, so an old cached scan is never shown for a
+// different set of sources.
+func (a *app) localFollowingSourceKey() string {
+	type sourceConfig struct {
+		Folders   []string
+		OpenLists []localOpenList
+	}
+	raw, err := json.Marshal(sourceConfig{Folders: a.lv.store.Folders, OpenLists: a.lv.openLists})
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:16])
+}
+
+func (a *app) saveLocalFollowing(f localFollowing) {
+	l := &a.lv
+	if l.followFile == "" {
+		return
+	}
+	disk := localFollowingDisk{
+		Version: localFollowingCacheVersion, SavedAt: time.Now(),
+		SourceKey: a.localFollowingSourceKey(),
+	}
+	for _, v := range f.folders {
+		disk.Folders = append(disk.Folders, localFollowingVideoToDisk(v))
+	}
+	for _, c := range f.creators {
+		d := localFollowingCreatorDisk{
+			ID: c.ID, Name: c.Name, Avatar: c.Avatar, Path: c.Path, LibID: c.LibID,
+			Updated: c.Updated, Order: c.Order, WorkCount: c.WorkCount, PlayCount: c.PlayCount,
+		}
+		for _, col := range c.Collections {
+			d.Collections = append(d.Collections, localFollowingCollectionDisk{
+				Name: col.Name, Path: col.Path, Count: col.Count, Cover: col.Cover,
+			})
+		}
+		disk.Creators = append(disk.Creators, d)
+	}
+	for _, w := range f.works {
+		disk.Works = append(disk.Works, localFollowingWorkDisk{
+			Video: localFollowingVideoToDisk(w.Video), CreatorID: w.CreatorID,
+			CreatorName: w.CreatorName, Collection: w.Collection, Mod: w.Mod, Order: w.Order,
+		})
+	}
+	raw, err := json.Marshal(disk)
+	if err == nil {
+		err = writeFileAtomic(filepath.Dir(l.followFile), l.followFile, raw)
+	}
+	if err != nil {
+		log.Printf("local following: save: %v", err)
+	}
+}
+
+func (a *app) loadLocalFollowingCache() bool {
+	l := &a.lv
+	if l.followFile == "" {
+		return false
+	}
+	raw, err := os.ReadFile(l.followFile)
+	if err != nil {
+		return false
+	}
+	var disk localFollowingDisk
+	if err := json.Unmarshal(raw, &disk); err != nil {
+		log.Printf("local following: read %s: %v", l.followFile, err)
+		return false
+	}
+	if disk.Version != localFollowingCacheVersion || disk.SourceKey != a.localFollowingSourceKey() {
+		return false
+	}
+	f := localFollowing{loaded: true, workIndex: map[string]localWork{}}
+	for _, d := range disk.Folders {
+		f.folders = append(f.folders, a.localFollowingVideoFromDisk(d))
+	}
+	for _, d := range disk.Creators {
+		c := localCreator{
+			ID: d.ID, Name: d.Name, Avatar: d.Avatar, Path: d.Path, LibID: d.LibID,
+			Updated: d.Updated, Order: d.Order, WorkCount: d.WorkCount, PlayCount: d.PlayCount,
+		}
+		for _, col := range d.Collections {
+			c.Collections = append(c.Collections, localCollection{
+				Name: col.Name, Path: col.Path, Count: col.Count, Cover: col.Cover,
+			})
+		}
+		f.creators = append(f.creators, c)
+	}
+	plays := map[string]int{}
+	for _, d := range disk.Works {
+		w := localWork{
+			Video: a.localFollowingVideoFromDisk(d.Video), CreatorID: d.CreatorID,
+			CreatorName: d.CreatorName, Collection: d.Collection, Mod: d.Mod, Order: d.Order,
+		}
+		if _, ok := f.workIndex[w.Video.ID]; ok {
+			continue
+		}
+		f.workIndex[w.Video.ID] = w
+		f.works = append(f.works, w)
+		if st, ok := l.store.Videos[localVideoPath(w.Video)]; ok {
+			plays[w.CreatorID] += st.Plays
+		}
+	}
+	for i := range f.creators {
+		f.creators[i].PlayCount = plays[f.creators[i].ID]
+	}
+	l.following = f
+	return true
 }
 
 func localFollowingHas(kind localSort) bool { return kind == localSortLatest }
@@ -164,6 +344,31 @@ func (a *app) scanLocalCreator(dir string, stats map[string]localStat, files *lo
 	return creator, works
 }
 
+// walkLocalCreators descends through ordinary folders until it finds a
+// folder whose name begins with @: that folder is a creator, and the walk
+// does not look for more creators inside it (its subfolders are 合集).
+func (a *app) walkLocalCreators(dir string, stats map[string]localStat, files *localFileServer,
+	visit func(localCreator, []localWork)) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	sortLocalEntries(entries)
+	for _, ent := range entries {
+		name := ent.Name()
+		if !ent.IsDir() || localSkipName(name, true) {
+			continue
+		}
+		p := filepath.Join(dir, name)
+		if strings.HasPrefix(name, "@") {
+			c, ws := a.scanLocalCreator(p, stats, files)
+			visit(c, ws)
+			continue
+		}
+		a.walkLocalCreators(p, stats, files, visit)
+	}
+}
+
 func (a *app) localWalkRemoteCollection(svc localOpenListService, lib tvbox.RemoteLibrary, dir, collection, creatorID, creatorName string,
 	out *[]localWork, updated *time.Time, depth int) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -224,6 +429,35 @@ func (a *app) scanRemoteCreator(cfg localOpenList, svc localOpenListService, cre
 	return creator, works
 }
 
+// walkRemoteCreators is walkLocalCreators for an OpenList library: nested
+// non-@ folders are searched too, and an @ folder ends that branch as a
+// creator whose direct subfolders are 合集.
+func (a *app) walkRemoteCreators(cfg localOpenList, svc localOpenListService, lib tvbox.RemoteLibrary,
+	dir string, seen map[string]bool, visit func(localCreator, []localWork)) {
+	if seen[dir] {
+		return
+	}
+	seen[dir] = true
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	entries, err := svc.BrowseRemote(ctx, lib, dir)
+	cancel()
+	if err != nil {
+		log.Printf("local openlist: browse %s %q: %v", cfg.displayName(), dir, err)
+		return
+	}
+	for _, e := range entries {
+		if !e.IsDir {
+			continue
+		}
+		if strings.HasPrefix(e.Name, "@") {
+			c, ws := a.scanRemoteCreator(cfg, svc, e.Path)
+			visit(c, ws)
+			continue
+		}
+		a.walkRemoteCreators(cfg, svc, lib, e.Path, seen, visit)
+	}
+}
+
 func (a *app) buildLocalFollowing() localFollowing {
 	l := &a.lv
 	stats := cloneLocalStats(l.store.Videos)
@@ -274,19 +508,9 @@ func (a *app) buildLocalFollowing() localFollowing {
 			continue
 		}
 		addFolder(localFolderVideo(root))
-		entries, err := os.ReadDir(root)
-		if err != nil {
-			log.Printf("local: read %s: %v", root, err)
-			continue
-		}
-		sortLocalEntries(entries)
-		for _, ent := range entries {
-			if !ent.IsDir() || localSkipName(ent.Name(), true) || !strings.HasPrefix(ent.Name(), "@") {
-				continue
-			}
-			c, ws := a.scanLocalCreator(filepath.Join(root, ent.Name()), stats, files)
+		a.walkLocalCreators(root, stats, files, func(c localCreator, ws []localWork) {
 			addCreator(c, ws)
-		}
+		})
 	}
 	for _, cfg := range openLists {
 		lib := cfg.remoteLibrary()
@@ -298,20 +522,10 @@ func (a *app) buildLocalFollowing() localFollowing {
 			continue
 		}
 		addFolder(openListLibVideo(cfg.ID, cfg.displayName()))
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		entries, err := svc.BrowseRemote(ctx, lib, "")
-		cancel()
-		if err != nil {
-			log.Printf("local openlist: browse %s: %v", cfg.displayName(), err)
-			continue
-		}
-		for _, e := range entries {
-			if !e.IsDir || !strings.HasPrefix(e.Name, "@") {
-				continue
-			}
-			c, ws := a.scanRemoteCreator(cfg, svc, e.Path)
+		seen := map[string]bool{}
+		a.walkRemoteCreators(cfg, svc, lib, "", seen, func(c localCreator, ws []localWork) {
 			addCreator(c, ws)
-		}
+		})
 	}
 	return out
 }
@@ -381,32 +595,52 @@ func (a *app) refreshLocalFollowingPages() {
 	}
 }
 
-func (a *app) loadLocalFollowing() {
+func (a *app) startLocalFollowing(force bool) {
 	l := &a.lv
-	if l.following.loading {
+	if l.following.loading && !force {
 		return
 	}
-	l.following.loading = true
-	l.following.err = ""
 	gen := l.following.gen + 1
-	l.following.gen = gen
+	if force {
+		l.following = localFollowing{gen: gen, loading: true}
+	} else {
+		l.following.gen = gen
+		l.following.loading = true
+		l.following.err = ""
+	}
 	go func() {
 		f := a.buildLocalFollowing()
 		a.post(func() {
 			if l.following.gen != gen {
 				return
 			}
+			f.gen = gen
 			f.loading = false
 			l.following = f
+			a.saveLocalFollowing(f)
 			a.refreshLocalFollowingPages()
 		})
 	}()
 }
 
-func (a *app) invalidateLocalFollowing() {
+func (a *app) loadLocalFollowing() { a.startLocalFollowing(false) }
+
+// refreshLocalFollowing discards the cached scan (including the persisted
+// copy) and scans every configured local folder and OpenList connection
+// again.
+func (a *app) refreshLocalFollowing() {
+	a.startLocalFollowing(true)
+	a.refreshLocalFollowingPages()
+}
+
+func (a *app) resetLocalFollowing() {
 	l := &a.lv
 	l.following.gen++
 	l.following = localFollowing{}
+}
+
+func (a *app) invalidateLocalFollowing() {
+	a.resetLocalFollowing()
 	a.refreshLocalFollowingPages()
 }
 
