@@ -48,6 +48,7 @@ func init() {
 		"查看 TA 的作品":         "View their posts",
 		"当前筛选下没有作品":         "No videos match the current filter",
 		"还没有合集":             "No collections yet",
+		"合集数":               "Collections",
 		"正在刷新本地与 OpenList…": "Refreshing local videos and OpenList…",
 		"%d 个作品 · 播放 %d 次":  "%d videos · played %d times",
 	}

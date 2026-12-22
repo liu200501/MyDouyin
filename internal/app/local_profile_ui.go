@@ -36,7 +36,7 @@ func (a *app) localCreatorHeader(c *ui.Context, p *page) {
 			ui.Row(c).Gap(18).AlignItems(ui.Baseline).Children(func() {
 				for _, kv := range [][2]string{
 					{"作品", fmt.Sprint(cr.WorkCount)},
-					{"合集", fmt.Sprint(len(cr.Collections))},
+					{"合集数", fmt.Sprint(len(cr.Collections))},
 					{"播放", fmt.Sprint(cr.PlayCount)},
 				} {
 					ui.Row(c).Gap(4).AlignItems(ui.Baseline).Children(func() {
