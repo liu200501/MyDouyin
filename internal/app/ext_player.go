@@ -451,17 +451,20 @@ func (a *app) playLocalOrExternal(p *page, i int) {
 		return
 	}
 	if !a.ext.localDefault || !isLocalVideo(p.list[i].v) || isOpenListLocal(p.list[i].v) {
+		a.autoOpenLocalWorksPanel(p.list[i].v)
 		a.play(p, i)
 		return
 	}
 	path := strings.TrimSpace(localVideoPath(p.list[i].v))
 	if path == "" {
+		a.autoOpenLocalWorksPanel(p.list[i].v)
 		a.play(p, i)
 		return
 	}
 	pl, ok := a.extPlayer()
 	if !ok {
 		a.toast = "未找到外部播放器，已回退内置播放"
+		a.autoOpenLocalWorksPanel(p.list[i].v)
 		a.play(p, i)
 		return
 	}
@@ -471,6 +474,7 @@ func (a *app) playLocalOrExternal(p *page, i int) {
 	}
 	if err := launch(pl, path, slices.Clone(pl.Args)); err != nil {
 		a.toast = "启动外部播放器失败，已回退内置播放：" + err.Error()
+		a.autoOpenLocalWorksPanel(p.list[i].v)
 		a.play(p, i)
 		return
 	}

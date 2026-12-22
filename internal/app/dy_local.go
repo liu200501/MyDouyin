@@ -165,6 +165,7 @@ func (f localFilter) keeps(st localStat) bool {
 type localWorksPanel struct {
 	open      bool
 	creatorID string
+	hidden    bool // user closed the panel for the current playback session
 	list      ui.ListState
 }
 

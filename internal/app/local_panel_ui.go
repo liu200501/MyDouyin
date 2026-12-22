@@ -12,13 +12,42 @@ func (a *app) toggleLocalWorksPanel(creatorID string) {
 	l := &a.lv
 	if l.panel.open && l.panel.creatorID == creatorID {
 		l.panel.open = false
+		l.panel.hidden = true
 		return
 	}
+	l.panel.hidden = false
 	l.panel.open, l.panel.creatorID = true, creatorID
 	l.panel.list = ui.ListState{}
 }
 
-func (a *app) closeLocalWorksPanel() { a.lv.panel.open = false }
+func (a *app) closeLocalWorksPanel() {
+	a.lv.panel.open = false
+	a.lv.panel.hidden = false
+}
+
+func (a *app) dismissLocalWorksPanel() {
+	a.lv.panel.open = false
+	a.lv.panel.hidden = true
+}
+
+func (a *app) autoOpenLocalWorksPanel(v dy.Video) {
+	l := &a.lv
+	if l.panel.hidden {
+		return
+	}
+	w, ok := l.following.workIndex[v.ID]
+	if !ok || w.CreatorID == "" {
+		return
+	}
+	if _, ok := a.localCreatorByID(w.CreatorID); !ok {
+		return
+	}
+	if l.panel.open && l.panel.creatorID == w.CreatorID {
+		return
+	}
+	l.panel.open, l.panel.creatorID = true, w.CreatorID
+	l.panel.list = ui.ListState{}
+}
 
 func (a *app) localWorksPanelView(c *ui.Context, p *page, panelW float32) {
 	l := &a.lv
@@ -31,11 +60,16 @@ func (a *app) localWorksPanelView(c *ui.Context, p *page, panelW float32) {
 		Background(pal.raised), panelW)
 	panel.Border(1, pal.cardBorder)
 	panel.Children(func() {
-		ui.Row(c.Key("local-panel-tabs")).Padding(10, 12, 0, 12).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, tl("TA的作品")).FontSize(14).FontWeight(700).TextColor(pal.strong)
+		ui.Row(c.Key("local-panel-tabs")).Padding(10, 8, 6, 14).Gap(16).AlignItems(ui.Center).Children(func() {
+			ui.Column(c).Gap(4).AlignItems(ui.Start).Children(func() {
+				ui.Text(c, tl("TA的作品")).FontSize(13.5).FontWeight(700).TextColor(pal.strong)
+				ui.Box(c).Width(14).Height(2).Radius(1).Background(pal.accent)
+			})
+			ui.Text(c, tl("评论")).FontSize(13.5).FontWeight(500).TextColor(pal.muted)
+			ui.Text(c, tl("相关推荐")).FontSize(13.5).FontWeight(500).TextColor(pal.muted)
 			ui.Box(c).Grow(1)
 			if iconButton(c.Key("local-panel-close"), iconClose, 15, pal.muted, "关闭").Clicked() {
-				a.closeLocalWorksPanel()
+				a.dismissLocalWorksPanel()
 			}
 		})
 		ui.Row(c.Key("local-panel-head")).Padding(10, 12, 12, 12).Gap(10).AlignItems(ui.Center).Children(func() {
