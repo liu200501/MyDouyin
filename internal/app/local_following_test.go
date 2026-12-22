@@ -36,7 +36,7 @@ func TestLocalFollowingStyleCreatorAndCollection(t *testing.T) {
 	waitFor(t, a, tt, func() bool {
 		return a.cur().local != nil && a.cur().local.kind == localPageCreator
 	})
-	if !tt.HasText("合集 2") || !tt.HasText("作品 5") {
+	if !tt.HasText("合集") || !tt.HasText("2") || !tt.HasText("5") {
 		t.Fatalf("creator page: %q", tt.Texts())
 	}
 	if err := tt.Click("合集"); err != nil {

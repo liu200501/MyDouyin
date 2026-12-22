@@ -2039,9 +2039,18 @@ func (a *app) cardByline(c *ui.Context, p *page, v dy.Video, size float32, weigh
 // in two lines, and its author and day.
 func (a *app) card(c *ui.Context, p *page, i int, s *slot, viewport ui.Element) ui.Element {
 	v := s.v
+	local := isLocalVideo(v)
+	if local {
+		if w, ok := a.localWorkOf(v.ID); ok {
+			v.Author = w.CreatorName
+			v.Created = w.Mod
+		}
+	}
 	b := ui.ButtonBase(c).Column().AlignItems(ui.Stretch).Justify(ui.Start).Gap(8).FocusRing(false).Label(tl(v.Desc))
 	openInTab := func(bg bool) { a.browserOpenDouyinVideoTab(a.mode, v, bg) }
-	a.browserDyCardMenu(b, p, s, v.Cover, openInTab)
+	if !local {
+		a.browserDyCardMenu(b, p, s, v.Cover, openInTab)
+	}
 	previewing := a.previews(p, i) && s.vp != nil
 	b.Children(func() {
 		cover := ui.Box(c).AspectRatio(p.covers.ratio()).Radius(10).Clip().Background(pal.well)
@@ -2050,7 +2059,11 @@ func (a *app) card(c *ui.Context, p *page, i int, s *slot, viewport ui.Element) 
 			cover.Background(ui.Color{}) // AVPlayerLayer sits behind the card.
 		}
 		cover.Children(func() {
-			if bmp := a.img.getSized(a.cardCover(p, v), coverEdge); bmp != nil && !pictureReady {
+			coverURL := a.cardCover(p, v)
+			if local && !isOpenListLocal(v) {
+				coverURL = localThumbURL(localVideoPath(v))
+			}
+			if bmp := a.img.getSized(coverURL, coverEdge); bmp != nil && !pictureReady {
 				ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover).Transition(coverFadeFor(bmp))
 			}
 			if previewing {
@@ -2062,8 +2075,10 @@ func (a *app) card(c *ui.Context, p *page, i int, s *slot, viewport ui.Element) 
 			if b.Hovered() {
 				ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Background(ui.RGBA(255, 255, 255, 0.06))
 			}
-			a.dislikeButton(c, p, i, b.Hovered())
-			if v.Live != nil {
+			if !local {
+				a.dislikeButton(c, p, i, b.Hovered())
+			}
+			if v.Live != nil && !local {
 				liveBadge(c)
 			} else if p.authorID != "" && v.Pinned {
 				ui.Row(c).Absolute().Top(8).Left(8).Height(20).PaddingX(8).Radius(5).AlignItems(ui.Center).Background(ui.Hex("#f9cc66")).Children(func() {
@@ -2074,20 +2089,22 @@ func (a *app) card(c *ui.Context, p *page, i int, s *slot, viewport ui.Element) 
 					ui.Text(c, tl(fmt.Sprintf("第 %d 集", v.Mix.Episode))).FontSize(11).FontWeight(600).TextColor(white)
 				})
 			}
-			ui.Row(c).Absolute().Left(0).Right(0).Bottom(0).Padding(18, 10, 7, 10).AlignItems(ui.Center).
-				Gradient(ui.RGBA(0, 0, 0, 0), ui.RGBA(0, 0, 0, 0.55), 180).Children(func() {
-				if v.Live != nil {
-					if v.Live.Viewers != "" {
-						ui.Text(c, tl(v.Live.Viewers+" 人在看")).FontSize(12).FontWeight(500).TextColor(white)
-					} else {
-						ui.Text(c, tl("直播")).FontSize(12).FontWeight(500).TextColor(white)
+			if !local {
+				ui.Row(c).Absolute().Left(0).Right(0).Bottom(0).Padding(18, 10, 7, 10).AlignItems(ui.Center).
+					Gradient(ui.RGBA(0, 0, 0, 0), ui.RGBA(0, 0, 0, 0.55), 180).Children(func() {
+					if v.Live != nil {
+						if v.Live.Viewers != "" {
+							ui.Text(c, tl(v.Live.Viewers+" 人在看")).FontSize(12).FontWeight(500).TextColor(white)
+						} else {
+							ui.Text(c, tl("直播")).FontSize(12).FontWeight(500).TextColor(white)
+						}
+						return
 					}
-					return
-				}
-				ui.Icon(c, iconHeart).Size(13, 13).TextColor(white)
-				ui.Text(c, tl(count(v.Likes))).FontSize(12).FontWeight(500).TextColor(white).Margin(0, 0, 0, 4).Grow(1)
-				ui.Text(c, tl(lengthLabel(v))).FontSize(12).FontWeight(500).TextColor(white)
-			})
+					ui.Icon(c, iconHeart).Size(13, 13).TextColor(white)
+					ui.Text(c, tl(count(v.Likes))).FontSize(12).FontWeight(500).TextColor(white).Margin(0, 0, 0, 4).Grow(1)
+					ui.Text(c, tl(lengthLabel(v))).FontSize(12).FontWeight(500).TextColor(white)
+				})
+			}
 		})
 		title := ui.Text(c, tl(v.Desc)).FontSize(14).TextColor(pal.text).MaxLines(2)
 		if b.Hovered() {
@@ -2095,12 +2112,16 @@ func (a *app) card(c *ui.Context, p *page, i int, s *slot, viewport ui.Element) 
 		}
 		a.cardByline(c, p, v, 12, 0, pal.faint, pal.strong)
 	})
-	if b.Hovered() {
+	if b.Hovered() && !local {
 		a.img.get(v.Poster) // what the stage shows until the video does, there as it is clicked
 		a.hoverPick(c, p, i)
 	}
-	if b.Clicked() && !a.browserHandleCardClick(b, openInTab) {
-		a.play(p, i)
+	if b.Clicked() {
+		if local {
+			a.playLocalOrExternal(p, i)
+		} else if !a.browserHandleCardClick(b, openInTab) {
+			a.play(p, i)
+		}
 	}
 	return b
 }

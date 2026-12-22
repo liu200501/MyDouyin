@@ -70,7 +70,11 @@ type StreamOptions struct {
 	// SplitMP4Audio opts a Windows VOD into separate audio playback for
 	// recognized progressive AAC MP4s (#33), encrypted (CENC) ones too (#223).
 	SplitMP4Audio bool
-	preloadHead   bool // a background MP4 probe must not download past its cached prefix
+	// BoundedPreflight asks for a bounded initial range instead of
+	// "bytes=N-": some netdisk relays (AList encrypted storage) never answer
+	// an open-ended range, while bounded ranges stream immediately.
+	BoundedPreflight bool
+	preloadHead      bool // a background MP4 probe must not download past its cached prefix
 	// SourceReader uses the Windows file decoder for a VOD that Media Engine rejects.
 	SourceReader bool
 	// ManualReaderFallback leaves the retry to a caller that also manages
@@ -2169,7 +2173,7 @@ func (p *streamProxy) registerAt(ctx context.Context, host, source string, opts 
 			// after detecting TS or FLV. A one-byte range prevents both.
 			setRange := func(from int64) {
 				if !candWantManifest {
-					if vod && opts.preloadHead {
+					if vod && (opts.preloadHead || opts.BoundedPreflight) {
 						req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", from, from+vodHeadCacheSize-1))
 					} else if vod {
 						req.Header.Set("Range", fmt.Sprintf("bytes=%d-", from))

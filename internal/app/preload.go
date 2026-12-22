@@ -221,6 +221,9 @@ func (a *app) vodOptionsFunc() func(dy.Video) media.StreamOptions {
 		opts := video(v)
 		opts.SplitMP4Audio = split && v.Live == nil && !v.IsAlbum()
 		opts.Loudness, opts.LoudnessNorm = v.Loudness, loudnessNormNow.Load()
+		if isOpenListLocal(v) {
+			opts.BoundedPreflight = true
+		}
 		return opts
 	}
 }
