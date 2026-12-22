@@ -2987,8 +2987,8 @@ func (a *app) caption(c *ui.Context, p *page, s *slot, stageH, alpha float32, ac
 	}
 	hovered := false
 	col.Children(func() {
-		if len(s.v.Recommenders) > 0 && !compact {
-			a.friendRecommendPill(c, p, s.v.Recommenders, &hovered)
+		if recs := a.videoRecommenders(s.v); len(recs) > 0 && !compact {
+			a.friendRecommendPill(c, p, recs, &hovered)
 		}
 		if s.coCreatorsOpen && len(s.v.CoCreators) > 0 {
 			hovered = a.coCreatorList(c, p, s.v) || hovered
@@ -3096,6 +3096,18 @@ func (a *app) caption(c *ui.Context, p *page, s *slot, stageH, alpha float32, ac
 		}
 	})
 	return hovered
+}
+
+// videoRecommenders are the friends Douyin names as recommending v, or the
+// signed-in account itself when the user recommended it to friends.
+func (a *app) videoRecommenders(v dy.Video) []dy.Recommender {
+	if len(v.Recommenders) > 0 {
+		return v.Recommenders
+	}
+	if v.Recommended && a.me.Name != "" {
+		return []dy.Recommender{{User: a.me}}
+	}
+	return nil
 }
 
 // friendRecommendPill is the official lower-left badge of a video a friend

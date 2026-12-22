@@ -27,4 +27,11 @@ func TestCaptionFriendRecommendPill(t *testing.T) {
 	if len(opened) != 1 || opened[0] != "泪未凉 sec-a" {
 		t.Fatalf("opened %q", opened)
 	}
+	p.list[0].v.Recommenders = nil
+	p.list[0].v.Recommended = true
+	a.me = dy.User{ID: "sec-me", Name: "我自己", Avatar: "https://example.org/me.jpg"}
+	tt.Frame()
+	if !tt.HasText("我自己 推荐") {
+		t.Fatalf("own recommendation pill missing: %q", tt.Texts())
+	}
 }
