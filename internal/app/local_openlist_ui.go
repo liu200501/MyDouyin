@@ -52,7 +52,7 @@ func (a *app) localOLFormSave() {
 	}
 	l.saveOpenLists()
 	l.ol.msg = "已保存，正在重新读取"
-	l.invalidateLocalFollowing()
+	a.invalidateLocalFollowing()
 }
 
 func (a *app) localOLTest() {
@@ -98,7 +98,7 @@ func (a *app) localOLDelete(id string) {
 	}
 	l.saveOpenLists()
 	l.ol.msg = "已移除，正在重新读取"
-	l.invalidateLocalFollowing()
+	a.invalidateLocalFollowing()
 }
 
 func (a *app) localOpenListDialog(c *ui.Context) {

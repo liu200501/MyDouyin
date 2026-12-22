@@ -52,6 +52,7 @@ type localWork struct {
 }
 
 type localFollowing struct {
+	gen       int
 	loading   bool
 	loaded    bool
 	err       string
