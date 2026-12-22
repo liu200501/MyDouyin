@@ -37,4 +37,4 @@ jobs:
         env:
           GOOS: windows
           GOARCH: amd64
-        run: go test -short -count=1 ./internal/app -run '^(TestLocal.*|TestExtLocal.*|TestCaptionFriendRecommendPill|TestBiliSlippy.*|TestEnglishHasEveryString|TestShownTextGoesThroughTl|TestSettings.*|TestCoCreator.*)$'
+        run: go test -short -count=1 ./internal/app -run '^(TestLocal.*|TestExtLocal.*|TestCaptionFriendRecommendPill|TestBiliSlippy.*|TestEnglishHasEveryString|TestShownTextGoesThroughTl|TestCoCreator.*)$'

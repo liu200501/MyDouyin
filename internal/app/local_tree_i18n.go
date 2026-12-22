@@ -13,6 +13,7 @@ func init() {
 		"网盘里的视频不能移到回收站":      "Videos on a cloud drive cannot be moved to the recycle bin",
 		"共 %d 个文件夹 · %d 个视频": "%d folders · %d videos",
 		"共 %d 个文件夹":          "%d folders",
+		"%s 推荐":              "%s recommended",
 	}
 	for zh, en := range entries {
 		if _, ok := enText[zh]; !ok {

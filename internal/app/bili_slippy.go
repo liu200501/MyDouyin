@@ -135,7 +135,7 @@ func (s *biliSlippyWheelState) feed(ev ui.InputEvent) (int, bool) {
 	threshold := float64(slippyWheelStep)
 	if !ev.Precise {
 		threshold = 3
-		if s.events <= 2 {
+		if s.events == 1 {
 			s.lastAction = time.Time{}
 		}
 	}
@@ -298,8 +298,8 @@ func (a *app) biliSlippyOverlay(c *ui.Context, bp *biliPlayer, bounds ui.Rect) {
 		zone.Children(func() {
 			ui.Column(c).Absolute().Left(12).Top(12).Gap(4).PassThrough().Children(func() {
 				ui.Text(c, tl(biliSlippyZoneNames[i])).FontSize(13).FontWeight(700).TextColor(white)
-				ui.Text(c, tl("向上滚动")+" "+biliSlippyBindingLabel(a.biliSlippyBinds[i][0])).FontSize(12).TextColor(white)
-				ui.Text(c, tl("向下滚动")+" "+biliSlippyBindingLabel(a.biliSlippyBinds[i][1])).FontSize(12).TextColor(white)
+				ui.Text(c, tl(tl("向上滚动")+" "+biliSlippyBindingLabel(a.biliSlippyBinds[i][0]))).FontSize(12).TextColor(white)
+				ui.Text(c, tl(tl("向下滚动")+" "+biliSlippyBindingLabel(a.biliSlippyBinds[i][1]))).FontSize(12).TextColor(white)
 			})
 		})
 		x += zw

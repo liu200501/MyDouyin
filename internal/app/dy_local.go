@@ -485,6 +485,9 @@ func (a *app) trashLocal(s *slot) {
 		return
 	}
 	p, path := l.page, localVideoPath(s.v)
+	if cur := a.cur(); cur != nil && cur.local != nil {
+		p = cur
+	}
 	trash := l.trash
 	if trash == nil {
 		trash = mygo.Shell.TrashItem

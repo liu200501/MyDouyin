@@ -120,7 +120,7 @@ func (a *app) localCardFooter(c *ui.Context, s *slot, info localCardInfo) {
 		if !info.folder {
 			label = tl(fmt.Sprintf("播放 %d 次", st.Plays))
 		}
-		ui.Text(c, label).FontSize(12).FontWeight(500).TextColor(white).Grow(1).SingleLine()
+		ui.Text(c, tl(label)).FontSize(12).FontWeight(500).TextColor(white).Grow(1).SingleLine()
 		if st.Liked {
 			ui.Icon(c, iconHeartFill).Size(13, 13).TextColor(vid.accent)
 		}
