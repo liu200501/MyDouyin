@@ -37,4 +37,11 @@ jobs:
         env:
           GOOS: windows
           GOARCH: amd64
-        run: go test -short -count=1 ./internal/app -run '^(TestLocal.*|TestExtLocal.*|TestCaptionFriendRecommendPill|TestBiliSlippy.*|TestEnglishHasEveryString|TestShownTextGoesThroughTl|TestCoCreator.*)$'
+        run: go test -short -count=1 ./internal/app -run '^(TestLocal.*|TestExtLocal.*|TestCaptionFriendRecommendPill|TestBiliSlippy.*|TestEnglishHasEveryString|TestShownTextGoesThroughTl|TestCoCreator.*|TestMine|TestMineBackReturnsToWhereItCameFrom|TestAccountCard|TestDouyinDock.*|TestRootsKeepWhatWasOpen|TestVideoFilter.*|TestSettings$|TestSettingsPreserveUnknownFieldsOnSave)$'
+
+      - name: Repository invariants
+        shell: pwsh
+        env:
+          GOOS: windows
+          GOARCH: amd64
+        run: go test -short -count=1 .
