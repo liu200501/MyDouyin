@@ -58,6 +58,7 @@ var _ = time.Second
 
 func (a *app) localRemotePager(libID, remotePath string, filter localFilter) dy.Pager[dy.Video] {
 	tv := a.ensureTV()
+	cine, hasCine := tv.svc.(tvbox.CineService)
 	lib, ok := a.localOpenListLibrary(libID)
 	stats := cloneLocalStats(a.lv.store.Videos)
 	served := false
@@ -69,9 +70,12 @@ func (a *app) localRemotePager(libID, remotePath string, filter localFilter) dy.
 		if !ok {
 			return nil, fmt.Errorf("tvbox: OpenList library %q not found", libID)
 		}
+		if !hasCine {
+			return nil, fmt.Errorf("tvbox: OpenList service unavailable")
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		entries, err := tv.svc.BrowseRemote(ctx, lib, remotePath)
+		entries, err := cine.BrowseRemote(ctx, lib, remotePath)
 		if err != nil {
 			return nil, err
 		}
@@ -115,7 +119,11 @@ func (a *app) resolveOpenListVideo(id string) (dy.Video, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	res, err := tv.svc.PlayRemote(ctx, lib, filePath)
+	cine, ok := tv.svc.(tvbox.CineService)
+	if !ok {
+		return dy.Video{}, fmt.Errorf("OpenList service unavailable")
+	}
+	res, err := cine.PlayRemote(ctx, lib, filePath)
 	if err != nil {
 		return dy.Video{}, err
 	}

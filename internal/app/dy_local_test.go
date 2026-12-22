@@ -92,9 +92,13 @@ func TestLocalListsVideosOfEveryFolderOnce(t *testing.T) {
 	})
 	var top []string
 	for _, s := range a.cur().list {
-		top = append(top, s.v.Desc)
+		name := s.v.Desc
+		if !isLocalFolderID(s.v.ID) {
+			name = filepath.Base(localVideoPath(s.v))
+		}
+		top = append(top, name)
 	}
-	if !slices.Equal(top, []string{"B.MOV", "a.mp4", "子文件夹"}) && !slices.Equal(top, []string{"子文件夹", "B.MOV", "a.mp4"}) && !slices.Equal(top, []string{"子文件夹", "a.mp4", "B.MOV"}) {
+	if !slices.Equal(top, []string{"子文件夹", "a.mp4", "B.MOV"}) {
 		t.Fatalf("folder listed %q", top)
 	}
 	if folders := reloaded(a).lv.store.Folders; len(folders) != 3 {

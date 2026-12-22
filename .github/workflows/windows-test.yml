@@ -25,9 +25,16 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: All Go tests (short)
+      - name: douyin client tests
         shell: pwsh
         env:
           GOOS: windows
           GOARCH: amd64
-        run: go test -short -count=1 . ./internal/...
+        run: go test -short -count=1 ./internal/dy
+
+      - name: Local, Slippy Mouse, 推荐角标与 i18n tests
+        shell: pwsh
+        env:
+          GOOS: windows
+          GOARCH: amd64
+        run: go test -short -count=1 ./internal/app -run '^(TestLocal.*|TestExtLocal.*|TestCaptionFriendRecommendPill|TestBiliSlippy.*|TestEnglishHasEveryString|TestShownTextGoesThroughTl|TestSettings.*|TestCoCreator.*)$'

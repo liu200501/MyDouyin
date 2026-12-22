@@ -6,7 +6,7 @@ import (
 )
 
 func TestVideosFriendRecommenders(t *testing.T) {
-	raw := `{"aweme_list":[{"aweme_id":"v","video":{"play_addr":{"url_list":["https://example.org/play"]}},
+	raw := `{"aweme_list":[{"aweme_id":"v","video":{"play_addr":{"url_list":["https://example.org/aweme/v1/play?id=a"]}},
 		"friend_recommend_info":{
 			"primary_label_user":{"user":{"nickname":"泪未凉","sec_uid":"sec-a","uid":"1","avatar_thumb":{"url_list":["https://example.org/a.jpg"]}}},
 			"label_user_list":[
