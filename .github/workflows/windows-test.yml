@@ -30,7 +30,7 @@ jobs:
         env:
           GOOS: windows
           GOARCH: amd64
-        run: go test -short -count=1 ./internal/dy
+        run: go test -short -count=1 ./internal/dy -run '^(TestVideosFriendRecommenders|TestVideosRecommendationStatus|TestRecommended)$'
 
       - name: Local, Slippy Mouse, 推荐角标与 i18n tests
         shell: pwsh

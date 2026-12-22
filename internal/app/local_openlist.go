@@ -19,9 +19,11 @@ func (a *app) localOpenListLibraries() []tvbox.RemoteLibrary {
 }
 
 func (a *app) localOpenListLibrary(id string) (tvbox.RemoteLibrary, bool) {
-	libs := a.localOpenListLibraries()
+	var libs []tvbox.RemoteLibrary
 	if a.tv != nil {
 		libs = a.tv.store.LoadState().Libraries
+	} else {
+		libs = a.localOpenListLibraries()
 	}
 	for _, lib := range libs {
 		if lib.ID == id {
