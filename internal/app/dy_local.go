@@ -216,12 +216,12 @@ func (a *app) loadLocalVideos() {
 			}
 		}
 	}
+	l.following = localFollowing{}
+	a.loadLocalFollowingCache()
 	p := &page{title: "本地", grid: true, covers: portraitCovers, local: &localPageState{kind: localPageRoot}}
 	p.restart = func() dy.Pager[dy.Video] { return a.localFollowingPager() }
 	p.next = p.restart()
 	l.page = p
-	l.following = localFollowing{}
-	a.loadLocalFollowingCache()
 	if l.olSvc == nil {
 		l.olSvc = a.localOpenListSvc()
 	}

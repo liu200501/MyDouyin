@@ -152,6 +152,7 @@ func TestLocalFollowingNestedOpenListRefreshAndResolve(t *testing.T) {
 	if !b.lv.following.loaded || len(b.lv.following.creators) != 1 || len(b.lv.following.works) != 2 {
 		t.Fatalf("remote cache not restored: %+v", b.lv.following)
 	}
+	a.lv.page.next = a.lv.page.restart()
 
 	tt := newTester(a)
 	tt.Frame()
