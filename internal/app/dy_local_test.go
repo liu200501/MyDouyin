@@ -494,6 +494,8 @@ func TestLocalCategoryDeleteFirstDoesNotPanic(t *testing.T) {
 
 func clickMoreRail(t *testing.T, a *app, tt *ui.Tester) {
 	t.Helper()
+	tt.Move(1045, 650)
+	tt.Frame()
 	b, ok := tt.Access("本地更多")
 	if !ok {
 		t.Fatal("more rail button not found")
