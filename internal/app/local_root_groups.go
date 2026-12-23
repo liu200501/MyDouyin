@@ -175,15 +175,3 @@ func (a *app) browserLocalRootDirs(c *ui.Context) {
 		})
 	})
 }
-	if collapsed {
-		return
-	}
-	ui.Column(c.Key("local-root-body:" + g.Key)).Gap(10).Children(func() {
-		for _, cr := range g.Creators {
-			a.localFollowingCreatorRow(c, p, cr, groups[cr.ID])
-		}
-		for _, f := range g.Folders {
-			a.localFollowingFolderRow(c, f)
-		}
-	})
-}
