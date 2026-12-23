@@ -5032,6 +5032,17 @@ func (a *app) back() {
 	a.fill()
 }
 
+// mergeResolvedVideo applies a resolve's stream address to a local video
+// without dropping the locally kept cover, rail counts and like/save state:
+// resolveOpenListVideo only returns a minimal dy.Video with the play URL.
+func mergeResolvedVideo(prev, resolved dy.Video) dy.Video {
+	if !isLocalVideo(resolved) {
+		return resolved
+	}
+	prev.PlayURL, prev.StreamHeaders = resolved.PlayURL, resolved.StreamHeaders
+	return prev
+}
+
 func (a *app) prepare(s *slot) {
 	s.gone = false // back in range while still loading: keep what arrives
 	if s.loading || s.opened() || s.err != nil {
@@ -5059,17 +5070,6 @@ func (a *app) prepare(s *slot) {
 		}()
 		return
 	}
-
-// mergeResolvedVideo applies a resolve's stream address to a local video
-// without dropping the locally kept cover, rail counts and like/save state:
-// resolveOpenListVideo only returns a minimal dy.Video with the play URL.
-func mergeResolvedVideo(prev, resolved dy.Video) dy.Video {
-	if !isLocalVideo(resolved) {
-		return resolved
-	}
-	prev.PlayURL, prev.StreamHeaders = resolved.PlayURL, resolved.StreamHeaders
-	return prev
-}
 	if s.v.IsAlbum() {
 		a.prepareAlbum(ctx, s)
 		return
