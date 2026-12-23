@@ -191,7 +191,7 @@ type localVideos struct {
 	sort       localSort
 	page       *page // 本地 in the dock
 	filter     localFilter
-	collapsed  map[string]bool // root groups folded on 本地's home
+	activeRoot string // selected root group key on 本地's home
 	counted    *slot // whose play was counted last: another plays before it counts again
 	picking    bool  // the folder dialog is open
 	files      localFileServer
@@ -696,6 +696,15 @@ func (a *app) localHeader(c *ui.Context) {
 			}
 		})
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			if p.local.kind == localPageRoot {
+				if sel, ok := a.selectedRootGroup(a.localRootGroups()); ok {
+					ui.Box(c.Key("local-active-root")).Padding(4, 12).Radius(6).
+						Background(pal.accent.Alpha(0.16)).Center().Children(func() {
+						ui.Text(c, tl(sel.Short)).FontSize(13).FontWeight(700).
+							TextColor(pal.accent).SingleLine()
+					})
+				}
+			}
 			if p.local.kind == localPageRoot {
 				cur := onOff(l.sort == localSortLatest, "最新发布", "综合排序")
 				if trSelect(c.Key("local-following-sort"), &cur, []string{"综合排序", "最新发布"}).

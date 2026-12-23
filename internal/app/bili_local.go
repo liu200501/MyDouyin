@@ -39,37 +39,38 @@ func (a *app) biliLocalView(c *ui.Context, b *biliApp) {
 		avail := w - a.pageLeft()
 		inset := biliFeedMargin(avail)
 		cols, spec := biliGridForWidth(avail, a.biliDensity("local"), 0)
-		for _, g := range roots {
-			if l.collapsed[g.Key] {
-				continue
+		sel, _ := a.selectedRootGroup(roots)
+		if !a.browserLocalRootsVisible() {
+			for _, g := range roots {
+				a.localRootDirRow(c, g, sel.Key == g.Key)
 			}
-			var items []bili.Video
-			var originals []dy.Video
-			for _, cr := range g.Creators {
-				vs, _ := a.localCreatorPager(cr.ID, "")()
-				for _, v := range vs {
-					items = append(items, a.biliLocalVideo(v))
-					originals = append(originals, v)
-				}
+		}
+		var items []bili.Video
+		var originals []dy.Video
+		for _, cr := range sel.Creators {
+			vs, _ := a.localCreatorPager(cr.ID, "")()
+			for _, v := range vs {
+				items = append(items, a.biliLocalVideo(v))
+				originals = append(originals, v)
 			}
-			for i := 0; i < len(items); i += cols {
-				row := i
-				ui.Row(c).Padding(0, inset+barGutter, spec.rowGap, inset).Gap(spec.gap).
-					AlignItems(ui.Start).Children(func() {
-					for j := range cols {
-						k := row + j
-						if k >= len(items) {
-							ui.Box(c).Grow(1).Basis(0).MinWidth(0)
-							continue
-						}
-						v, orig := items[k], originals[k]
-						video, source := v, orig
-						a.biliVideoCardWithOpen(c.Key(fmt.Sprintf("bili-local:%s", video.BVID)), b, video, spec, func() {
-							a.biliOpenLocalVideo(source)
-						}).Grow(1).Basis(0).MinWidth(0)
+		}
+		for i := 0; i < len(items); i += cols {
+			row := i
+			ui.Row(c).Padding(0, inset+barGutter, spec.rowGap, inset).Gap(spec.gap).
+				AlignItems(ui.Start).Children(func() {
+				for j := range cols {
+					k := row + j
+					if k >= len(items) {
+						ui.Box(c).Grow(1).Basis(0).MinWidth(0)
+						continue
 					}
-				})
-			}
+					v, orig := items[k], originals[k]
+					video, source := v, orig
+					a.biliVideoCardWithOpen(c.Key(fmt.Sprintf("bili-local:%s", video.BVID)), b, video, spec, func() {
+						a.biliOpenLocalVideo(source)
+					}).Grow(1).Basis(0).MinWidth(0)
+				}
+			})
 		}
 	})
 }

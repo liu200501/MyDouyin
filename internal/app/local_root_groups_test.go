@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-func TestLocalHomeGroupsByRootAndCollapses(t *testing.T) {
+func TestLocalHomeSelectsOneRootGroup(t *testing.T) {
 	a, home := localApp(t)
 	rootA := filepath.Join(home, "a")
 	rootB := filepath.Join(home, "b")
@@ -22,33 +22,26 @@ func TestLocalHomeGroupsByRootAndCollapses(t *testing.T) {
 			len(a.lv.following.creators) == 2 && len(a.lv.page.list) == 2
 	})
 	gs := a.localRootGroups()
-	if len(gs) != 2 || gs[0].Title != filepath.Base(rootA) || gs[1].Title != filepath.Base(rootB) {
+	if len(gs) != 2 || gs[0].Short != filepath.Base(rootA) || gs[1].Short != filepath.Base(rootB) {
 		t.Fatalf("root groups = %+v", gs)
 	}
 	if len(gs[0].Creators) != 1 || gs[0].Creators[0].Name != "甲" ||
 		len(gs[1].Creators) != 1 || gs[1].Creators[0].Name != "乙" {
 		t.Fatalf("group creators = %+v, %+v", gs[0].Creators, gs[1].Creators)
 	}
-	if !tt.HasText("作品一") || !tt.HasText("作品二") {
-		t.Fatalf("both roots' works should show: %q", tt.Texts())
+	if !tt.HasText("作品一") || tt.HasText("作品二") {
+		t.Fatalf("only the selected root's works should show: %q", tt.Texts())
 	}
-	if err := tt.Click("折叠或展开 " + filepath.Base(rootA)); err != nil {
+	if err := tt.Click(filepath.Base(rootB)); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
 	tt.Frame()
-	if !a.lv.collapsed["local:"+rootA] {
-		t.Fatal("root A was not collapsed")
+	if a.lv.activeRoot != "local:"+rootB || tt.HasText("作品一") || !tt.HasText("作品二") {
+		t.Fatalf("selecting root B failed: active=%q texts=%q", a.lv.activeRoot, tt.Texts())
 	}
-	if tt.HasText("作品一") || !tt.HasText("作品二") {
-		t.Fatalf("collapsed root A still shows its works: %q", tt.Texts())
-	}
-	if err := tt.Click("折叠或展开 " + filepath.Base(rootA)); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	if !tt.HasText("作品一") {
-		t.Fatal("expanding root A did not bring its works back")
+	if !tt.HasText(filepath.Base(rootB)) {
+		t.Fatalf("selected group name missing from the header: %q", tt.Texts())
 	}
 }
 
@@ -87,20 +80,19 @@ func TestLocalRootsInSideTabBar(t *testing.T) {
 		return a.browserActiveTab() == dy && a.cur() != nil && a.cur().local != nil &&
 			a.cur().local.kind == localPageRoot && a.lv.following.loaded && len(a.lv.page.list) == 1
 	})
-	if !tt.HasText("根目录 · library") || !tt.HasText("作品一") {
+	if !tt.HasText("library") || !tt.HasText("作品一") {
 		t.Fatalf("side root directory and works should show: %q", tt.Texts())
 	}
-	if err := tt.Click("折叠或展开 library"); err != nil {
+	if err := tt.Click("library"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	tt.Frame()
-	if !a.lv.collapsed["local:"+root] || tt.HasText("作品一") {
-		t.Fatalf("side directory did not fold the root: %q", tt.Texts())
+	if a.lv.activeRoot != "local:"+root || !tt.HasText("作品一") {
+		t.Fatalf("side directory did not select the root: active=%q", a.lv.activeRoot)
 	}
 	a.openModeBrowserTab(modeBili, false)
 	tt.Frame()
-	if tt.HasText("根目录 · library") {
-		t.Fatalf("root directory should only show on the local tab: %q", tt.Texts())
+	if a.browserLocalRootsVisible() {
+		t.Fatal("root directory should only show on the local tab")
 	}
 }

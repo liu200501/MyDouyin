@@ -55,17 +55,13 @@ func (a *app) localFollowingView(c *ui.Context, p *page) {
 		}
 		// In browser tab mode the root directory lives in the lower half of the
 		// side tab bar; classic mode keeps it above these rows.
+		sel, _ := a.selectedRootGroup(roots)
 		if !a.browserLocalRootsVisible() {
 			for _, g := range roots {
-				a.localRootDirRow(c, g)
+				a.localRootDirRow(c, g, sel.Key == g.Key)
 			}
 		}
-		for _, g := range roots {
-			if l.collapsed[g.Key] {
-				continue
-			}
-			a.localRootGroupBody(c, p, g, groups)
-		}
+		a.localRootGroupBody(c, p, sel, groups)
 	})
 }
 

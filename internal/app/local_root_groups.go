@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	pathpkg "path"
 	"path/filepath"
 	"strings"
 
@@ -13,8 +14,8 @@ import (
 // OpenList library's root path), with the creators and folder entries under it.
 type localRootGroup struct {
 	Key      string
-	Title    string
-	Sub      string
+	Short    string // last folder name only, shown in the directory and header
+	Sub      string // full path, for tooltips
 	Creators []localCreator
 	Folders  []dy.Video
 }
@@ -27,18 +28,29 @@ func isInsideLocalRoot(root, p string) bool {
 	return p == root || strings.HasPrefix(p, root+string(filepath.Separator))
 }
 
+func localRootShort(remote bool, p string) string {
+	p = strings.TrimRight(strings.TrimSpace(p), "/\\")
+	if p == "" {
+		return ""
+	}
+	if remote {
+		return pathpkg.Base(strings.TrimRight(p, "/"))
+	}
+	return filepath.Base(p)
+}
+
 // localRootGroups groups 本地's home by configured root directory, in config
-// order, so each root can be folded independently.
+// order. Only one group is shown at a time, selected by a.lv.activeRoot.
 func (a *app) localRootGroups() []localRootGroup {
 	l := &a.lv
 	var groups []localRootGroup
 	idx := map[string]int{}
-	add := func(key, title, sub string) int {
+	add := func(key, short, sub string) int {
 		if i, ok := idx[key]; ok {
 			return i
 		}
 		idx[key] = len(groups)
-		groups = append(groups, localRootGroup{Key: key, Title: title, Sub: sub})
+		groups = append(groups, localRootGroup{Key: key, Short: short, Sub: sub})
 		return len(groups) - 1
 	}
 	localRootOf := func(p string) string {
@@ -60,14 +72,14 @@ func (a *app) localRootGroups() []localRootGroup {
 		return ""
 	}
 	for _, f := range l.store.Folders {
-		add("local:"+f, filepath.Base(f), f)
+		add("local:"+f, localRootShort(false, f), f)
 	}
 	for _, o := range l.openLists {
-		title := o.displayName()
-		if sub := strings.TrimSpace(o.RootPath); sub != "" {
-			title += " · " + sub
+		short := localRootShort(true, o.RootPath)
+		if short == "" {
+			short = o.displayName()
 		}
-		add("ol:"+o.ID, title, o.BaseURL)
+		add("ol:"+o.ID, short, o.RootPath)
 	}
 	for _, cr := range a.localDisplayCreators() {
 		if i, ok := idx[rootKey(cr.LibID, cr.Path)]; ok {
@@ -92,28 +104,44 @@ func (a *app) localRootGroups() []localRootGroup {
 	return groups
 }
 
-// localRootDirRow is the foldable directory entry for one root. It renders in
-// the lower half of the side tab bar in browser mode, and above the rows in
-// classic single-surface mode.
-func (a *app) localRootDirRow(c *ui.Context, g localRootGroup) {
-	l := &a.lv
-	collapsed := l.collapsed[g.Key]
-	head := ui.ButtonBase(c.Key("local-root-head:" + g.Key)).Row().Height(44).Gap(8).
-		AlignItems(ui.Center).FocusRing(false).Label(tl("折叠或展开 " + g.Title))
-	head.Children(func() {
-		ui.Icon(c, onOff(collapsed, iconNext, iconChevronDown)).Size(14, 14).TextColor(pal.muted)
-		ui.Text(c, tl("根目录 · " + g.Title)).FontSize(14.5).FontWeight(700).TextColor(pal.strong).SingleLine()
-		ui.Text(c, fmt.Sprintf("%d", len(g.Creators)+len(g.Folders))).FontSize(12).TextColor(pal.faint)
-		ui.Box(c).Grow(1)
-		if g.Sub != "" {
-			ui.Text(c, tl(g.Sub)).FontSize(11.5).TextColor(pal.faint).Shrink(1).MinWidth(0).SingleLine()
+// selectedRootGroup returns the single active root group, defaulting to the
+// first configured one.
+func (a *app) selectedRootGroup(groups []localRootGroup) (localRootGroup, bool) {
+	if len(groups) == 0 {
+		return localRootGroup{}, false
+	}
+	for _, g := range groups {
+		if a.lv.activeRoot == g.Key {
+			return g, true
 		}
+	}
+	return groups[0], true
+}
+
+func (a *app) selectRootGroup(key string) {
+	if a.lv.activeRoot != key {
+		a.lv.activeRoot = key
+	}
+}
+
+// localRootDirRow is the single-select directory entry for one root. It shows
+// only the last folder name, highlighted for the active group.
+func (a *app) localRootDirRow(c *ui.Context, g localRootGroup, active bool) {
+	head := ui.ButtonBase(c.Key("local-root-head:" + g.Key)).Row().Height(44).Gap(8).
+		Padding(0, 10).AlignItems(ui.Center).FocusRing(false).
+		Label(tl(g.Short)).Tooltip(tl(g.Sub))
+	if active {
+		head.Background(pal.accent.Alpha(0.16))
+	} else if head.Hovered() {
+		head.Background(pal.hover)
+	}
+	head.Children(func() {
+		ui.Text(c, tl(g.Short)).FontSize(14.5).FontWeight(700).
+			TextColor(onOff(active, pal.accent, pal.strong)).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+		ui.Text(c, fmt.Sprintf("%d", len(g.Creators)+len(g.Folders))).FontSize(12).TextColor(pal.faint)
 	})
 	if head.Clicked() {
-		if l.collapsed == nil {
-			l.collapsed = map[string]bool{}
-		}
-		l.collapsed[g.Key] = !collapsed
+		a.selectRootGroup(g.Key)
 	}
 }
 
@@ -128,27 +156,24 @@ func (a *app) localRootGroupBody(c *ui.Context, p *page, g localRootGroup, group
 	})
 }
 
-// localRootSideDir is the compact directory row in the side tab bar.
-func (a *app) localRootSideDir(c *ui.Context, g localRootGroup) {
-	l := &a.lv
-	collapsed := l.collapsed[g.Key]
+// localRootSideDir is the compact single-select row in the side tab bar.
+func (a *app) localRootSideDir(c *ui.Context, g localRootGroup, active bool) {
 	row := ui.ButtonBase(c.Key("browser-root-dir:" + g.Key)).Row().Height(34).
 		Padding(0, 8).Gap(6).Radius(8).AlignItems(ui.Center).FocusRing(false).
-		Label(tl("折叠或展开 " + g.Title)).Tooltip(tl("根目录 · " + g.Title))
-	if row.Hovered() {
+		Label(tl(g.Short)).Tooltip(tl(g.Sub))
+	switch {
+	case active:
+		row.Background(pal.accent.Alpha(0.18))
+	case row.Hovered():
 		row.Background(pal.hover)
 	}
 	row.Children(func() {
-		ui.Icon(c, onOff(collapsed, iconNext, iconChevronDown)).Size(12, 12).TextColor(pal.muted).Shrink(0)
-		ui.Text(c, tl("根目录 · " + g.Title)).FontSize(12).FontWeight(600).
-			TextColor(pal.strong).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+		ui.Text(c, tl(g.Short)).FontSize(12.5).FontWeight(onOff(active, 700, 500)).
+			TextColor(onOff(active, pal.accent, pal.strong)).SingleLine().Grow(1).Shrink(1).MinWidth(0)
 		ui.Text(c, fmt.Sprintf("%d", len(g.Creators)+len(g.Folders))).FontSize(11).TextColor(pal.faint).Shrink(0)
 	})
 	if row.Clicked() {
-		if l.collapsed == nil {
-			l.collapsed = map[string]bool{}
-		}
-		l.collapsed[g.Key] = !collapsed
+		a.selectRootGroup(g.Key)
 	}
 }
 
@@ -178,8 +203,10 @@ func (a *app) browserLocalRootDirs(c *ui.Context) {
 	ui.Box(c.Key("browser-side-roots-div")).Height(1).Background(pal.hairline).Margin(6, 6, 2, 6)
 	ui.Scroll(c.Key("browser-side-roots")).Grow(1).MinHeight(0).Children(func() {
 		ui.Column(c).FillWidth().Gap(3).Children(func() {
-			for _, g := range a.localRootGroups() {
-				a.localRootSideDir(c, g)
+			groups := a.localRootGroups()
+			sel, _ := a.selectedRootGroup(groups)
+			for _, g := range groups {
+				a.localRootSideDir(c, g, sel.Key == g.Key)
 			}
 		})
 	})
