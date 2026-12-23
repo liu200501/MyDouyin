@@ -914,9 +914,6 @@ func (a *app) view(c *ui.Context) {
 		a.pluginSearchList(c)
 	}
 	a.brandMenu(c, a.brandMenuLeft())
-	if a.localSurface != localSurfaceNone {
-		a.localFavPicker(c, a.localFavKey(), &a.lv.favOpen)
-	}
 	a.zoomBadge(c)
 	a.keyHintCard(c)
 	px, py, over := root.PointerPosition()

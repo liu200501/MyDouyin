@@ -393,24 +393,21 @@ func (a *app) dyDockRenderItems() (items []dyDockRenderItem, divs int) {
 		case dyDockLikes:
 			it.active = a.mine != nil && a.mine["喜欢"] != nil && root == a.mine["喜欢"]
 			if a.localSurface == localSurfaceDy {
-				it.active = root.localMine == "喜欢"
-				it.onClick = func() { a.root(a.localMinePage("喜欢")) }
+				it.onClick = func() { a.openDyMineFromDock("喜欢", "") }
 			} else {
 				it.onClick = func() { a.openDyMineFromDock("喜欢", "登录后可查看我的喜欢") }
 			}
 		case dyDockSaves:
 			it.active = a.mine != nil && a.mine["收藏"] != nil && root == a.mine["收藏"]
 			if a.localSurface == localSurfaceDy {
-				it.active = root.localMine == "收藏"
-				it.onClick = func() { a.root(a.localMinePage("收藏")) }
+				it.onClick = func() { a.openDyMineFromDock("收藏", "") }
 			} else {
 				it.onClick = func() { a.openDyMineFromDock("收藏", "登录后可查看我的收藏") }
 			}
 		case dyDockRecommends:
 			it.active = a.mine != nil && a.mine["推荐"] != nil && root == a.mine["推荐"]
 			if a.localSurface == localSurfaceDy {
-				it.active = root.localMine == "推荐"
-				it.onClick = func() { a.root(a.localMinePage("推荐")) }
+				it.onClick = func() { a.openDyMineFromDock("推荐", "") }
 			} else {
 				it.onClick = func() { a.openDyMineFromDock("推荐", "登录后可查看我的推荐") }
 			}

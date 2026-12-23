@@ -30,8 +30,22 @@ func (a *app) enterLocalSurface(k localSurfaceKind) {
 	if t := a.browserActiveTab(); t != nil {
 		t.localSurface = k
 	}
+	if k == localSurfaceDy {
+		a.initLocalMine()
+	}
 	if a.lv.page != nil {
 		a.root(a.lv.page)
+	}
+}
+
+func (a *app) initLocalMine() {
+	list := func(title string, from func() dy.Pager[dy.Video]) *page {
+		return &page{title: title, next: from(), grid: true, restart: from, covers: portraitCovers}
+	}
+	a.mine = map[string]*page{
+		"喜欢": list("喜欢", func() dy.Pager[dy.Video] { return oneShotLocalPager(a.localFilterVideos("喜欢")) }),
+		"收藏": list("收藏", func() dy.Pager[dy.Video] { return oneShotLocalPager(a.localFilterVideos("收藏")) }),
+		"推荐": list("推荐", func() dy.Pager[dy.Video] { return oneShotLocalPager(a.localFilterVideos("推荐")) }),
 	}
 }
 
@@ -131,6 +145,11 @@ func (a *app) localSetVideoFolders(key string, ids []string) {
 	st.Folders = slices.Clone(ids)
 	st.Saved = len(st.Folders) > 0
 	a.lv.put(key, st)
+	if p := a.cur(); p != nil && p.playing && p.idx >= 0 && p.idx < len(p.list) {
+		if s := p.list[p.idx]; localVideoPath(s.v) == key {
+			turn(&s.v.Saved, &s.v.Collects, st.Saved)
+		}
+	}
 }
 
 func (a *app) localToggleFollow(creatorID string) bool {
@@ -220,6 +239,28 @@ func (a *app) localFilterVideos(kind string) []dy.Video {
 	return out
 }
 
+func (a *app) localFolderVideos(folderID string) []dy.Video {
+	var out []dy.Video
+	for _, v := range a.localAllVideos() {
+		if slices.Contains(a.localVideoFolders(localVideoPath(v)), folderID) {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+func (a *app) localFolderCover(folderID string) string {
+	vs := a.localFolderVideos(folderID)
+	if len(vs) == 0 {
+		return ""
+	}
+	v := vs[0]
+	if v.Cover != "" {
+		return v.Cover
+	}
+	return localThumbURL(localVideoPath(v))
+}
+
 func (a *app) localFeedPage() *page {
 	p := &page{title: "推荐", grid: true, covers: portraitCovers}
 	p.restart = func() dy.Pager[dy.Video] { return oneShotLocalPager(a.localShuffledVideos()) }
@@ -254,41 +295,94 @@ func (a *app) localFavKey() string {
 	return localVideoPath(p.list[p.idx].v)
 }
 
-// localFavPicker lets the user pick/create local favorite folders for key,
-// matching Douyin's 收藏夹 dialog while staying entirely on disk.
-func (a *app) localFavPicker(c *ui.Context, key string, open *bool) {
-	if !*open {
+type localFavChoice struct {
+	folder  localFavFolder
+	checked bool
+}
+
+// localFavPicker replicates collect_folders.go's Popover, rows and 保存 button
+// for local favorite folders, with no network calls.
+func (a *app) localFavPicker(c *ui.Context, anchor ui.Element, s *slot) {
+	l := &a.lv
+	if !l.favOpen {
 		return
 	}
-	ui.DialogBase(c.Key("local-fav-picker"), open, func(back, panel ui.Element) {
-		back.Background(ui.RGBA(0, 0, 0, 0.45))
-		panel.Width(340).Padding(16).Gap(12).Radius(12).Background(pal.popover).
-			Role(ui.RoleDialog).Label(tl("选择收藏夹"))
-		ui.Text(c, tl("选择收藏夹")).FontSize(15).FontWeight(700).TextColor(pal.strong)
+	key := localVideoPath(s.v)
+	ui.PopoverBase(c.Key("local-fav-picker"), anchor, &l.favOpen, func(panel ui.Element) {
+		panel.AttachTo(anchor, ui.AnchorCenter, ui.AnchorRight).Margin(0, 34, 0, 0).
+			Width(276).Padding(12).Gap(8).Radius(12).Background(vid.popover).
+			Border(1, vid.hairline).Shadow(0, 8, 24, -4, ui.RGBA(0, 0, 0, 0.35)).
+			Role(ui.RoleDialog).Label(tl("收藏夹"))
+		if l.favNewOpen {
+			a.localFavCreateForm(c, key)
+			return
+		}
+		folders := a.localFavFolders()
 		chosen := a.localVideoFolders(key)
-		for _, f := range a.localFavFolders() {
-			folder := f
-			on := slices.Contains(chosen, folder.ID)
-			if ui.Button(c.Key("local-fav-pick:"+folder.ID), tl(onOff(on, "✓ "+folder.Name, folder.Name))).Clicked() {
-				next := slices.Clone(chosen)
-				if on {
-					next = slices.DeleteFunc(next, func(id string) bool { return id == folder.ID })
-				} else {
-					next = append(next, folder.ID)
-				}
-				a.localSetVideoFolders(key, next)
+		if len(l.favChoices) != len(folders) {
+			l.favChoices = make([]localFavChoice, len(folders))
+			for i, f := range folders {
+				l.favChoices[i] = localFavChoice{folder: f, checked: slices.Contains(chosen, f.ID)}
 			}
 		}
-		if id := a.localAddFavFolder(a.lv.favDraft); id != "" {
-			a.lv.favDraft = ""
-			next := append(a.localVideoFolders(key), id)
-			a.localSetVideoFolders(key, next)
-		}
-		ui.TextInput(c.Key("local-fav-new"), &a.lv.favDraft).Height(32).Placeholder(tl("新建收藏夹名称")).Label(tl("新建收藏夹名称"))
-		ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-			if ui.Button(c.Key("local-fav-done"), tl("完成")).Clicked() {
-				*open = false
+		ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
+			ui.Text(c, tl("选择收藏夹")).Grow(1).FontSize(14).FontWeight(600).TextColor(vid.text)
+			if menuItem(c, iconPlus, "新建").Clicked() {
+				l.favNewOpen, l.favDraft = true, ""
 			}
 		})
+		ui.Scroll(c.Key("folders")).Height(float32(min(len(l.favChoices), 4)*44 - 4)).Gap(4).FocusGroup(ui.Vertical).Children(func() {
+			for i := range l.favChoices {
+				a.localFavFolderRow(c, &l.favChoices[i])
+			}
+		})
+		if collectFolderSubmit(c.Key("save"), "保存", false) {
+			var ids []string
+			for _, ch := range l.favChoices {
+				if ch.checked {
+					ids = append(ids, ch.folder.ID)
+				}
+			}
+			a.localSetVideoFolders(key, ids)
+			l.favOpen = false
+		}
+	})
+}
+
+func (a *app) localFavFolderRow(c *ui.Context, choice *localFavChoice) {
+	f := choice.folder
+	row := ui.CheckboxBase(c.Key(f.ID), &choice.checked).Label(tl(f.Name)).
+		Height(40).PaddingX(8).Gap(8).Radius(7).AlignItems(ui.Center)
+	row.Background(onOff(row.Hovered() || row.FocusVisible(), vid.press, vid.raised)).Children(func() {
+		ui.Box(c).Size(26, 26).Radius(5).Clip().Background(vid.hover).Center().Children(func() {
+			ui.Icon(c, iconFolder).Size(15, 15).TextColor(vid.muted)
+		})
+		ui.Text(c, tl(f.Name)).FontSize(13).TextColor(vid.text).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+		ink := onOff(choice.checked, vid.accent, vid.muted)
+		ui.Box(c).Size(17, 17).Radius(4).Center().Border(1, ink).Background(onOff(choice.checked, ink, ui.Transparent)).Children(func() {
+			if choice.checked {
+				ui.Icon(c, iconCheck).Size(12, 12).TextColor(white)
+			}
+		})
+	})
+}
+
+func (a *app) localFavCreateForm(c *ui.Context, key string) {
+	l := &a.lv
+	ui.Text(c, tl("新建收藏夹")).FontSize(14).FontWeight(600).TextColor(vid.text)
+	ui.TextInputBase(c.Key("local-folder-name"), &l.favDraft).AutoFocus().
+		Label(tl("收藏夹名称")).Placeholder(tl("输入收藏夹名称（最多 15 个字）")).MaxLength(15).
+		Height(36).PaddingX(8).Radius(7).Background(vid.raised).TextColor(vid.text).PlaceholderColor(vid.muted)
+	ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
+		if ui.Button(c.Key("local-folder-cancel"), tl("取消")).Clicked() {
+			l.favNewOpen = false
+		}
+		if collectFolderSubmit(c.Key("local-folder-create"), "确认新建", strings.TrimSpace(l.favDraft) == "") {
+			id := a.localAddFavFolder(l.favDraft)
+			l.favDraft, l.favNewOpen = "", false
+			if id != "" {
+				a.localSetVideoFolders(key, append(a.localVideoFolders(key), id))
+			}
+		}
 	})
 }

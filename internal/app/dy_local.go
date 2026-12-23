@@ -205,6 +205,8 @@ type localVideos struct {
 	activeRoot string // selected root group key on 本地's home
 	favDraft   string // new local favorite folder name
 	favOpen    bool   // local favorite folder picker
+	favNewOpen bool
+	favChoices []localFavChoice
 	counted    *slot // whose play was counted last: another plays before it counts again
 	picking    bool  // the folder dialog is open
 	files      localFileServer
@@ -977,30 +979,34 @@ func (a *app) localRail(c *ui.Context, s *slot, icon, gap, alpha float32, active
 	}
 	col.Children(func() {
 		avatarSize := icon + 16
-		author := ui.Box(c.Key("author-wrap")).Size(avatarSize, avatarSize+2).Margin(0, 0, 2, 0)
+		w, hasWork := a.localWorkOf(s.v.ID)
+		cr, hasCreator := a.localCreatorByID(w.CreatorID)
+		canFollow := hasWork && hasCreator
+		author := ui.Box(c.Key("author-wrap")).Size(avatarSize, avatarSize+onOff(canFollow, float32(10), float32(0))).Margin(0, 0, 2, 0)
 		author.Children(func() {
-			if w, ok := a.localWorkOf(s.v.ID); ok {
-				if cr, ok := a.localCreatorByID(w.CreatorID); ok {
-					ab := ui.ButtonBase(c.Key("avatar")).Absolute().Top(0).Left(0).FocusRing(false).
-						Label(tl("TA的作品")).Radius(999).Border(2, white)
-					ab.Children(func() { a.avatar(c, vid, cr.Avatar, cr.Name, avatarSize) })
-					if ab.Clicked() {
+			if hasCreator {
+				ab := ui.ButtonBase(c.Key("avatar")).Absolute().Top(0).Left(0).FocusRing(false).
+					Label(tl("TA的作品")).Radius(999).Border(2, white)
+				ab.Children(func() { a.avatar(c, vid, cr.Avatar, cr.Name, avatarSize) })
+				if ab.Clicked() {
+					if a.localSurface != localSurfaceNone {
+						a.openLocalInNewTab(a.mode, func() { a.openLocalCreator(cr.ID) })
+					} else {
 						a.toggleLocalWorksPanel(cr.ID)
 					}
 				}
 			}
-			if a.localSurface == localSurfaceDy {
-				if w, ok := a.localWorkOf(s.v.ID); ok {
-					followed := a.localIsFollowed(w.CreatorID)
-					fb := ui.ButtonBase(c.Key("local-rail-follow")).Absolute().Bottom(0).Left((avatarSize - 22) / 2).
-						Size(22, 22).Radius(11).Center().FocusRing(false).Label(tl(onOff(followed, "已关注", "关注")))
-					fb.Background(onOff(followed, pal.pillBg, vid.accent))
-					fb.Children(func() { ui.Icon(c, onOff(followed, iconCheck, iconPlus)).Size(12, 12).TextColor(white) })
-					if fb.Clicked() {
-						on := a.localToggleFollow(w.CreatorID)
-						a.toast = onOff(on, "已关注", "已取消关注")
-					}
-				}
+			if !canFollow || a.localIsFollowed(w.CreatorID) {
+				return
+			}
+			const badge = float32(22)
+			fb := ui.ButtonBase(c.Key("local-follow:"+w.CreatorID)).Absolute().Bottom(0).Left((avatarSize - badge) / 2).
+				Size(badge, badge).Radius(badge / 2).Center().FocusRing(false).Label(tl("关注作者")).
+				Background(vid.accent).Border(1.5, white)
+			fb.Children(func() { ui.Icon(c, iconPlus).Size(12, 12).TextColor(white) })
+			if fb.Clicked() {
+				a.localToggleFollow(w.CreatorID)
+				a.toast = "已关注"
 			}
 		})
 		action := func(key string, ic *ui.SVG, label, text string, color ui.Color) ui.Element {
@@ -1012,8 +1018,12 @@ func (a *app) localRail(c *ui.Context, s *slot, icon, gap, alpha float32, active
 		if action("comments", iconComment, "评论", count(s.v.Comments), white).Clicked() {
 			a.toast = "本地视频没有评论"
 		}
-		if action("collects", iconStar, onOff(s.v.Saved, "取消收藏", "收藏"), count(s.v.Collects), onOff(s.v.Saved, starColor, white)).Clicked() {
+		collectBtn := action("collects", iconStar, onOff(s.v.Saved, "取消收藏", "收藏"), count(s.v.Collects), onOff(s.v.Saved, starColor, white))
+		if collectBtn.Clicked() {
 			a.collect(s)
+		}
+		if a.localSurface != localSurfaceNone {
+			a.localFavPicker(c, collectBtn, s)
 		}
 		if action("share", iconShare, "分享", count(s.v.Shares), white).Clicked() {
 			if path := strings.TrimSpace(localVideoPath(s.v)); path != "" {
@@ -1026,22 +1036,29 @@ func (a *app) localRail(c *ui.Context, s *slot, icon, gap, alpha float32, active
 		if more.Clicked() {
 			l.moreOpen = !l.moreOpen
 		}
-		a.localMoreMenu(c, s)
+		a.localMoreMenu(c, more, s)
 		a.localCategoryMenu(c, more, s)
 	})
 	return col.Hovered()
 }
 
-func (a *app) localMoreMenu(c *ui.Context, s *slot) {
+func (a *app) localMoreMenu(c *ui.Context, anchor ui.Element, s *slot) {
 	l := &a.lv
 	if !l.moreOpen {
 		return
 	}
-	ui.DialogBase(c.Key("local-more-menu"), &l.moreOpen, func(back, panel ui.Element) {
-		back.PassThrough()
-		panel.Width(220).Padding(6).Gap(2).Radius(12).Background(ui.Hex("#2b2b2e")).
+	ui.PopoverBase(c.Key("local-more-menu"), anchor, &l.moreOpen, func(panel ui.Element) {
+		panel.Width(200).Padding(5).Gap(1).Radius(12).Background(ui.Hex("#2b2b2e")).
 			Border(0.5, ui.RGBA(255, 255, 255, 0.14)).Shadow(0, 8, 24, -4, ui.RGBA(0, 0, 0, 0.35)).
-			Role(ui.RoleMenu).FocusGroup(ui.Vertical).Label(tl("更多"))
+			Role(ui.RoleMenu).FocusGroup(ui.Vertical).Label(tl("更多")).
+			Transition(ui.ElementTransition{Animation: &ui.Snappy, Enter: &ui.Motion{Scale: 0.96}, Exit: &ui.Motion{Scale: 0.98}})
+		if a.localSurface != localSurfaceNone && a.canRecommend(s) {
+			recommended := a.videoRecommended(s)
+			if menuItem(c, onOff(recommended, iconCheck, iconSpark), onOff(recommended, "取消推荐", "推荐给朋友")).Clicked() {
+				l.moreOpen = false
+				a.sendVideoFeedback(s, feedbackRecommend)
+			}
+		}
 		in := len(l.store.Videos[localVideoPath(s.v)].Categories) > 0
 		if menuItem(c, iconTag, onOff(in, "设置分类", "分类")).Clicked() {
 			l.moreOpen = false
