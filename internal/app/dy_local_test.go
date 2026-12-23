@@ -220,7 +220,9 @@ func TestLocalLikeAndSaveFilterTheCards(t *testing.T) {
 	a.closeLocalWorksPanel()
 	waitFor(t, a, tt, func() bool { return !a.lv.panel.open })
 	clickMoreRail(t, a, tt)
-	a.back()
+	if err := tt.Click("全部视频"); err != nil {
+		t.Fatal(err)
+	}
 	tt.Frame()
 	if p.playing {
 		t.Fatal("总览 kept playing")
@@ -334,9 +336,7 @@ func TestLocalCategoriesSortWhileWatching(t *testing.T) {
 		t.Fatal("E again left 分类 open")
 	}
 
-	if err := tt.Click("全部视频"); err != nil {
-		t.Fatal(err)
-	}
+	a.back()
 	tt.Frame()
 	shows := func(tab string, want ...*slot) {
 		t.Helper()
