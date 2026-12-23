@@ -240,7 +240,8 @@ func (l *localVideos) modalOpen() bool {
 	} else {
 		u = newLocalUIState()
 	}
-	return l.confirm != nil || u.manageOpen || l.ol.open || l.panel.open || u.moreOpen || u.favOpen || u.catOpen
+	// 分类 stays open while stepping through videos, so it is not modal.
+	return l.confirm != nil || u.manageOpen || l.ol.open || l.panel.open || u.moreOpen || u.favOpen
 }
 
 // loadLocalVideos reads local-videos.json and makes 本地's page.
