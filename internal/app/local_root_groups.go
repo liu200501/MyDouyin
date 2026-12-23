@@ -157,10 +157,16 @@ func (a *app) browserLocalRootsVisible() bool {
 		return false
 	}
 	t := a.browserActiveTab()
-	if t == nil || t.mode != modeDouyin || a.cur() == nil || a.cur().local == nil || a.cur().local.kind != localPageRoot {
+	if t == nil {
 		return false
 	}
-	return true
+	if t.mode == modeDouyin {
+		return a.cur() != nil && a.cur().local != nil && a.cur().local.kind == localPageRoot
+	}
+	if t.mode == modeBili && t.bili != nil {
+		return len(t.bili.stack) == 0 && t.bili.root == biliRootLocal
+	}
+	return false
 }
 
 // browserLocalRootDirs renders the root directory in the lower half of the

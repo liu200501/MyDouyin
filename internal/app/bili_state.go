@@ -29,6 +29,7 @@ const (
 	biliRootLive
 	biliRootLiveFollowing
 	biliRootMine
+	biliRootLocal
 )
 
 func (r biliRootKind) title() string {
@@ -47,6 +48,8 @@ func (r biliRootKind) title() string {
 		return "关注直播"
 	case biliRootMine:
 		return "我的"
+	case biliRootLocal:
+		return "本地"
 	default:
 		return "首页"
 	}

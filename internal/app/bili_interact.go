@@ -51,7 +51,7 @@ func toMediaDASH(ds *bili.DASHStream) *media.DASHSource {
 
 func (a *app) biliLoadPlayerInfo(bp *biliPlayer, cid int64) {
 	b := a.bili
-	if b == nil || b.svc == nil || bp == nil || bp.video.BVID == "" || cid <= 0 || bp.infoLoading {
+	if b == nil || b.svc == nil || bp == nil || bp.localMedia || bp.video.BVID == "" || cid <= 0 || bp.infoLoading {
 		return
 	}
 	bp.infoLoading = true
@@ -291,7 +291,7 @@ func (a *app) biliRequireLogin(hint string) bool {
 // state when signed in) and, when signed in, the like/coin/fav state.
 func (a *app) biliLoadRelations(bp *biliPlayer) {
 	b := a.bili
-	if b == nil || b.svc == nil || bp == nil || bp.video.BVID == "" {
+	if b == nil || b.svc == nil || bp == nil || bp.localMedia || bp.video.BVID == "" {
 		return
 	}
 	bp.relGen++
@@ -333,6 +333,10 @@ func (a *app) biliLoadRelations(bp *biliPlayer) {
 }
 
 func (a *app) biliToggleLike(bp *biliPlayer) {
+	if bp != nil && bp.localMedia {
+		a.biliLocalAction(bp, "like")
+		return
+	}
 	if !a.biliRequireLogin("请先扫码登录 B 站账号") || bp == nil || bp.likeBusy {
 		return
 	}
@@ -369,6 +373,10 @@ func (a *app) biliToggleLike(bp *biliPlayer) {
 }
 
 func (a *app) biliCoinVideo(bp *biliPlayer, count int) {
+	if bp != nil && bp.localMedia {
+		a.biliLocalAction(bp, "coin")
+		return
+	}
 	if !a.biliRequireLogin("请先扫码登录 B 站账号") || bp == nil || bp.coinBusy {
 		return
 	}
@@ -398,6 +406,10 @@ func (a *app) biliCoinVideo(bp *biliPlayer, count int) {
 }
 
 func (a *app) biliTripleVideo(bp *biliPlayer) {
+	if bp != nil && bp.localMedia {
+		a.biliLocalAction(bp, "triple")
+		return
+	}
 	if !a.biliRequireLogin("请先扫码登录 B 站账号") || bp == nil || bp.tripleBusy {
 		return
 	}
@@ -468,6 +480,10 @@ func (a *app) biliToggleFollow(bp *biliPlayer) {
 }
 
 func (a *app) biliOpenFavDialog(bp *biliPlayer) {
+	if bp != nil && bp.localMedia {
+		a.biliLocalAction(bp, "fav")
+		return
+	}
 	if !a.biliRequireLogin("请先扫码登录 B 站账号") || bp == nil || bp.video.AID <= 0 {
 		return
 	}
@@ -919,6 +935,10 @@ func (a *app) biliFavDialogFor(c *ui.Context, bp *biliPlayer) {
 // --- Danmaku & Comment Composers + Comment Like ---
 
 func (a *app) biliSendDanmaku(bp *biliPlayer) {
+	if bp != nil && bp.localMedia {
+		a.biliLocalAction(bp, "danmaku")
+		return
+	}
 	if !a.biliRequireLogin("登录后可发送弹幕") || bp == nil || bp.dmSending {
 		return
 	}
@@ -1092,7 +1112,7 @@ func biliSetLiked(cm *bili.Comment, liked bool) {
 // --- Cloud Watch Progress Sync (/x/v2/history/report) ---
 
 func (a *app) biliReportProgress(bp *biliPlayer, pos time.Duration, force bool) {
-	if bp == nil {
+	if bp == nil || bp.localMedia {
 		return
 	}
 	now := time.Now()

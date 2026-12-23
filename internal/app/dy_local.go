@@ -117,11 +117,20 @@ type localStat struct {
 	Plays      int      `json:"plays,omitempty"`
 	Liked      bool     `json:"liked,omitempty"`
 	Saved      bool     `json:"saved,omitempty"`
+	Coined     int      `json:"coined,omitempty"`   // B站本地投币: 0/1/2
+	Danmaku    []localDanmaku `json:"danmaku,omitempty"` // B站本地弹幕
 	Categories []string `json:"categories,omitempty"` // of localStore.Categories, in its order
 }
 
+type localDanmaku struct {
+	AtMS  int64  `json:"atMs"`
+	Text  string `json:"text"`
+	Color uint32 `json:"color,omitempty"`
+}
+
 func (s localStat) empty() bool {
-	return s.Plays == 0 && !s.Liked && !s.Saved && len(s.Categories) == 0
+	return s.Plays == 0 && !s.Liked && !s.Saved && s.Coined == 0 &&
+		len(s.Danmaku) == 0 && len(s.Categories) == 0
 }
 
 // localStore is local-videos.json.
@@ -295,6 +304,7 @@ func cloneLocalStats(m map[string]localStat) map[string]localStat {
 	out := make(map[string]localStat, len(m))
 	for k, v := range m {
 		v.Categories = slices.Clone(v.Categories)
+		v.Danmaku = slices.Clone(v.Danmaku)
 		out[k] = v
 	}
 	return out

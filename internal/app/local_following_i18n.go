@@ -61,6 +61,8 @@ func init() {
 		"管理本地文件夹与 OpenList 根路径，独立于 MyTV": "Manage local folders and OpenList root paths, independent of MyTV",
 		"折叠或展开 %s": "Collapse or expand %s",
 		"根目录 · %s": "Root · %s",
+		"已投币":               "Coined",
+		"已取消投币":             "Coin removed",
 	}
 	for zh, en := range entries {
 		if _, ok := enText[zh]; !ok {

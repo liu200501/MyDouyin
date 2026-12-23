@@ -17,6 +17,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"douyin/internal/bili"
+	"douyin/internal/dy"
 	"douyin/internal/hub"
 	"douyin/internal/media"
 )
@@ -205,6 +206,12 @@ type biliPlayer struct {
 	owner     *biliWindow // non-nil when hosted in an independent multi-window video window (#541)
 	video     bili.Video
 	localPath string
+	// Local-page media (a folder or OpenList video opened under MyBili's 本地):
+	// never calls Bilibili's API; likes, coins, saves and danmaku stay local.
+	localMedia bool
+	localKey   string
+	localVideo dy.Video
+	localURL   string
 	frames    *media.Frames // the seek preview's frames of part framesCID (videoshot), nil until they came
 	framesCID int64         // the part frames are for, or are being asked for
 	detail    bili.VideoDetail
@@ -780,7 +787,7 @@ func (a *app) biliNewVideoPlayer(b *biliApp, owner *biliWindow, v bili.Video, re
 }
 
 func (a *app) biliStartVideoLoads(bp *biliPlayer) {
-	if bp == nil {
+	if bp == nil || bp.localMedia {
 		return
 	}
 	a.biliLoadDetail(bp)
@@ -854,7 +861,7 @@ func biliVideoResume(it hub.Item) (cid int64, at time.Duration, ok bool) {
 
 func (a *app) biliLoadDetail(bp *biliPlayer) {
 	b := a.bili
-	if b == nil || b.svc == nil || bp == nil || bp.video.BVID == "" {
+	if b == nil || b.svc == nil || bp == nil || bp.localMedia || bp.video.BVID == "" {
 		return
 	}
 	bp.detailGen++
@@ -1449,6 +1456,8 @@ func (a *app) biliEnsurePlayerResumed() {
 	}
 	if bp.localPath != "" {
 		a.biliOpenLocalStream(b, bp)
+	} else if bp.localMedia && bp.localURL != "" {
+		a.biliOpenLocalStream(b, bp)
 	} else if cid := bp.currentCID(); cid > 0 {
 		a.biliLoadStream(bp, cid, bp.resume)
 	}
@@ -1785,7 +1794,7 @@ func (a *app) biliLoadReplies(f *biliCommentFeed, rootRPID int64, th *biliReplyT
 
 func (a *app) biliLoadRelated(bp *biliPlayer) {
 	b := a.bili
-	if b == nil || b.svc == nil || bp == nil || bp.video.BVID == "" || bp.relatedLoading {
+	if b == nil || b.svc == nil || bp == nil || bp.localMedia || bp.video.BVID == "" || bp.relatedLoading {
 		return
 	}
 	bp.relatedLoading = true

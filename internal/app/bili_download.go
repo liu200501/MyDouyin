@@ -1379,12 +1379,17 @@ func (a *app) biliOpenLocalStream(b *biliApp, bp *biliPlayer) {
 	bp.loadGen++
 	gen := bp.loadGen
 	playURL := a.lv.files.playURL(bp.localPath)
+	opts := media.StreamOptions{SplitMP4Audio: true}
+	if bp.localMedia && bp.localURL != "" {
+		playURL = bp.localURL
+		opts = media.StreamOptions{BoundedPreflight: isOpenListLocal(bp.localVideo)}
+	}
 	native := a.win != nil && media.NativeAvailable
 	openFn := a.biliStreamOpener("")
 	pauseOnOpen := a.pauseOnOpen()
 
 	go func() {
-		pl, err := openFn(ctx, playURL, media.StreamOptions{SplitMP4Audio: true}, native)
+		pl, err := openFn(ctx, playURL, opts, native)
 		a.post(func() {
 			if a.bili != b || b.player != bp || bp.loadGen != gen || ctx.Err() != nil {
 				pl.close()

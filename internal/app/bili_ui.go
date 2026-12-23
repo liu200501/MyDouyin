@@ -232,6 +232,8 @@ func (a *app) biliView(c *ui.Context) {
 				} else {
 					a.biliMineView(c, b)
 				}
+			case biliRootLocal:
+				a.biliLocalView(c, b)
 			default:
 				a.biliHomeView(c, b)
 			}
@@ -323,6 +325,7 @@ var biliDockCatalog = newDockCatalog([]dockSpec{
 	{id: "live", icon: iconLive, label: "直播", isPage: true, root: biliRootLive},
 	{id: "live-following", icon: iconHeart, label: "关注直播", isPage: true, root: biliRootLiveFollowing},
 	{id: "mine", icon: iconUser, label: "我的", isPage: true, root: biliRootMine},
+	{id: "local", icon: iconFolder, label: "本地", isPage: true, root: biliRootLocal},
 })
 
 func (a *app) biliLayout() *dockLayout {
