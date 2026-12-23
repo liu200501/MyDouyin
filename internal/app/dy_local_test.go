@@ -493,6 +493,8 @@ func clickMoreRail(t *testing.T, a *app, tt *ui.Tester) {
 	if !ok {
 		t.Fatal("more rail button not found")
 	}
+	tt.Move(b.Bounds.X+b.Bounds.W/2, b.Bounds.Y+b.Bounds.H/2)
+	tt.Frame()
 	tt.ClickAt(b.Bounds.X+b.Bounds.W/2, b.Bounds.Y+b.Bounds.H/2)
 	tt.Frame()
 	tt.Frame()
