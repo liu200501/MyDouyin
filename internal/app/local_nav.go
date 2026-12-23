@@ -56,9 +56,13 @@ func (a *app) openLocalInNewTab(m appMode, open func()) {
 		open()
 		return
 	}
-	t := a.openModeBrowserTab(m, false)
-	t.localOrigin = true
-	a.browserRunInTab(t, open)
+	// Defer to the next frame: a click runs while the current view is still
+	// building rows that index p.list, and switching tabs refreshes that list.
+	a.post(func() {
+		t := a.openModeBrowserTab(m, false)
+		t.localOrigin = true
+		a.browserRunInTab(t, open)
+	})
 }
 
 // localRootTab marks the active browser tab as a 本地 tab.
