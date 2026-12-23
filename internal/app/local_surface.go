@@ -152,7 +152,7 @@ func (a *app) localIsFollowed(creatorID string) bool {
 }
 
 func (a *app) localRecommender() string {
-	if a.me != nil && strings.TrimSpace(a.me.Nickname) != "" {
+	if name := strings.TrimSpace(a.me.Nickname); name != "" {
 		return a.me.Nickname
 	}
 	return "我"
