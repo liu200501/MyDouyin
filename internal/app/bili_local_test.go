@@ -65,11 +65,14 @@ func TestLocalCreatorOpensInNewTabAndRootReusesIt(t *testing.T) {
 	if err := tt.Click("甲"); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, a, tt, func() bool {
-		return len(a.browser.tabs) == before+1 && a.browserActiveTab() != nil &&
-			a.browserActiveTab().localOrigin && a.cur() != nil && a.cur().local != nil &&
-			a.cur().local.kind == localPageCreator
-	})
+	tt.Frame()
+	tt.Frame()
+	active := a.browserActiveTab()
+	if len(a.browser.tabs) != before+1 || active == nil || !active.localOrigin ||
+		a.cur() == nil || a.cur().local == nil || a.cur().local.kind != localPageCreator {
+		t.Fatalf("new local tab failed: tabs=%d active=%v origin=%v cur=%+v texts=%q",
+			len(a.browser.tabs), active != nil, active != nil && active.localOrigin, a.cur(), tt.Texts())
+	}
 	if !a.browserLocalRootsVisible() {
 		t.Fatal("root directory should stay visible on the new local tab")
 	}
