@@ -49,6 +49,28 @@ func (a *app) openLocalCreator(creatorID string) {
 	a.open(q)
 }
 
+// openLocalInNewTab opens a local creator page in a new browser tab when in
+// browser tab mode, marking it as a 本地 tab so the root directory stays visible.
+func (a *app) openLocalInNewTab(m appMode, open func()) {
+	if !a.browser.on {
+		open()
+		return
+	}
+	t := a.openModeBrowserTab(m, false)
+	t.localOrigin = true
+	a.browserRunInTab(t, open)
+}
+
+// localRootTab marks the active browser tab as a 本地 tab.
+func (a *app) localRootTab() {
+	if !a.browser.on {
+		return
+	}
+	if t := a.browserActiveTab(); t != nil {
+		t.localOrigin = true
+	}
+}
+
 // openLocalCreatorWorks opens the compact TA的作品 view an avatar press shows.
 func (a *app) openLocalCreatorWorks(creatorID string) {
 	a.closeLocalWorksPanel()

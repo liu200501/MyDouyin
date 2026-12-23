@@ -3111,6 +3111,9 @@ func biliDanmakuToBullet(d bili.Danmaku) dmBullet {
 // biliFly is the bullet comments flying over bp's picture, w×h, for a
 // frame late as danmakuLayer gives it.
 func (a *app) biliFly(bp *biliPlayer, w, h float32, late time.Duration, pt dmPointer) ([]dmFlying, time.Duration) {
+	if bp.pl.vp == nil {
+		return nil, 0 // no picture yet: don't fire local danmaku from t=0 on every frame
+	}
 	rate := a.biliRateFor(bp)
 	if rate <= 0 {
 		rate = 1

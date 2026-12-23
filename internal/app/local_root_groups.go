@@ -141,7 +141,7 @@ func (a *app) localRootDirRow(c *ui.Context, g localRootGroup, active bool) {
 		ui.Text(c, fmt.Sprintf("%d", len(g.Creators)+len(g.Folders))).FontSize(12).TextColor(pal.faint)
 	})
 	if head.Clicked() {
-		a.selectRootGroup(g.Key)
+		a.showLocalRootInCurrentTab(g.Key)
 	}
 }
 
@@ -173,7 +173,28 @@ func (a *app) localRootSideDir(c *ui.Context, g localRootGroup, active bool) {
 		ui.Text(c, fmt.Sprintf("%d", len(g.Creators)+len(g.Folders))).FontSize(11).TextColor(pal.faint).Shrink(0)
 	})
 	if row.Clicked() {
-		a.selectRootGroup(g.Key)
+		a.showLocalRootInCurrentTab(g.Key)
+	}
+}
+
+// showLocalRootInCurrentTab selects a root group and, if the tab is showing a
+// local creator/UP page, returns that same tab to its platform's local home.
+func (a *app) showLocalRootInCurrentTab(key string) {
+	a.selectRootGroup(key)
+	if a.browser.on {
+		if t := a.browserActiveTab(); t != nil {
+			t.localOrigin = true
+		}
+	}
+	if a.mode == modeBili {
+		b := a.bili
+		if b != nil && (b.root != biliRootLocal || len(b.stack) > 0) {
+			a.biliSelectRoot(biliRootLocal)
+		}
+		return
+	}
+	if a.cur() == nil || a.cur().local == nil || a.cur().local.kind != localPageRoot {
+		a.root(a.lv.page)
 	}
 }
 
@@ -182,16 +203,7 @@ func (a *app) browserLocalRootsVisible() bool {
 		return false
 	}
 	t := a.browserActiveTab()
-	if t == nil {
-		return false
-	}
-	if t.mode == modeDouyin {
-		return a.cur() != nil && a.cur().local != nil && a.cur().local.kind == localPageRoot
-	}
-	if t.mode == modeBili && t.bili != nil {
-		return len(t.bili.stack) == 0 && t.bili.root == biliRootLocal
-	}
-	return false
+	return t != nil && t.localOrigin
 }
 
 // browserLocalRootDirs renders the root directory in the lower half of the

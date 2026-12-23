@@ -915,7 +915,11 @@ func biliWideRow(c *ui.Context, inset float32, cols int, spec biliGridSpec, row,
 }
 
 func (b *biliApp) gridCover(url string) *ui.Bitmap {
-	return b.img.getSized(bili.ResizeImageURL(url, 672, 378), coverEdge)
+	u := url
+	if !strings.HasPrefix(u, localThumbScheme) {
+		u = bili.ResizeImageURL(u, 672, 378)
+	}
+	return b.img.getSized(u, coverEdge)
 }
 
 // biliWideCard is a video in 排行榜, 观看历史, or 稍后再看: its 16:9 cover with

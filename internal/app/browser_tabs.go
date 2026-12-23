@@ -184,6 +184,7 @@ type browserTab struct {
 	omniboxBox   ui.Handle
 	focusOmni    bool
 	stage        modeMemory
+	localOrigin  bool // opened from 本地: keeps the root directory visible
 
 	short  *shortTabSession
 	bili   *biliApp

@@ -28,6 +28,7 @@ func (a *app) localCreatorAvatar(c *ui.Context, cr localCreator, size float32) {
 // directory, with a row per creator inside (info on the left, previews right).
 func (a *app) localFollowingView(c *ui.Context, p *page) {
 	l := &a.lv
+	a.localRootTab()
 	if !l.following.loaded && !l.following.loading {
 		a.loadLocalFollowing()
 	}
@@ -92,7 +93,7 @@ func (a *app) localFollowingCreatorRow(c *ui.Context, p *page, cr localCreator, 
 				FocusRing(false).Label(tl("查看 TA 的作品"))
 			ab.Children(func() { a.localCreatorAvatar(c, cr, 56) })
 			if ab.Clicked() {
-				a.openLocalCreatorWorks(cr.ID)
+				a.openLocalInNewTab(modeDouyin, func() { a.openLocalCreatorWorks(cr.ID) })
 			}
 			nb := ui.ButtonBase(c.Key("local-row-name:" + cr.ID)).Grow(1).Shrink(1).MinWidth(0).
 				Column().AlignItems(ui.Start).Justify(ui.Center).Gap(5).FocusRing(false).Label(tl(cr.Name))
@@ -106,7 +107,7 @@ func (a *app) localFollowingCreatorRow(c *ui.Context, p *page, cr localCreator, 
 				}
 			})
 			if nb.Clicked() {
-				a.openLocalCreator(cr.ID)
+				a.openLocalInNewTab(modeDouyin, func() { a.openLocalCreator(cr.ID) })
 			}
 		})
 		ui.Row(c.Key("local-row-preview:" + cr.ID)).Grow(1).Shrink(1).MinWidth(0).Gap(12).

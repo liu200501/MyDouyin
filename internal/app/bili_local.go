@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"hash/fnv"
 	"sort"
 	"strings"
 	"time"
@@ -27,6 +28,7 @@ type localBiliSpace struct {
 // creator whose page replicates B站's source space page.
 func (a *app) biliLocalView(c *ui.Context, b *biliApp) {
 	l := &a.lv
+	a.localRootTab()
 	if !l.following.loaded && !l.following.loading {
 		a.loadLocalFollowing()
 	}
@@ -52,8 +54,14 @@ func (a *app) biliLocalView(c *ui.Context, b *biliApp) {
 				a.localRootDirRow(c, g, sel.Key == g.Key)
 			}
 		}
+		groups := map[string][]int{}
+		for i, s := range p.list {
+			if w, ok := a.localWorkOf(s.v.ID); ok {
+				groups[w.CreatorID] = append(groups[w.CreatorID], i)
+			}
+		}
 		for _, cr := range sel.Creators {
-			a.biliLocalCreatorRow(c, b, cr)
+			a.biliLocalFollowingRow(c, p, cr, groups[cr.ID])
 		}
 		for _, f := range sel.Folders {
 			a.localFollowingFolderRow(c, f)
@@ -61,33 +69,74 @@ func (a *app) biliLocalView(c *ui.Context, b *biliApp) {
 	})
 }
 
-// biliLocalCreatorRow mirrors biliSpaceView's profile header card, sized for
-// the creator list on MyBili's 本地 home.
-func (a *app) biliLocalCreatorRow(c *ui.Context, b *biliApp, cr localCreator) {
-	likes, fans, _, _ := localRailCounts(cr.ID)
-	ui.Row(c.Key("bili-local-up:"+cr.ID)).Padding(16, 20).Gap(16).Radius(10).
-		Margin(0, 0, 10, 0).AlignItems(ui.Center).
-		Background(pal.raised).Border(1, pal.cardBorder).Children(func() {
-		a.biliAvatar(c, b, cr.Avatar, cr.Name, 64)
-		ui.Column(c).Gap(5).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-			ui.Text(c, tl(cr.Name)).FontSize(18).FontWeight(700).TextColor(pal.strong).SingleLine()
-			ui.Row(c).Gap(18).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, tl("粉丝 "+biliCount(int64(fans)))).FontSize(12.5).FontWeight(600).TextColor(pal.text)
-				ui.Text(c, tl("获赞 "+biliCount(int64(likes)))).FontSize(12.5).TextColor(pal.muted)
-				ui.Text(c, tl(fmt.Sprintf("投稿 %d", cr.WorkCount))).FontSize(12.5).TextColor(pal.muted)
-				ui.Text(c, tl(fmt.Sprintf("%d 个合集", len(cr.Collections)))).FontSize(12.5).TextColor(pal.muted)
+// biliLocalFollowingRow matches Douyin's 本地 row: creator info on the left,
+// a preview strip of their works on the right, opening B站's local UP space.
+func (a *app) biliLocalFollowingRow(c *ui.Context, p *page, cr localCreator, idxs []int) {
+	const leftW float32 = 236
+	const rowPad, rowGap float32 = 14, 14
+	w, _ := a.roomSize(c)
+	inner := w - a.pageLeft() - 24 - barGutter - 16
+	rightW := max(float32(160), inner-leftW-rowGap-rowPad*2)
+	n := min(len(idxs), 6)
+	target := float32(164)
+	fit := max(1, int((rightW+12)/(target+12)))
+	if n > fit {
+		n = fit
+	}
+	cardW := float32(192)
+	if n > 0 {
+		cardW = min(target, (rightW-12*float32(n-1))/float32(n))
+	}
+	open := func() { a.openLocalInNewTab(modeBili, func() { a.biliOpenLocalCreator(cr) }) }
+	ui.Row(c.Key("bili-local-row:"+cr.ID)).Padding(rowPad).Gap(rowGap).AlignItems(ui.Start).
+		Radius(12).Background(pal.raised).Border(1, pal.cardBorder).Children(func() {
+		ui.Row(c.Key("bili-local-row-info:" + cr.ID)).Width(leftW).Shrink(0).Gap(12).AlignItems(ui.Center).Children(func() {
+			ab := ui.ButtonBase(c.Key("bili-local-row-avatar:"+cr.ID)).Size(56, 56).Radius(28).
+				FocusRing(false).Label(tl("查看 TA 的主页"))
+			ab.Children(func() { a.localCreatorAvatar(c, cr, 56) })
+			if ab.Clicked() {
+				open()
+			}
+			nb := ui.ButtonBase(c.Key("bili-local-row-name:"+cr.ID)).Grow(1).Shrink(1).MinWidth(0).
+				Column().AlignItems(ui.Start).Justify(ui.Center).Gap(5).FocusRing(false).Label(tl(cr.Name))
+			nb.Children(func() {
+				ui.Text(c, tl(cr.Name)).FontSize(15.5).FontWeight(700).
+					TextColor(onOff(nb.Hovered(), pal.accent, pal.strong)).SingleLine()
+				ui.Text(c, tl(fmt.Sprintf("%d 个作品 · %d 个合集", cr.WorkCount, len(cr.Collections)))).
+					FontSize(12).TextColor(pal.faint).MaxLines(2)
+				if cr.PlayCount > 0 {
+					ui.Text(c, tl(fmt.Sprintf("播放 %d 次", cr.PlayCount))).FontSize(11.5).TextColor(pal.faint).SingleLine()
+				}
 			})
+			if nb.Clicked() {
+				open()
+			}
 		})
-		goBtn := ui.ButtonBase(c.Key("bili-local-up-open:"+cr.ID)).Height(34).PaddingX(18).Radius(6).
-			Center().FocusRing(false).Label(tl("查看 TA 的主页"))
-		goBtn.Background(onOff(goBtn.Hovered(), pal.accent.Alpha(0.88), pal.accent))
-		goBtn.Children(func() {
-			ui.Text(c, tl("进入主页")).FontSize(13).FontWeight(600).TextColor(white).SingleLine()
+		ui.Row(c.Key("bili-local-row-preview:" + cr.ID)).Grow(1).Shrink(1).MinWidth(0).Gap(12).
+			AlignItems(ui.Start).Children(func() {
+			if len(idxs) == 0 {
+				ui.Text(c, tl("当前筛选下没有作品")).FontSize(12.5).TextColor(pal.faint)
+				return
+			}
+			for _, i := range idxs[:n] {
+				a.biliLocalPreviewCard(c, p, i, p.list[i], cardW)
+			}
 		})
-		if goBtn.Clicked() {
-			a.biliOpenLocalCreator(cr)
-		}
 	})
+}
+
+func (a *app) biliLocalPreviewCard(c *ui.Context, p *page, i int, s *slot, width float32) ui.Element {
+	b := ui.ButtonBase(c.Key("bili-local-row-card:"+s.v.ID)).Width(width).Column().Gap(6).
+		AlignItems(ui.Stretch).FocusRing(false).Label(tl(s.v.Desc))
+	b.Children(func() {
+		a.localProfileCover(c, b.Hovered(), s)
+		ui.Text(c, tl(s.v.Desc)).FontSize(12.5).
+			TextColor(onOff(b.Hovered(), pal.strong, pal.text)).MaxLines(2)
+	})
+	if b.Clicked() {
+		a.biliOpenLocalVideo(s.v)
+	}
+	return b
 }
 
 func (a *app) biliOpenLocalCreator(cr localCreator) {
@@ -214,8 +263,16 @@ func (a *app) biliLocalVideo(v dy.Video) bili.Video {
 	return bili.Video{
 		BVID: v.ID, Title: v.Desc, Cover: cover, PubDate: v.Created,
 		Owner: bili.Author{Name: creator},
-		Stat:  bili.Stat{View: int64(st.Plays), Danmaku: int64(len(st.Danmaku))},
+		Stat:  bili.Stat{View: int64(localBiliViews(v.ID)), Danmaku: int64(len(st.Danmaku))},
 	}
+}
+
+// localBiliViews gives a local video a stable, random-looking 50w~100w play
+// count for B站's cards and player.
+func localBiliViews(id string) int {
+	h := fnv.New64a()
+	_, _ = h.Write([]byte("bili-view:" + id))
+	return 500000 + int(h.Sum64()%500000)
 }
 
 // biliOpenLocalVideo opens a 本地 file or OpenList video in MyBili's own player,
@@ -267,13 +324,13 @@ func (a *app) biliLocalInitPlayer(bp *biliPlayer) {
 }
 
 func (a *app) biliLocalSyncPlayer(bp *biliPlayer, st localStat) {
-	likes, _, collects, shares := localRailCounts(bp.localVideo.ID)
+	likes, _, collects, _ := localRailCounts(bp.localVideo.ID)
 	bp.rel.Liked, bp.rel.Coins, bp.rel.Favorited = st.Liked, st.Coined, st.Saved
 	bp.video.Stat.Like = int64(likes) + onOff[int64](st.Liked, 1, 0)
 	bp.video.Stat.Coin = int64(collects) + int64(st.Coined)
 	bp.video.Stat.Favorite = int64(collects) + onOff[int64](st.Saved, 1, 0)
 	bp.video.Stat.Danmaku = int64(len(st.Danmaku))
-	bp.video.Stat.View = int64(st.Plays) + int64(shares)
+	bp.video.Stat.View = int64(localBiliViews(bp.localVideo.ID))
 }
 
 // biliLocalAction handles 点赞 / 投币 / 一键三连 / 收藏 / 弹幕 for a local

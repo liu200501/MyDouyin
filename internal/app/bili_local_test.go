@@ -22,7 +22,7 @@ func TestLocalBiliDockShowsLocalVideos(t *testing.T) {
 		return a.bili != nil && a.bili.root == biliRootLocal &&
 			a.lv.following.loaded && tt.HasText("UP主")
 	})
-	if err := tt.Click("进入主页"); err != nil {
+	if err := tt.Click("UP主"); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, a, tt, func() bool {
@@ -34,6 +34,52 @@ func TestLocalBiliDockShowsLocalVideos(t *testing.T) {
 			t.Fatalf("local UP space missing %q: %q", tab, tt.Texts())
 		}
 	}
+}
+
+func TestLocalBiliViewsRange(t *testing.T) {
+	for _, id := range []string{"local:D:\\v\\a.mp4", "local:openlist:ol-1:%2F@Aung15%2FAcacia.mp4"} {
+		v := localBiliViews(id)
+		if v < 500000 || v > 1000000 || localBiliViews(id) != v {
+			t.Fatalf("%s: views=%d, want stable 50w~100w", id, v)
+		}
+	}
+}
+
+func TestLocalCreatorOpensInNewTabAndRootReusesIt(t *testing.T) {
+	a, home := localApp(t)
+	root := filepath.Join(home, "library")
+	writeVideos(t, root, "@甲/作品一.mp4")
+	a.addLocalFolders([]string{root})
+	a.setBrowserMode(true)
+	a.setBrowserTabLayout(browserTabsSide)
+	tt := newTester(a)
+	tt.Frame()
+	if err := tt.Click("本地"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, a, tt, func() bool {
+		return a.cur() != nil && a.cur().local != nil && a.cur().local.kind == localPageRoot &&
+			a.lv.following.loaded && tt.HasText("甲")
+	})
+	before := len(a.browser.tabs)
+	if err := tt.Click("甲"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, a, tt, func() bool {
+		return len(a.browser.tabs) == before+1 && a.browserActiveTab() != nil &&
+			a.browserActiveTab().localOrigin && a.cur() != nil && a.cur().local != nil &&
+			a.cur().local.kind == localPageCreator
+	})
+	if !a.browserLocalRootsVisible() {
+		t.Fatal("root directory should stay visible on the new local tab")
+	}
+	if err := tt.Click("选择根目录：library"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, a, tt, func() bool {
+		return len(a.browser.tabs) == before+1 && a.cur() != nil && a.cur().local != nil &&
+			a.cur().local.kind == localPageRoot
+	})
 }
 
 func TestLocalBiliInteractionsStayLocal(t *testing.T) {

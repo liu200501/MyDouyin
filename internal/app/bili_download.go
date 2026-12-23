@@ -1380,9 +1380,13 @@ func (a *app) biliOpenLocalStream(b *biliApp, bp *biliPlayer) {
 	gen := bp.loadGen
 	playURL := a.lv.files.playURL(bp.localPath)
 	opts := media.StreamOptions{SplitMP4Audio: true}
+	if bp.localMedia {
+		// Keep local media on one stream, like Douyin's local player: split
+		// audio desyncs B站's player and stalls at the start.
+		opts = media.StreamOptions{BoundedPreflight: isOpenListLocal(bp.localVideo)}
+	}
 	if bp.localMedia && bp.localURL != "" {
 		playURL = bp.localURL
-		opts = media.StreamOptions{BoundedPreflight: isOpenListLocal(bp.localVideo)}
 	}
 	native := a.win != nil && media.NativeAvailable
 	openFn := a.biliStreamOpener("")
