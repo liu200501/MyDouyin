@@ -193,6 +193,7 @@ type localVideos struct {
 	catOpen    bool      // the rail's 分类 menu
 	catName    string    // the new category typed there
 	catBox     ui.Handle // its field
+	moreOpen   bool      // the rail's 更多 menu
 	manageOpen bool      // 管理分类
 	drafts     []string  // its fields, a category's new name by its place
 	newName    string    // its field for a new one
@@ -201,7 +202,7 @@ type localVideos struct {
 // modalOpen reports whether a dialog of 本地 is over the window, which the
 // player's keys stay out of.
 func (l *localVideos) modalOpen() bool {
-	return l.confirm != nil || l.manageOpen || l.ol.open || l.panel.open
+	return l.confirm != nil || l.manageOpen || l.ol.open || l.panel.open || l.moreOpen
 }
 
 // loadLocalVideos reads local-videos.json and makes 本地's page.
@@ -901,42 +902,79 @@ func (a *app) localCaption(c *ui.Context, s *slot, stageH, alpha float32, active
 // moving its file to the trash, and back to the cards.
 func (a *app) localRail(c *ui.Context, s *slot, icon, gap, alpha float32, active bool) bool {
 	l := &a.lv
-	col := ui.Column(c.Key("rail")).Absolute().Right(14).Bottom(64).Gap(gap).AlignItems(ui.Center).Opacity(alpha)
+	col := ui.Column(c.Key("rail")).Absolute().Right(14).Bottom(2).Gap(gap).AlignItems(ui.Center).Opacity(alpha)
 	if !active {
 		col.PassThrough()
 	}
 	col.Children(func() {
-		if w, ok := a.localWorkOf(s.v.ID); ok {
-			if cr, ok := a.localCreatorByID(w.CreatorID); ok {
-				size := icon + 16
-				ab := ui.ButtonBase(c.Key("local-author")).Size(size, size).Radius(999).
-					Border(2, white).FocusRing(false).Label(tl("TA的作品"))
-				ab.Children(func() { a.avatar(c, vid, cr.Avatar, cr.Name, size) })
-				if ab.Clicked() {
-					a.toggleLocalWorksPanel(cr.ID)
+		avatarSize := icon + 16
+		author := ui.Box(c.Key("author-wrap")).Size(avatarSize, avatarSize+2).Margin(0, 0, 2, 0)
+		author.Children(func() {
+			if w, ok := a.localWorkOf(s.v.ID); ok {
+				if cr, ok := a.localCreatorByID(w.CreatorID); ok {
+					ab := ui.ButtonBase(c.Key("avatar")).Absolute().Top(0).Left(0).FocusRing(false).
+						Label(tl("TA的作品")).Radius(999).Border(2, white)
+					ab.Children(func() { a.avatar(c, vid, cr.Avatar, cr.Name, avatarSize) })
+					if ab.Clicked() {
+						a.toggleLocalWorksPanel(cr.ID)
+					}
 				}
 			}
+		})
+		action := func(key string, ic *ui.SVG, label, text string, color ui.Color) ui.Element {
+			return railAction(c, key, ic, icon, label, text, color)
 		}
-		if railAction(c, "like", iconHeartFill, icon, onOff(s.v.Liked, "取消喜欢", "喜欢"), "喜欢", onOff(s.v.Liked, vid.accent, white)).Clicked() {
+		if action("like", iconHeartFill, onOff(s.v.Liked, "取消喜欢", "喜欢"), "喜欢", onOff(s.v.Liked, vid.accent, white)).Clicked() {
 			a.toggleLocal(s, false)
 		}
-		if railAction(c, "collects", iconStar, icon, onOff(s.v.Saved, "取消收藏", "收藏"), "收藏", onOff(s.v.Saved, starColor, white)).Clicked() {
+		if action("comments", iconComment, "评论", "评论", white).Clicked() {
+			a.toast = "本地视频没有评论"
+		}
+		if action("collects", iconStar, onOff(s.v.Saved, "取消收藏", "收藏"), "收藏", onOff(s.v.Saved, starColor, white)).Clicked() {
 			a.toggleLocal(s, true)
 		}
-		in := len(l.store.Videos[localVideoPath(s.v)].Categories) > 0
-		cat := railAction(c, "local-category", iconTag, icon, "设置分类", "分类", onOff(in || l.catOpen, vid.accent, white))
-		if cat.Clicked() {
-			l.catOpen = !l.catOpen
+		if action("share", iconShare, "分享", "分享", white).Clicked() {
+			if path := strings.TrimSpace(localVideoPath(s.v)); path != "" {
+				copyText(path)
+				a.toast = "已复制视频路径"
+			}
 		}
-		a.localCategoryMenu(c, cat, s)
-		if railAction(c, "local-trash", iconTrash, icon, onOff(runtime.GOOS == "darwin", "移入废纸篓", "移入回收站"), "删除", white).Clicked() {
-			a.askTrashLocal(s)
+		action("listen", iconHeadphones, "听抖音", "听抖音", white)
+		more := action("more", iconMore, "更多", "", white)
+		if more.Clicked() {
+			l.moreOpen = !l.moreOpen
 		}
-		if railAction(c, "local-overview", iconGrid, icon, "全部视频", "总览", white).Clicked() {
-			a.back()
-		}
+		a.localMoreMenu(c, more, s)
 	})
 	return col.Hovered()
+}
+
+func (a *app) localMoreMenu(c *ui.Context, anchor ui.Element, s *slot) {
+	l := &a.lv
+	if !l.moreOpen {
+		return
+	}
+	ui.PopoverBase(c.Key("more-menu"), anchor, &l.moreOpen, func(panel ui.Element) {
+		panel.AttachTo(anchor, ui.AnchorStart, ui.AnchorEnd).Margin(0, 8, 0, 0).Padding(5).Gap(1).Width(200).
+			Radius(12).Background(ui.Hex("#2b2b2e")).Border(0.5, ui.RGBA(255, 255, 255, 0.14)).
+			Shadow(0, 8, 24, -4, ui.RGBA(0, 0, 0, 0.35)).
+			Role(ui.RoleMenu).FocusGroup(ui.Vertical).Label(tl("更多")).
+			Transition(ui.ElementTransition{Animation: &ui.Snappy, Enter: &ui.Motion{Scale: 0.96}, Exit: &ui.Motion{Scale: 0.98}})
+		in := len(l.store.Videos[localVideoPath(s.v)].Categories) > 0
+		if menuItem(c, iconTag, onOff(in, "设置分类", "分类")).Clicked() {
+			l.moreOpen = false
+			l.catOpen = true
+		}
+		if menuItem(c, iconTrash, onOff(runtime.GOOS == "darwin", "移入废纸篓", "移入回收站")).Clicked() {
+			l.moreOpen = false
+			a.askTrashLocal(s)
+		}
+		if menuItem(c, iconGrid, "全部视频").Clicked() {
+			l.moreOpen = false
+			a.back()
+		}
+		a.localCategoryMenu(c, anchor, s)
+	})
 }
 
 var (
