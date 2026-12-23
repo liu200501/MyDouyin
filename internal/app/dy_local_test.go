@@ -539,19 +539,19 @@ func TestLocalRailCountsAndLikeSave(t *testing.T) {
 		}
 	}
 	a.like(s)
-	tt.Frame()
 	if !s.v.Liked || s.v.Likes != baseLikes+1 || a.toast != "已喜欢" {
 		t.Fatalf("like: liked=%v likes=%d toast=%q", s.v.Liked, s.v.Likes, a.toast)
 	}
+	tt.Frame()
 	path := localVideoPath(s.v)
 	if !a.lv.store.Videos[path].Liked || !reloaded(a).lv.store.Videos[path].Liked {
 		t.Fatal("the like was not kept")
 	}
 	a.collect(s)
-	tt.Frame()
 	if !s.v.Saved || s.v.Collects != baseCollects+1 || a.toast != "已收藏" {
 		t.Fatalf("collect: saved=%v collects=%d toast=%q", s.v.Saved, s.v.Collects, a.toast)
 	}
+	tt.Frame()
 	if !reloaded(a).lv.store.Videos[path].Saved {
 		t.Fatal("the save was not kept")
 	}

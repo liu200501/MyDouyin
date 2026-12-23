@@ -424,7 +424,8 @@ func localRailCounts(id string) (likes, comments, collects, shares int) {
 	comments = 10000 + mix(1, 20000)                   // 1W..3W
 	shares = comments + 10000 + mix(2, 40000)          // 2W..7W
 	collects = shares + 10000 + mix(3, 60000)          // 3W..13W
-	likes = min(collects*7+200000+mix(4, 300000), 1000000) // 41W..100W
+	// Keep headroom for the +1 from a like, so the shown count stays ≤ 100W.
+	likes = min(collects*7+200000+mix(4, 300000), 999000) // 41W..99.9W
 	return
 }
 
