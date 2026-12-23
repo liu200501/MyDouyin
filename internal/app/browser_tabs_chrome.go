@@ -1822,6 +1822,7 @@ func (a *app) browserSideTabBar(c *ui.Context, floating bool) {
 				}
 			})
 		})
+		a.browserLocalRootDirs(c)
 	})
 
 	if !a.browser.dragActive {

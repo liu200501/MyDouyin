@@ -69,3 +69,37 @@ func TestManageFoldersDialogShowsLocalFolders(t *testing.T) {
 		t.Fatalf("added local folder not listed: %q", tt.Texts())
 	}
 }
+
+func TestLocalRootsInSideTabBar(t *testing.T) {
+	a, home := localApp(t)
+	root := filepath.Join(home, "library")
+	writeVideos(t, root, "@甲/作品一.mp4")
+	a.addLocalFolders([]string{root})
+	a.setBrowserMode(true)
+	dy := a.browserActiveTab()
+	tt := newTester(a)
+	tt.Frame()
+	if err := tt.Click("本地"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, a, tt, func() bool {
+		return a.browserActiveTab() == dy && a.cur() != nil && a.cur().local != nil &&
+			a.cur().local.kind == localPageRoot && a.lv.following.loaded && len(a.lv.page.list) == 1
+	})
+	if !tt.HasText("根目录 · library") || !tt.HasText("作品一") {
+		t.Fatalf("side root directory and works should show: %q", tt.Texts())
+	}
+	if err := tt.Click("折叠或展开 library"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	tt.Frame()
+	if !a.lv.collapsed["local:"+root] || tt.HasText("作品一") {
+		t.Fatalf("side directory did not fold the root: %q", tt.Texts())
+	}
+	a.openModeBrowserTab(modeBili, false)
+	tt.Frame()
+	if tt.HasText("根目录 · library") {
+		t.Fatalf("root directory should only show on the local tab: %q", tt.Texts())
+	}
+}
