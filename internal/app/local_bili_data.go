@@ -79,6 +79,7 @@ func (a *app) localBiliStat(key string) localStat {
 		Folders:     slices.Clone(st.Folders),
 		Coined:      st.Coined,
 		Recommended: a.lv.store.Videos[key].Recommended,
+		Danmaku:     a.lv.store.Videos[key].Danmaku,
 	}
 }
 

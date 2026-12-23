@@ -1058,12 +1058,17 @@ func (a *app) localRail(c *ui.Context, s *slot, icon, gap, alpha float32, active
 			}
 		}
 		action("listen", iconHeadphones, "听抖音", "听抖音", white)
-		more := action("more", iconMore, "本地更多", "", white)
-		if more.Clicked() {
-			u.moreOpen = !u.moreOpen
-		}
-		a.localMoreMenu(c, more, s)
-		a.localCategoryMenu(c, more, s)
+		// Separate anchor IDs keep 更多 and 分类 popovers from sharing a key
+		// while one is exiting and the other is entering.
+		moreAnchor := ui.Box(c.Key("more-anchor"))
+		moreAnchor.Children(func() {
+			more := action("more", iconMore, "本地更多", "", white)
+			if more.Clicked() {
+				u.moreOpen = !u.moreOpen
+			}
+			a.localMoreMenu(c, moreAnchor, s)
+			a.localCategoryMenu(c, more, s)
+		})
 	})
 	return col.Hovered()
 }
