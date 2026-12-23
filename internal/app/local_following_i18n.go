@@ -68,6 +68,7 @@ func init() {
 		"查看 TA 的主页": "View their profile",
 		"进入主页":      "Open profile",
 		"打开 %s":      "Open %s",
+		"%d 个合集":     "%d collections",
 	}
 	for zh, en := range entries {
 		if _, ok := enText[zh]; !ok {

@@ -85,7 +85,7 @@ func TestLocalListsVideosOfEveryFolderOnce(t *testing.T) {
 	if len(a.lv.following.folders) != 3 {
 		t.Fatalf("root shows %q", tt.Texts())
 	}
-	if err := tt.Click("下载 视频"); err != nil {
+	if err := tt.Click("打开 下载 视频"); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, a, tt, func() bool {
