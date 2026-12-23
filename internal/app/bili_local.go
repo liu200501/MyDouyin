@@ -138,7 +138,10 @@ func (a *app) biliLocalPreviewCard(c *ui.Context, p *page, i int, s *slot, width
 			TextColor(onOff(b.Hovered(), pal.strong, pal.text)).MaxLines(2)
 	})
 	if b.Clicked() {
-		a.biliOpenLocalVideo(s.v)
+		a.openLocalInNewTab(modeBili, func() {
+			a.biliSelectRoot(biliRootLocal)
+			a.biliOpenLocalVideo(s.v)
+		})
 	}
 	return b
 }

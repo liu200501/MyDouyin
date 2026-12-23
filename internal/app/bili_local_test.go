@@ -1,7 +1,10 @@
 package app
 
 import (
+	"io"
+	"net/http"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"douyin/internal/dy"
@@ -42,6 +45,26 @@ func TestLocalBiliViewsRange(t *testing.T) {
 		if v < 500000 || v > 1000000 || localBiliViews(id) != v {
 			t.Fatalf("%s: views=%d, want stable 50w~100w", id, v)
 		}
+	}
+}
+
+func TestLocalFileHTTPPlayURL(t *testing.T) {
+	a, home := localApp(t)
+	dir := filepath.Join(home, "v")
+	writeVideos(t, dir, "a.mp4")
+	p := filepath.Join(dir, "a.mp4")
+	u := a.lv.files.httpPlayURL(p)
+	if !strings.HasPrefix(u, "http://") {
+		t.Fatalf("httpPlayURL = %q, want http URL", u)
+	}
+	resp, err := http.Get(u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK || string(body) != "not really a video" {
+		t.Fatalf("GET %s: status=%d body=%q", u, resp.StatusCode, body)
 	}
 }
 

@@ -132,7 +132,10 @@ func (a *app) localRowPreviewCard(c *ui.Context, p *page, i int, s *slot, width 
 			TextColor(onOff(b.Hovered(), pal.strong, pal.text)).MaxLines(2)
 	})
 	if b.Clicked() {
-		a.playLocalOrExternal(p, i)
+		a.openLocalInNewTab(modeDouyin, func() {
+			a.root(a.lv.page)
+			a.playLocalOrExternal(a.lv.page, i)
+		})
 	}
 	return b
 }

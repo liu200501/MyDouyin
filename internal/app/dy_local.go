@@ -1204,6 +1204,13 @@ func (f *localFileServer) playURL(path string) string {
 	if runtime.GOOS != "darwin" {
 		return path
 	}
+	return f.httpPlayURL(path)
+}
+
+// httpPlayURL always serves the file through the loopback HTTP server, so
+// players that only accept http/https (B站 player, mpv handoff) work on Windows
+// too. http.ServeContent supports Range requests.
+func (f *localFileServer) httpPlayURL(path string) string {
 	f.once.Do(f.start)
 	if f.addr == "" {
 		return (&url.URL{Scheme: "file", Path: path}).String()

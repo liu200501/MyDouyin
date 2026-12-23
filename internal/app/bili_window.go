@@ -397,7 +397,25 @@ func (a *app) biliBelowSplit(c *ui.Context, bw *biliWindow, key string, stageMin
 // player, pausing bp and posting notifications to bp's host window.
 func (a *app) biliHandoffFor(bp *biliPlayer) {
 	b := a.bili
-	if b == nil || b.svc == nil || bp == nil {
+	if bp == nil {
+		return
+	}
+	if bp.localMedia {
+		u := bp.localURL
+		if u == "" {
+			u = a.lv.files.httpPlayURL(bp.localPath)
+		}
+		a.extHandoff(extStream{
+			title: bp.video.Title, url: u, at: bp.at(),
+			opts: media.StreamOptions{BoundedPreflight: isOpenListLocal(bp.localVideo)},
+		}, func() {
+			if !bp.paused {
+				a.biliTogglePlayFor(bp)
+			}
+		})
+		return
+	}
+	if b == nil || b.svc == nil {
 		return
 	}
 	if bp.owner == nil && bp == b.player {
