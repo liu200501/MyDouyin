@@ -89,6 +89,9 @@ type slot struct {
 	// (localSidecars).
 	sidecars        *localSidecars
 	sidecarsLoading bool
+	// localStatsSeeded: the rail's source-style counters were seeded from the
+	// file's derived display counts, so a.like/a.collect move those numbers.
+	localStatsSeeded bool
 
 	subRawCues      []tiktok.SubtitleCue
 	subTransCues    []tiktok.SubtitleCue

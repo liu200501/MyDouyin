@@ -390,15 +390,42 @@ func (a *app) toggleLocal(s *slot, save bool) {
 	path := localVideoPath(s.v)
 	st := a.lv.store.Videos[path]
 	if save {
-		st.Saved = !st.Saved
+		turn(&s.v.Saved, &s.v.Collects, !st.Saved)
 		s.v.Saved = st.Saved
-		a.sayTurned(true, st.Saved)
+		if !a.turnToastsOff {
+			a.toast = turnedToast(true, st.Saved)
+		}
 	} else {
-		st.Liked = !st.Liked
+		turn(&s.v.Liked, &s.v.Likes, !st.Liked)
 		s.v.Liked = st.Liked
-		a.sayTurned(false, st.Liked)
+		if !a.turnToastsOff {
+			a.toast = onOff(st.Liked, "已喜欢", "已取消喜欢")
+		}
 	}
 	a.lv.put(path, st)
+}
+
+// localRailCounts derives stable display counts for a local video's rail,
+// keyed on the video ID so the same file always shows the same numbers:
+// 喜欢 ≫ 收藏 > 分享 > 评论, all within 1W..100W.
+func localRailCounts(id string) (likes, comments, collects, shares int) {
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(id))
+	seed := h.Sum64()
+	mix := func(salt uint64, span int) int {
+		x := seed ^ (salt * 0x9e3779b97f4a7c15)
+		x ^= x >> 30
+		x *= 0xbf58476d1ce4e5b9
+		x ^= x >> 27
+		x *= 0x94d049bb133111eb
+		x ^= x >> 31
+		return int(x % uint64(span))
+	}
+	comments = 10000 + mix(1, 20000)                   // 1W..3W
+	shares = comments + 10000 + mix(2, 40000)          // 2W..7W
+	collects = shares + 10000 + mix(3, 60000)          // 3W..13W
+	likes = min(collects*7+200000+mix(4, 300000), 1000000) // 41W..100W
+	return
 }
 
 // localKeys are the 抖音 keys that work over a local video: the rest ask
@@ -898,10 +925,17 @@ func (a *app) localCaption(c *ui.Context, s *slot, stageH, alpha float32, active
 	return hovered || col.Hovered()
 }
 
-// localRail is the rail beside a local video: 喜欢, 收藏 and 分类 kept here,
-// moving its file to the trash, and back to the cards.
+// localRail is the rail beside a local video, as Douyin's: 喜欢, 评论, 收藏,
+// 分享, 听抖音 and 更多, with its own stable counts and persisted like/save.
 func (a *app) localRail(c *ui.Context, s *slot, icon, gap, alpha float32, active bool) bool {
 	l := &a.lv
+	if !s.localStatsSeeded {
+		likes, comments, collects, shares := localRailCounts(s.v.ID)
+		s.v.Likes = likes + onOff(s.v.Liked, 1, 0)
+		s.v.Collects = collects + onOff(s.v.Saved, 1, 0)
+		s.v.Comments, s.v.Shares = comments, shares
+		s.localStatsSeeded = true
+	}
 	col := ui.Column(c.Key("rail")).Absolute().Right(14).Bottom(64).Gap(gap).AlignItems(ui.Center).Opacity(alpha)
 	if !active && alpha <= 0.01 {
 		col.PassThrough()
@@ -924,16 +958,16 @@ func (a *app) localRail(c *ui.Context, s *slot, icon, gap, alpha float32, active
 		action := func(key string, ic *ui.SVG, label, text string, color ui.Color) ui.Element {
 			return railAction(c, key, ic, icon, label, text, color)
 		}
-		if action("like", iconHeartFill, onOff(s.v.Liked, "取消喜欢", "喜欢"), "喜欢", onOff(s.v.Liked, vid.accent, white)).Clicked() {
-			a.toggleLocal(s, false)
+		if action("like", iconHeartFill, onOff(s.v.Liked, "取消喜欢", "喜欢"), count(s.v.Likes), onOff(s.v.Liked, vid.accent, white)).Clicked() {
+			a.like(s)
 		}
-		if action("comments", iconComment, "评论", "评论", white).Clicked() {
+		if action("comments", iconComment, "评论", count(s.v.Comments), white).Clicked() {
 			a.toast = "本地视频没有评论"
 		}
-		if action("collects", iconStar, onOff(s.v.Saved, "取消收藏", "收藏"), "收藏", onOff(s.v.Saved, starColor, white)).Clicked() {
-			a.toggleLocal(s, true)
+		if action("collects", iconStar, onOff(s.v.Saved, "取消收藏", "收藏"), count(s.v.Collects), onOff(s.v.Saved, starColor, white)).Clicked() {
+			a.collect(s)
 		}
-		if action("share", iconShare, "分享", "分享", white).Clicked() {
+		if action("share", iconShare, "分享", count(s.v.Shares), white).Clicked() {
 			if path := strings.TrimSpace(localVideoPath(s.v)); path != "" {
 				copyText(path)
 				a.toast = "已复制视频路径"

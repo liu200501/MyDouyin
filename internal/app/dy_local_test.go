@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"douyin/internal/dy"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -497,5 +498,67 @@ func clickMoreRail(t *testing.T, a *app, tt *ui.Tester) {
 	tt.Frame()
 	if !a.lv.moreOpen {
 		t.Fatal("more menu did not open")
+	}
+}
+
+// The local rail shows stable 1W..100W counts with 喜欢 ≫ 收藏 > 分享 > 评论,
+// and its 喜欢/收藏 use Douyin's own like/collect + turn logic, kept locally.
+func TestLocalRailCountsAndLikeSave(t *testing.T) {
+	for _, id := range []string{"local:D:\\v\\one.mp4", "local:D:\\v\\two.mp4", "local:openlist:ol-1:%2F@Aung15%2FAcacia.mp4"} {
+		likes, comments, collects, shares := localRailCounts(id)
+		if comments < 10000 || comments > 1000000 || shares < 10000 || shares > 1000000 ||
+			collects < 10000 || collects > 1000000 || likes < 10000 || likes > 1000000 {
+			t.Fatalf("%s: counts out of 1W..100W: likes=%d comments=%d collects=%d shares=%d", id, likes, comments, collects, shares)
+		}
+		if !(likes > collects*3 && collects > shares && shares > comments) {
+			t.Fatalf("%s: wrong ordering: likes=%d collects=%d shares=%d comments=%d", id, likes, collects, shares, comments)
+		}
+		l2, c2, s2, sh2 := localRailCounts(id)
+		if l2 != likes || c2 != comments || s2 != collects || sh2 != shares {
+			t.Fatalf("%s: counts are not stable", id)
+		}
+	}
+
+	a, home := localApp(t)
+	dir := filepath.Join(home, "v")
+	writeVideos(t, dir, "one.mp4")
+	a.addLocalFolders([]string{dir})
+	a.setLiked = func(string, bool) error { t.Error("a local like went to Douyin"); return nil }
+	a.setSaved = func(dy.Video, bool) error { t.Error("a local save went to Douyin"); return nil }
+	tt := newTester(a)
+	tt.Frame()
+	p := playLocal(t, a, tt, 1)
+	s := p.list[0]
+	baseLikes, baseComments, baseCollects, baseShares := localRailCounts(s.v.ID)
+	if s.v.Likes != baseLikes || s.v.Collects != baseCollects || s.v.Comments != baseComments || s.v.Shares != baseShares {
+		t.Fatalf("rail did not seed the slot's counts: %+v", s.v)
+	}
+	for _, text := range []string{count(s.v.Likes), count(s.v.Comments), count(s.v.Collects), count(s.v.Shares)} {
+		if !tt.HasText(text) {
+			t.Fatalf("rail does not show %q", text)
+		}
+	}
+	a.like(s)
+	tt.Frame()
+	if !s.v.Liked || s.v.Likes != baseLikes+1 || a.toast != "已喜欢" {
+		t.Fatalf("like: liked=%v likes=%d toast=%q", s.v.Liked, s.v.Likes, a.toast)
+	}
+	path := localVideoPath(s.v)
+	if !a.lv.store.Videos[path].Liked || !reloaded(a).lv.store.Videos[path].Liked {
+		t.Fatal("the like was not kept")
+	}
+	a.collect(s)
+	tt.Frame()
+	if !s.v.Saved || s.v.Collects != baseCollects+1 || a.toast != "已收藏" {
+		t.Fatalf("collect: saved=%v collects=%d toast=%q", s.v.Saved, s.v.Collects, a.toast)
+	}
+	if !reloaded(a).lv.store.Videos[path].Saved {
+		t.Fatal("the save was not kept")
+	}
+	a.like(s)
+	a.collect(s)
+	tt.Frame()
+	if s.v.Liked || s.v.Likes != baseLikes || s.v.Saved || s.v.Collects != baseCollects {
+		t.Fatalf("turning back: likes=%d collects=%d liked=%v saved=%v", s.v.Likes, s.v.Collects, s.v.Liked, s.v.Saved)
 	}
 }
