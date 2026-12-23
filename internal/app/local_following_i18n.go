@@ -72,6 +72,7 @@ func init() {
 		"默认收藏夹":      "Default favorites",
 		"新建收藏夹名称":    "New favorite folder name",
 		"完成":         "Done",
+		"暂无本地视频":     "No local videos yet",
 	}
 	for zh, en := range entries {
 		if _, ok := enText[zh]; !ok {
