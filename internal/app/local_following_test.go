@@ -191,7 +191,12 @@ func TestLocalPlaybackOpensCreatorWorksPanel(t *testing.T) {
 
 	tt := newTester(a)
 	tt.Frame()
-	openLocal(t, a, tt, 2)
+	if err := tt.Click("本地"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, a, tt, func() bool {
+		return a.cur() == a.lv.page && a.lv.following.loaded && len(a.lv.page.list) == 2
+	})
 	if err := tt.Click("作品一"); err != nil {
 		t.Fatal(err)
 	}
