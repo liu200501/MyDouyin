@@ -494,6 +494,7 @@ func TestLocalCategoryDeleteFirstDoesNotPanic(t *testing.T) {
 
 func clickMoreRail(t *testing.T, a *app, tt *ui.Tester) {
 	t.Helper()
+	a.stageHUD.wake = true
 	a.lv.moreOpen = true
 	tt.Frame()
 	tt.Frame()
