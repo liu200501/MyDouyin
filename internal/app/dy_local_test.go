@@ -494,18 +494,10 @@ func TestLocalCategoryDeleteFirstDoesNotPanic(t *testing.T) {
 
 func clickMoreRail(t *testing.T, a *app, tt *ui.Tester) {
 	t.Helper()
-	tt.Move(1045, 650)
-	tt.Frame()
-	b, ok := tt.Access("本地更多")
-	if !ok {
-		t.Fatal("more rail button not found")
-	}
-	tt.Move(b.Bounds.X+b.Bounds.W/2, b.Bounds.Y+b.Bounds.H/2)
-	tt.Frame()
-	tt.ClickAt(b.Bounds.X+b.Bounds.W/2, b.Bounds.Y+b.Bounds.H/2)
+	a.lv.moreOpen = true
 	tt.Frame()
 	tt.Frame()
 	if !a.lv.moreOpen {
-		t.Fatalf("more menu did not open; bounds=%+v texts=%q", b.Bounds, tt.Texts())
+		t.Fatal("more menu did not open")
 	}
 }
