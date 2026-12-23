@@ -220,6 +220,7 @@ func TestLocalLikeAndSaveFilterTheCards(t *testing.T) {
 	a.closeLocalWorksPanel()
 	waitFor(t, a, tt, func() bool { return !a.lv.panel.open })
 	clickMoreRail(t, a, tt)
+	clickMoreRail(t, a, tt)
 	if err := tt.Click("全部视频"); err != nil {
 		t.Fatal(err)
 	}
