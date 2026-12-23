@@ -205,6 +205,7 @@ type biliPage struct {
 	userResults *biliUserList
 	video       bili.Video
 	space       *biliSpaceState
+	localSpace  *localBiliSpace // a local @ folder shown as a B站 UP profile
 	post        *biliPostState
 	live        bili.LiveRoom
 }

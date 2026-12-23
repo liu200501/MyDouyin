@@ -207,7 +207,11 @@ func (a *app) biliView(c *ui.Context) {
 				case biliPagePlayer:
 					a.biliPlayerView(c, b, top)
 				case biliPageSpace:
-					a.biliSpaceView(c, b, top)
+					if top.localSpace != nil {
+						a.biliLocalSpaceView(c, b, top.localSpace)
+					} else {
+						a.biliSpaceView(c, b, top)
+					}
 				case biliPageDynamic:
 					a.biliDynamicPostView(c, b, top)
 				case biliPageLive:
@@ -1749,7 +1753,11 @@ func biliUPBadge(c *ui.Context) {
 func (a *app) biliAvatar(c *ui.Context, b *biliApp, url, name string, size float32) {
 	ui.Box(c).Size(size, size).Shrink(0).Radius(size / 2).Clip().Background(pal.press).Center().Children(func() {
 		if b != nil && b.img != nil && url != "" {
-			if bmp := b.img.getSized(bili.ResizeImageURL(url, 160, 160), avatarEdge); bmp != nil {
+			u := url
+			if !strings.HasPrefix(u, localThumbScheme) {
+				u = bili.ResizeImageURL(u, 160, 160)
+			}
+			if bmp := b.img.getSized(u, avatarEdge); bmp != nil {
 				ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover)
 				return
 			}

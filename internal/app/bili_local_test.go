@@ -20,10 +20,19 @@ func TestLocalBiliDockShowsLocalVideos(t *testing.T) {
 	}
 	waitFor(t, a, tt, func() bool {
 		return a.bili != nil && a.bili.root == biliRootLocal &&
-			a.lv.following.loaded && tt.HasText("作品一")
+			a.lv.following.loaded && tt.HasText("UP主")
 	})
-	if !tt.HasText("UP主") {
-		t.Fatalf("B站 local grid missing the UP name: %q", tt.Texts())
+	if err := tt.Click("进入主页"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, a, tt, func() bool {
+		return len(a.bili.stack) > 0 && a.bili.top().kind == biliPageSpace &&
+			a.bili.top().localSpace != nil && tt.HasText("作品一")
+	})
+	for _, tab := range []string{"最新发布", "最多播放", "最多收藏", "动态"} {
+		if !tt.HasText(tab) {
+			t.Fatalf("local UP space missing %q: %q", tab, tt.Texts())
+		}
 	}
 }
 

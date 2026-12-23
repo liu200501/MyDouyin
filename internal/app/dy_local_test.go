@@ -60,7 +60,7 @@ func openLocal(t *testing.T, a *app, tt *ui.Tester, n int) {
 	}
 	waitFor(t, a, tt, func() bool { return a.cur() == a.lv.page && a.lv.following.loaded })
 	if len(a.lv.following.folders) > 0 {
-		if err := tt.Click(a.lv.following.folders[0].Desc); err != nil {
+		if err := tt.Click("打开 " + a.lv.following.folders[0].Desc); err != nil {
 			t.Fatal(err)
 		}
 	}

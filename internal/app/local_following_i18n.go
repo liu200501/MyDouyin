@@ -64,6 +64,10 @@ func init() {
 		"已投币":               "Coined",
 		"已取消投币":             "Coin removed",
 		"选择根目录：%s": "Select root folder: %s",
+		"本地视频没有动态":  "No local posts",
+		"查看 TA 的主页": "View their profile",
+		"进入主页":      "Open profile",
+		"打开 %s":      "Open %s",
 	}
 	for zh, en := range entries {
 		if _, ok := enText[zh]; !ok {

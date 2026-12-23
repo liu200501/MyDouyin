@@ -142,7 +142,7 @@ func (a *app) localFollowingFolderRow(c *ui.Context, f dy.Video) {
 		sub = tl("OpenList 网盘")
 	}
 	b := ui.ButtonBase(c.Key("local-folder-row:" + f.ID)).Row().Height(54).PaddingX(14).Radius(10).
-		Gap(10).AlignItems(ui.Center).FocusRing(false).Label(tl(f.Desc))
+		Gap(10).AlignItems(ui.Center).FocusRing(false).Label(tl("打开 " + f.Desc))
 	b.Background(pal.raised).Border(1, pal.cardBorder)
 	if b.Hovered() {
 		b.Background(pal.hover)
