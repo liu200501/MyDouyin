@@ -410,6 +410,44 @@ func (a *app) browserNewTabView(c *ui.Context) {
 							a.browserLaunchModeInTab(t, mode)
 						}
 					}
+					// MyDyLocal / MyBiLocal launch as independent local modes.
+					for _, loc := range []struct {
+						key   string
+						kind  localSurfaceKind
+						title string
+						sub   string
+						icon  *ui.SVG
+					}{
+						{"dylocal", localSurfaceDy, "MyDyLocal", "本地视频 · 关注 · 喜欢收藏推荐", iconFolder},
+						{"bililocal", localSurfaceBili, "MyBiLocal", "本地视频 · 动态 · 历史 · 收藏夹", iconFolder},
+					} {
+						loc := loc
+						card := ui.ButtonBase(c.Key("nt-"+loc.key)).Row().Width(cardW).Height(64).
+							Padding(10, 12).Gap(10).Radius(12).AlignItems(ui.Center).
+							FocusRing(false).Label(rawStr(tl(loc.title)))
+						hovered := card.Hovered()
+						card.Background(onOff(hovered, pal.pillHoverBg, pal.raised)).
+							Border(1, onOff(hovered, pal.cardHoverBd, pal.cardBorder))
+						openLocal := func(bg bool) { a.enterLocalSurface(loc.kind) }
+						a.browserCardInput(card, openLocal)
+						card.ContextMenu(func(menu *ui.Menu) {
+							if menu.Item(tl("在当前标签页打开")).Chosen() {
+								a.enterLocalSurface(loc.kind)
+							}
+						})
+						card.Children(func() {
+							ui.Box(c).Size(32, 32).Radius(8).Background(pal.hover).Center().Shrink(0).Children(func() {
+								ui.Icon(c, loc.icon).Size(16, 16).TextColor(pal.accent)
+							})
+							ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
+								ui.Text(c, rawStr(tl(loc.title))).FontSize(13.5).FontWeight(600).TextColor(pal.strong).SingleLine()
+								ui.Text(c, rawStr(tl(loc.sub))).FontSize(11.5).TextColor(pal.muted).SingleLine()
+							})
+						})
+						if card.Clicked() && !a.browserHandleCardClick(card, openLocal) {
+							a.enterLocalSurface(loc.kind)
+						}
+					}
 				})
 			})
 

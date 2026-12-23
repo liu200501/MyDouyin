@@ -30,9 +30,6 @@ type videoFeedbackNotice struct {
 }
 
 func (a *app) videoRecommended(s *slot) bool {
-	if a.localSurface == localSurfaceDy && s != nil {
-		return a.lv.store.Videos[localVideoPath(s.v)].Recommended
-	}
 	if !a.signedIn {
 		return false
 	}
@@ -48,20 +45,10 @@ func (a *app) canMarkNotInterested(s *slot) bool {
 }
 
 func (a *app) canRecommend(s *slot) bool {
-	if a.localSurface == localSurfaceDy {
-		return s != nil && s.v.ID != "" && s.v.Live == nil && isLocalVideo(s.v)
-	}
 	return a.mode == modeDouyin && s != nil && s.v.ID != "" && s.v.Live == nil && a.setRecommended != nil
 }
 
 func (a *app) sendVideoFeedback(s *slot, action videoFeedbackAction) {
-	if a.localSurface == localSurfaceDy && s != nil && action == feedbackRecommend {
-		key := localVideoPath(s.v)
-		want := !a.lv.store.Videos[key].Recommended
-		a.localSetRecommended(key, want)
-		a.toast = onOff(want, "已推荐给朋友", "已取消推荐")
-		return
-	}
 	if a.mode != modeDouyin || s == nil || a.shownVideo() != s || s.v.ID == "" || s.v.Live != nil {
 		return
 	}

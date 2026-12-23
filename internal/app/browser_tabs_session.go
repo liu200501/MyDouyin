@@ -149,6 +149,9 @@ func (a *app) browserCaptureCurrentIntoTab(t *browserTab) {
 		return
 	}
 	t.mode = a.mode
+	if a.localSurface != localSurfaceNone {
+		t.localUI = a.localUI
+	}
 	if a.mode.isPlugin() {
 		t.pluginID = a.resolvePluginID(a.mode)
 	} else {
@@ -161,7 +164,45 @@ func (a *app) browserCaptureCurrentIntoTab(t *browserTab) {
 			if a.browser.sharedBili == nil {
 				a.browser.sharedBili = a.bili
 			}
-			a.browserSyncBiliAuthOut(a.bili)
+			if a.localSurface == localSurfaceNone {
+				a.browserSyncBiliAuthOut(a.bili)
+			}
+		}
+	case modeBiLocal:
+		t.bili = a.bili
+	case modeDyLocal:
+		stacks := a.stacks
+		if stacks == nil {
+			stacks = map[*page][]*page{}
+		}
+		tabPages := a.tabPages
+		if tabPages == nil {
+			tabPages = map[int]*page{}
+		}
+		t.short = &shortTabSession{
+			mode:        modeDyLocal,
+			pages:       a.pages,
+			stacks:      stacks,
+			query:       a.query,
+			paused:      a.paused,
+			held:        a.held,
+			sheet:       a.sheet,
+			picks:       a.picks,
+			feed:        a.feed,
+			home:        a.home,
+			orbitPicks:  a.orbitPicks,
+			follow:      a.follow,
+			friends:     a.friends,
+			live:        a.live,
+			drama:       a.drama,
+			mine:        a.mine,
+			mineTab:     a.mineTab,
+			mineFrom:    a.mineFrom,
+			tab:         a.tab,
+			tabPages:    tabPages,
+			liveChat:    a.liveChat,
+			theater:     a.theater,
+			theaterPrev: a.theaterPrev,
 		}
 	case modeYouTube:
 		t.yt = a.yt
@@ -1374,6 +1415,8 @@ func (a *app) browserInstallTabPointers(t *browserTab) {
 	if t == nil || t.kind != browserTabMode {
 		return
 	}
+	a.localSurface = t.localSurface
+	a.localUI = t.localUI
 	if (a.mode == modeTikTok) != (t.mode == modeTikTok) {
 		a.browserSwapShortPlatform(t.mode == modeTikTok)
 	}
@@ -1387,9 +1430,11 @@ func (a *app) browserInstallTabPointers(t *browserTab) {
 		a.activePluginID = ""
 	}
 	switch t.mode {
-	case modeBili:
+	case modeBili, modeBiLocal:
 		a.bili = t.bili
-		a.browserSyncBiliAuthIn(t.bili)
+		if t.mode == modeBili && a.localSurface == localSurfaceNone {
+			a.browserSyncBiliAuthIn(t.bili)
+		}
 	case modeYouTube:
 		a.yt = t.yt
 		a.browserSyncYTAuthIn(t.yt)
@@ -1405,7 +1450,7 @@ func (a *app) browserInstallTabPointers(t *browserTab) {
 		a.ml = t.ml
 	case modeXimalaya:
 		a.xm = t.xm
-	case modeDouyin:
+	case modeDouyin, modeDyLocal:
 		if s := t.short; s != nil {
 			a.pages = s.pages
 			a.stacks = s.stacks
@@ -1688,6 +1733,7 @@ func (a *app) activateBrowserTab(id uint64) {
 	a.browserClearTransientUI()
 	a.browser.activeID = next.id
 	a.localSurface = next.localSurface
+	a.localUI = next.localUI
 
 	if next.kind == browserTabNew {
 		next.lastActiveAt = now

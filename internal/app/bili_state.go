@@ -249,7 +249,6 @@ type biliApp struct {
 
 	root  biliRootKind
 	stack []*biliPage
-	localTab string // MyBiLocal's active local page: 本地/推荐/关注/我的喜欢/我的收藏/我的推荐
 
 	// Original Bilibili homepage: active partition (0 = 推荐, >0 = v2 tid)
 	// and per-partition video lists.

@@ -179,6 +179,10 @@ func (a *app) biliGridDensityBar(c *ui.Context, scope string) {
 // canvas (2-row channel grid homepage, classic two-column watch page, and
 // live.bilibili.com live room).
 func (a *app) biliView(c *ui.Context) {
+	if a.mode == modeBiLocal {
+		a.localBiliMain(c)
+		return
+	}
 	b := a.ensureBili()
 	a.biliEnsureActiveLoaded()
 
@@ -372,17 +376,6 @@ func (a *app) biliDock(c *ui.Context, b *biliApp, winH float32) {
 	var items []dockSpec
 	divs := 0
 	ids := a.biliLayout().ordered()
-	if a.localSurface == localSurfaceBili {
-		items = []dockSpec{
-			{id: "local", icon: iconFolder, label: "本地", isPage: true, root: biliRootLocal},
-			{id: "feed", icon: iconSpark, label: "推荐", isPage: true, root: biliRootHome},
-			{id: "follow", icon: iconFollow, label: "关注", isPage: true, root: biliRootDynamic},
-			{id: "likes", icon: iconHeart, label: "我的喜欢", isPage: true, root: biliRootMine},
-			{id: "saves", icon: iconStar, label: "我的收藏", isPage: true, root: biliRootMine},
-			{id: "recommends", icon: iconSpark, label: "我的推荐", isPage: true, root: biliRootMine},
-		}
-		ids = nil
-	}
 	for _, id := range ids {
 		if a.biliSidebar.hidden[id] {
 			continue
@@ -410,16 +403,8 @@ func (a *app) biliDock(c *ui.Context, b *biliApp, winH float32) {
 			switch it.id {
 			case "hist":
 				on, click = a.hubUI.open && a.hubUI.mode != hubPanelBookmarks, a.openHubHistory
-			case "local", "feed", "follow", "likes", "saves", "recommends":
-				if a.localSurface == localSurfaceBili {
-					on = len(b.stack) == 0 && b.root == biliRootLocal && b.localTab == it.label
-					click = func() {
-						b.stack = nil
-						b.root = biliRootLocal
-						b.localTab = it.label
-						a.biliStopPlayer()
-					}
-				} else if it.id == "local" && a.browser.on {
+			case "local":
+				if a.browser.on {
 					click = func() { a.enterLocalSurface(localSurfaceBili) }
 				}
 			case "watchlater":

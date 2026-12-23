@@ -443,7 +443,7 @@ func (a *app) view(c *ui.Context) {
 	switch a.mode {
 	case modeHongguo:
 		a.mainVideo.off = !a.hgPlaying() || a.settingsOpen || a.upd.dialogOpen || a.hgModalOpen() || a.picViewer.open
-	case modeBili:
+	case modeBili, modeBiLocal:
 		a.mainVideo.off = !(a.biliPlaying() || a.biliLivePlaying()) || a.settingsOpen || a.upd.dialogOpen || a.biliModalOpen() || a.picViewer.open
 	case modeYouTube:
 		a.mainVideo.off = !a.ytPlaying() || a.settingsOpen || a.upd.dialogOpen || a.ytModalOpen() || a.picViewer.open
@@ -677,7 +677,7 @@ func (a *app) view(c *ui.Context) {
 			a.hgView(c)
 			return
 		}
-		if a.mode == modeBili {
+		if a.mode == modeBili || a.mode == modeBiLocal {
 			a.biliView(c)
 			return
 		}
@@ -1170,6 +1170,8 @@ func (a *app) pageBody(c *ui.Context, p *page, beside bool) {
 			}
 		}
 		switch {
+		case p.local != nil && p.local.kind == localPageFollow:
+			a.localFollowSplitView(c, p)
 		case p.plays():
 			if three {
 				a.threeColPanel(c, a.sheet, leftW)
@@ -1573,9 +1575,39 @@ func (a *app) mineHeader(c *ui.Context) {
 	})
 	if a.mineTab == "收藏" && !a.isTikTok() {
 		if p := a.mine["收藏"]; p != nil {
-			a.savesFoldersBar(c, p)
+			if a.isLocalTabActive() {
+				a.localSavesFoldersBar(c, p)
+			} else {
+				a.savesFoldersBar(c, p)
+			}
 		}
 	}
+}
+
+// localSavesFoldersBar is MyDyLocal's own 收藏 folder strip, backed only by
+// local-videos.json and the private local tab.
+func (a *app) localSavesFoldersBar(c *ui.Context, p *page) {
+	if p.localFav == "" {
+		p.localFav = "__all__"
+	}
+	p.restart = func() dy.Pager[dy.Video] {
+		if p.localFav == "" || p.localFav == "__all__" {
+			return oneShotLocalPager(a.localFilterVideos("收藏"))
+		}
+		return oneShotLocalPager(a.localFolderVideos(p.localFav))
+	}
+	ui.ScrollHorizontal(c.Key("dy-local-saves-folders")).Height(36+barGutter).Padding(2, 24, barGutter, 24).Gap(8).AlignItems(ui.Center).Children(func() {
+		if a.biliPill(c, "dy-local-saves-all", "全部", p.localFav == "__all__") {
+			p.localFav = "__all__"
+			a.refresh(p)
+		}
+		for _, f := range a.localFavFolders() {
+			if savesFolderPill(c, "dy-local-saves-f:"+f.ID, f.Name, len(a.localFolderVideos(f.ID)), p.localFav == f.ID) {
+				p.localFav = f.ID
+				a.refresh(p)
+			}
+		}
+	})
 }
 
 // historyFindField finds in 观看历史 what is typed, on Enter (#61).
@@ -4359,7 +4391,7 @@ func (a *app) showsPlayer() bool {
 	switch a.mode {
 	case modeHongguo:
 		return a.hgPlaying()
-	case modeBili:
+	case modeBili, modeBiLocal:
 		return a.biliPlaying() || a.biliLivePlaying()
 	case modeRenren:
 		return a.rrPlaying()
@@ -4762,7 +4794,9 @@ func (a *app) refreshFunc() func() {
 	switch a.mode {
 	case modeBili:
 		return a.biliRefreshKey
-	case modeDouyin, modeTikTok:
+	case modeBiLocal:
+		return func() { a.localState().biliTab = "home"; a.redraw() }
+	case modeDouyin, modeTikTok, modeDyLocal:
 		return a.refreshKey
 	case modeYouTube:
 		return a.ytRefreshKey

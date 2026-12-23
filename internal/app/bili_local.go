@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 	"hash/fnv"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -28,10 +29,7 @@ type localBiliSpace struct {
 // creator whose page replicates B站's source space page.
 func (a *app) biliLocalView(c *ui.Context, b *biliApp) {
 	l := &a.lv
-	p := a.cur()
-	if p == nil {
-		p = l.page
-	}
+	u := a.localState()
 	a.localRootTab()
 	if !l.following.loaded && !l.following.loading {
 		a.loadLocalFollowing()
@@ -58,52 +56,206 @@ func (a *app) biliLocalView(c *ui.Context, b *biliApp) {
 				a.localRootDirRow(c, g, sel.Key == g.Key)
 			}
 		}
-		groups := map[string][]int{}
-		for i, s := range p.list {
-			if w, ok := a.localWorkOf(s.v.ID); ok {
-				groups[w.CreatorID] = append(groups[w.CreatorID], i)
-			}
-		}
-		switch b.localTab {
-		case "关注":
-			for _, cr := range a.localDisplayCreators() {
-				if a.localIsFollowed(cr.ID) {
-					a.biliLocalFollowingRow(c, p, cr, groups[cr.ID])
+		ui.Row(c.Key("bili-local-tabs")).Height(42).Padding(4, 14, 8, 14).Gap(20).AlignItems(ui.Center).Children(func() {
+			for _, t := range []struct{ key, label string }{
+				{"home", "本地"}, {"dynamic", "动态"},
+				{"history", "历史记录"}, {"favorites", "收藏夹"}, {"likes", "我的喜欢"},
+			} {
+				if a.biliUnderlineTab(c, "bili-local-tab:"+t.key, t.label, u.biliTab == t.key) && u.biliTab != t.key {
+					u.biliTab = t.key
 				}
 			}
+		})
+		ui.Box(c).FillWidth().Height(1).Background(pal.hairline)
+		switch u.biliTab {
+		case "home":
+			a.biliLocalGrid(c, b, "local-home", a.localShuffledVideos(), "暂无本地视频")
 			return
-		case "推荐", "我的喜欢", "我的收藏", "我的推荐":
-			var vs []dy.Video
-			switch b.localTab {
-			case "推荐":
-				vs = a.localShuffledVideos()
-			case "我的喜欢":
-				vs = a.localFilterVideos("喜欢")
-			case "我的收藏":
-				vs = a.localFilterVideos("收藏")
-			case "我的推荐":
-				vs = a.localFilterVideos("推荐")
-			}
-			items := make([]bili.Video, 0, len(vs))
-			for _, v := range vs {
-				items = append(items, a.biliLocalVideo(v))
-			}
-			list := &biliVideoList{items: items, loaded: true, hasMore: false}
-			list.onOpen = func(idx int, _ bili.Video) {
-				if idx >= 0 && idx < len(vs) {
-					a.biliOpenLocalVideo(vs[idx])
-				}
-			}
-			a.biliVideoGrid(c, b, "bili-local:"+b.localTab, list, "暂无本地视频", nil, nil)
+		case "dynamic":
+			a.biliLocalDynamicBody(c, b)
+			return
+		case "history":
+			a.biliLocalHistoryBody(c, b)
+			return
+		case "favorites":
+			a.biliLocalFavoritesBody(c, b)
+			return
+		case "likes":
+			a.biliLocalGrid(c, b, "local-likes", a.localBiliLikedVideos(), "暂无喜欢的本地视频")
 			return
 		}
 		for _, cr := range sel.Creators {
-			a.biliLocalFollowingRow(c, p, cr, groups[cr.ID])
+			p, idxs := a.biliLocalCreatorPreview(cr)
+			a.biliLocalFollowingRow(c, p, cr, idxs)
 		}
 		for _, f := range sel.Folders {
 			a.localFollowingFolderRow(c, f)
 		}
 	})
+}
+
+// biliLocalCreatorPreview builds the right-hand preview strip of a 本地 row
+// from the creator's own works, so the preview never disappears because of a
+// filter or a browser tab's current list.
+func (a *app) biliLocalCreatorPreview(cr localCreator) (*page, []int) {
+	vs, _ := a.localCreatorPager(cr.ID, "")()
+	p := &page{list: make([]*slot, len(vs))}
+	idxs := make([]int, len(vs))
+	for i, v := range vs {
+		v := v
+		p.list[i] = &slot{v: v}
+		idxs[i] = i
+	}
+	return p, idxs
+}
+
+// biliLocalGrid renders local videos with MyBili's own video grid.
+func (a *app) biliLocalGrid(c *ui.Context, b *biliApp, key string, vs []dy.Video, empty string) {
+	u := a.localState()
+	const pageSize = 24
+	shown := u.biliGridCount[key]
+	if shown < pageSize {
+		shown = pageSize
+	}
+	if shown > len(vs) {
+		shown = len(vs)
+	}
+	items := make([]bili.Video, 0, shown)
+	for _, v := range vs[:shown] {
+		items = append(items, a.biliLocalVideo(v))
+	}
+	list := &biliVideoList{items: items, loaded: true, hasMore: shown < len(vs)}
+	list.onOpen = func(idx int, _ bili.Video) {
+		if idx >= 0 && idx < shown {
+			a.biliOpenLocalVideo(vs[idx])
+		}
+	}
+	a.biliVideoGrid(c, b, key, list, empty, func() {
+		next := min(shown+pageSize, len(vs))
+		if next > shown {
+			u.biliGridCount[key] = next
+			c.Invalidate()
+		}
+	}, nil)
+}
+
+// biliLocalDynamicBody mirrors biliDynamicView: 全部动态 + followed UPs on the
+// left, their newest local works on the right, with no B站 API calls.
+func (a *app) biliLocalDynamicBody(c *ui.Context, b *biliApp) {
+	crs := a.localDisplayCreators()
+	u := a.localState()
+	winW, _ := a.roomSize(c)
+	inset := biliFeedMargin(winW - a.pageLeft())
+	ui.Row(c.Key("bili-local-dyn-bar")).Height(48).Padding(4, inset+barGutter, 4, inset).Gap(20).AlignItems(ui.Center).Children(func() {
+		ui.Text(c, tl("关注动态")).FontSize(17).FontWeight(700).TextColor(pal.strong)
+		if a.biliUnderlineTab(c, "bldyn-all", "综合", u.biliDynAll) {
+			u.biliDynAll = true
+		}
+		if a.biliUnderlineTab(c, "bldyn-video", "视频", !u.biliDynAll) {
+			u.biliDynAll = false
+		}
+		ui.Spacer(c)
+		a.biliGridDensityBar(c, "dynamic")
+	})
+	ui.Row(c.Key("bili-local-dyn-body")).Grow(1).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
+		if winW >= biliDynUpsMinWin {
+			ui.Column(c.Key("bldyn-ups")).Width(biliDynUpsW).Shrink(0).Margin(0, 0, 16, inset).Radius(8).Clip().
+				Background(pal.raised).Border(1, pal.cardBorder).Children(func() {
+				ui.Scroll(c.Key("bldyn-ups-scroll")).Grow(1).MinHeight(0).FillWidth().Padding(6).Gap(2).Children(func() {
+					item := func(mid int, cr *localCreator) {
+						name := "全部动态"
+						if cr != nil {
+							name = "@" + cr.Name
+						}
+						active := u.biliDynMid == mid
+						btn := ui.ButtonBase(c.Key(fmt.Sprintf("bldyn-up:%d", mid))).Row().Height(40).PaddingX(10).Gap(10).
+							Radius(6).AlignItems(ui.Center).FocusRing(false).Label(tl(name)).Tooltip(tl(name))
+						btn.Background(onOff(active || btn.Hovered(), pal.accent.Alpha(0.12), ui.Transparent))
+						btn.Children(func() {
+							if cr == nil {
+								ui.Box(c).Size(28, 28).Shrink(0).Radius(14).Center().Background(pal.accent.Alpha(0.14)).Children(func() {
+									ui.Icon(c, iconFollow).Size(15, 15).TextColor(pal.accent)
+								})
+							} else {
+								a.localCreatorAvatar(c, *cr, 28)
+							}
+							ui.Text(c, tl(name)).FontSize(13).FontWeight(onOff(active, 600, 500)).
+								TextColor(onOff(active, pal.accent, pal.text)).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+						})
+						if btn.Clicked() {
+							u.biliDynMid = mid
+						}
+					}
+					item(0, nil)
+					for i := range crs {
+						if a.localIsFollowed(crs[i].ID) {
+							item(i+1, &crs[i])
+						}
+					}
+				})
+			})
+		}
+		var vs []dy.Video
+		if u.biliDynMid == 0 {
+			for _, cr := range crs {
+				if !a.localIsFollowed(cr.ID) {
+					continue
+				}
+				wvs, _ := a.localCreatorPager(cr.ID, "")()
+				vs = append(vs, wvs...)
+			}
+		} else if i := u.biliDynMid - 1; i >= 0 && i < len(crs) {
+			vs, _ = a.localCreatorPager(crs[i].ID, "")()
+		}
+		sort.SliceStable(vs, func(i, j int) bool {
+			return a.lv.following.workIndex[vs[i].ID].Mod.After(a.lv.following.workIndex[vs[j].ID].Mod)
+		})
+		ui.Column(c.Key("bldyn-feed")).Grow(1).Basis(0).MinWidth(0).MinHeight(0).Children(func() {
+			a.biliLocalGrid(c, b, fmt.Sprintf("local-dyn:%d:%v", u.biliDynMid, u.biliDynAll), vs, "暂无关注 UP 主的本地动态")
+		})
+	})
+}
+
+// biliLocalHistoryBody mirrors biliMineHistoryBody's layout with local play
+// history from local-videos.json.
+func (a *app) biliLocalHistoryBody(c *ui.Context, b *biliApp) {
+	vs := a.localBiliHistoryVideos()
+	winW, _ := a.roomSize(c)
+	inset := biliFeedMargin(winW - a.pageLeft())
+	ui.Column(c.Key("bili-local-hist-header")).Padding(8, inset+barGutter, 8, inset).Children(func() {
+		ui.Text(c, tl("历史记录")).FontSize(17).FontWeight(700).TextColor(pal.strong)
+		ui.Text(c, tl("按本地播放次数排列")).FontSize(12).TextColor(pal.faint)
+	})
+	a.biliLocalGrid(c, b, "local-history", vs, "还没有观看记录")
+}
+
+// biliLocalFavoritesBody mirrors biliMineFavoritesBody's folder bar + video
+// grid using MyDyLocal's own local favorite folders.
+func (a *app) biliLocalFavoritesBody(c *ui.Context, b *biliApp) {
+	folders := a.localBiliFavFolders()
+	u := a.localState()
+	if u.biliFavFolder == "" || !slices.ContainsFunc(folders, func(f localFavFolder) bool { return f.ID == u.biliFavFolder }) {
+		if len(folders) > 0 {
+			u.biliFavFolder = folders[0].ID
+		}
+	}
+	winW, _ := a.roomSize(c)
+	inset := biliFeedMargin(winW - a.pageLeft())
+	ui.ScrollHorizontal(c.Key("bili-local-fav-bar")).Height(40+barGutter).Padding(8, inset+barGutter, barGutter, inset).Gap(8).AlignItems(ui.Center).Children(func() {
+		for _, f := range folders {
+			lbl := fmt.Sprintf("%s (%d)", f.Name, len(a.localBiliFolderVideos(f.ID)))
+			if a.biliPill(c, "blfav:"+f.ID, lbl, u.biliFavFolder == f.ID) {
+				u.biliFavFolder = f.ID
+			}
+		}
+	})
+	if u.biliFavFolder == "" {
+		ui.Column(c).Grow(1).Center().Children(func() {
+			ui.Text(c, tl("暂无收藏夹")).FontSize(12.5).TextColor(pal.faint)
+		})
+		return
+	}
+	a.biliLocalGrid(c, b, "local-fav:"+u.biliFavFolder, a.localBiliFolderVideos(u.biliFavFolder), "该收藏夹暂无视频")
 }
 
 // biliLocalFollowingRow matches Douyin's 本地 row: creator info on the left,
@@ -124,7 +276,7 @@ func (a *app) biliLocalFollowingRow(c *ui.Context, p *page, cr localCreator, idx
 	if n > 0 {
 		cardW = min(target, (rightW-12*float32(n-1))/float32(n))
 	}
-	open := func() { a.openLocalInNewTab(modeBili, func() { a.biliOpenLocalCreator(cr) }) }
+	open := func() { a.openLocalInNewTab(modeBiLocal, func() { a.biliOpenLocalCreator(cr) }) }
 	ui.Row(c.Key("bili-local-row:"+cr.ID)).Padding(rowPad).Gap(rowGap).AlignItems(ui.Start).
 		Radius(12).Background(pal.raised).Border(1, pal.cardBorder).Children(func() {
 		ui.Row(c.Key("bili-local-row-info:" + cr.ID)).Width(leftW).Shrink(0).Gap(12).AlignItems(ui.Center).Children(func() {
@@ -171,7 +323,7 @@ func (a *app) biliLocalPreviewCard(c *ui.Context, p *page, i int, s *slot, width
 			TextColor(onOff(b.Hovered(), pal.strong, pal.text)).MaxLines(2)
 	})
 	if b.Clicked() {
-		a.openLocalInNewTab(modeBili, func() {
+		a.openLocalInNewTab(modeBiLocal, func() {
 			a.biliSelectRoot(biliRootLocal)
 			a.biliOpenLocalVideo(s.v)
 		})
@@ -185,14 +337,16 @@ func (a *app) biliOpenLocalCreator(cr localCreator) {
 		return
 	}
 	sp := &localBiliSpace{creator: cr, order: "pubdate"}
+	sp.followed = a.localIsFollowed(cr.ID)
 	a.biliLocalSpaceRefresh(sp)
+	a.localState().biliSpace = sp
 	b.stack = append(b.stack, &biliPage{kind: biliPageSpace, title: cr.Name, localSpace: sp})
 }
 
 func (a *app) biliLocalSpaceRefresh(sp *localBiliSpace) {
 	vs, _ := a.localCreatorPager(sp.creator.ID, "")()
 	sort.SliceStable(vs, func(i, j int) bool {
-		si, sj := a.lv.store.Videos[localVideoPath(vs[i])], a.lv.store.Videos[localVideoPath(vs[j])]
+		si, sj := a.localBiliStat(localVideoPath(vs[i])), a.localBiliStat(localVideoPath(vs[j]))
 		switch sp.order {
 		case "click":
 			return si.Plays > sj.Plays
@@ -253,8 +407,9 @@ func (a *app) biliLocalSpaceView(c *ui.Context, b *biliApp, sp *localBiliSpace) 
 				ui.Text(c, tl(label)).FontSize(13).FontWeight(600).TextColor(onOff(sp.followed, pal.muted, white)).SingleLine()
 			})
 			if fBtn.Clicked() {
-				sp.followed = !sp.followed
-				a.indicate(onOff(sp.followed, "已关注", "已取消关注"), "")
+				a.localToggleFollow(cr.ID)
+				sp.followed = a.localIsFollowed(cr.ID)
+				a.localSaveToast(onOff(sp.followed, "已关注", "已取消关注"))
 			}
 		})
 
@@ -295,7 +450,7 @@ func (a *app) biliLocalVideo(v dy.Video) bili.Video {
 	if cover == "" && isLocalVideo(v) && !isOpenListLocal(v) {
 		cover = localThumbURL(localVideoPath(v))
 	}
-	st := a.lv.store.Videos[localVideoPath(v)]
+	st := a.localBiliStat(localVideoPath(v))
 	creator := ""
 	if w, ok := a.localWorkOf(v.ID); ok {
 		creator = w.CreatorName
@@ -349,9 +504,9 @@ func (a *app) biliOpenLocalVideo(v dy.Video) {
 }
 
 func (a *app) biliLocalInitPlayer(bp *biliPlayer) {
-	st := a.lv.store.Videos[bp.localKey]
+	st := a.localBiliStat(bp.localKey)
 	a.biliLocalSyncPlayer(bp, st)
-	for _, d := range st.Danmaku {
+	for _, d := range a.lv.store.Videos[bp.localKey].Danmaku {
 		bp.danmaku = append(bp.danmaku, bili.Danmaku{
 			At:    time.Duration(d.AtMS) * time.Millisecond,
 			Mode:  1,
@@ -369,7 +524,7 @@ func (a *app) biliLocalSyncPlayer(bp *biliPlayer, st localStat) {
 	bp.video.Stat.Like = int64(likes) + onOff[int64](st.Liked, 1, 0)
 	bp.video.Stat.Coin = int64(collects) + int64(st.Coined)
 	bp.video.Stat.Favorite = int64(collects) + onOff[int64](st.Saved, 1, 0)
-	bp.video.Stat.Danmaku = int64(len(st.Danmaku))
+	bp.video.Stat.Danmaku = int64(len(a.lv.store.Videos[bp.localKey].Danmaku))
 	bp.video.Stat.View = int64(localBiliViews(bp.localVideo.ID))
 }
 
@@ -379,7 +534,7 @@ func (a *app) biliLocalAction(bp *biliPlayer, what string) {
 	if bp == nil || bp.localKey == "" {
 		return
 	}
-	st := a.lv.store.Videos[bp.localKey]
+	st := a.localBiliStat(bp.localKey)
 	switch what {
 	case "like":
 		st.Liked = !st.Liked
@@ -399,7 +554,9 @@ func (a *app) biliLocalAction(bp *biliPlayer, what string) {
 			return
 		}
 		at := bp.currentPos()
-		st.Danmaku = append(st.Danmaku, localDanmaku{AtMS: at.Milliseconds(), Text: text, Color: 0xFFFFFF})
+		full := a.lv.store.Videos[bp.localKey]
+		full.Danmaku = append(full.Danmaku, localDanmaku{AtMS: at.Milliseconds(), Text: text, Color: 0xFFFFFF})
+		a.lv.put(bp.localKey, full)
 		bp.dmDraft = ""
 		dm := bili.Danmaku{At: at + 200*time.Millisecond, Mode: 1, Color: 0xFFFFFF, Text: text}
 		idx := sort.Search(len(bp.danmaku), func(i int) bool { return bp.danmaku[i].At > dm.At })
@@ -408,6 +565,10 @@ func (a *app) biliLocalAction(bp *biliPlayer, what string) {
 		bp.danmaku[idx] = dm
 		a.biliNotify(bp, "弹幕已发送")
 	}
-	a.lv.put(bp.localKey, st)
+	if what == "danmaku" {
+		st.Danmaku = a.lv.store.Videos[bp.localKey].Danmaku
+	} else {
+		a.localBiliSetStat(bp.localKey, st)
+	}
 	a.biliLocalSyncPlayer(bp, st)
 }

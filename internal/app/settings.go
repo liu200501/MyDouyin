@@ -3035,6 +3035,45 @@ func (a *app) settingsModeSection(s *settingsUI, m appMode, isCurrent, collapsib
 			s.row("跨模式底部迷你播放器", "切到番茄小说或其他模式时有声书在底栏继续后台播放，其他模式播放视频时自动暂停", nil)
 		})
 
+	case modeDyLocal:
+		a.settingsModeCard(s, modeDyLocal, "MyDyLocal（本地抖音）", isCurrent, collapsible, func() {
+			s.row("推荐卡片名称", "左下角「推荐给朋友」卡片显示的名字，仅在 MyDyLocal 生效", func() {
+				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+					in := ui.TextInput(c.Key("local-recommender-name"), &a.lv.store.RecommenderName).
+						Width(180).Height(28).Placeholder(tl("我")).Label(tl("推荐人名称"))
+					if in.Submitted() {
+						a.lv.save()
+					}
+					if ui.Button(c.Key("local-recommender-name-save"), tl("保存")).Clicked() {
+						a.lv.save()
+					}
+				})
+			})
+			s.row("推荐卡片头像", "图片路径或 URL，留空使用默认头像", func() {
+				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+					in := ui.TextInput(c.Key("local-recommender-avatar"), &a.lv.store.RecommenderAvatar).
+						Width(240).Height(28).Placeholder(tl("图片路径或 URL")).Label(tl("推荐人头像"))
+					if in.Submitted() {
+						a.lv.save()
+					}
+					if ui.Button(c.Key("local-recommender-avatar-save"), tl("保存")).Clicked() {
+						a.lv.save()
+					}
+				})
+			})
+		})
+
+	case modeBiLocal:
+		a.settingsModeCard(s, modeBiLocal, "MyBiLocal（本地 B 站）", isCurrent, collapsible, func() {
+			s.row("历史记录 / 收藏夹 / 我的喜欢数据源", "选择 MyBiLocal 独立数据，或共用 MyDyLocal 的本地喜欢与收藏数据", func() {
+				sel := onOff(a.localBiliDataSource() == "dy", 1, 0)
+				if ui.Segmented(c.Key("local-bili-source"), &sel, "MyBiLocal 数据", "MyDyLocal 数据").Changed() {
+					a.lv.store.BiliDataSource = onOff(sel == 1, "dy", "bili")
+					a.lv.save()
+				}
+			})
+		})
+
 	default:
 		if m.isPlugin() {
 			pm, ok := a.lookupPluginManifest(a.resolvePluginID(m))

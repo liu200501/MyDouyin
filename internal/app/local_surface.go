@@ -4,9 +4,12 @@ import (
 	"fmt"
 	mrand "math/rand/v2"
 	"slices"
+	"sort"
 	"strings"
+	"time"
 
 	"douyin/internal/dy"
+	"douyin/internal/bili"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -20,32 +23,201 @@ const (
 
 const localDefaultFavFolder = "default"
 
+// localUIState holds every piece of UI state private to a MyDyLocal / MyBiLocal
+// tab: popovers, recommendation feedback, and local page selection. Online tabs
+// have nil localUI and never read or write any of it.
+type localUIState struct {
+	favOpen, favNewOpen bool
+	favKey, favDraft    string
+	favChoices          []localFavChoice
+	favUntil            time.Time
+	favHoverUntil       time.Time
+	favHoverUsed        bool
+	moreOpen            bool
+	moreUntil           time.Time
+	catOpen             bool
+	catName             string
+	catBox              ui.Handle
+	manageOpen          bool
+	drafts              []string
+	recommended         map[string]bool // local 推荐给朋友, never a.videoFeedback
+	recommender         string          // local identity, never a.me
+	biliTab             string          // MyBiLocal page
+	biliDynMid          int             // MyBiLocal 动态 filter
+	biliDynAll          bool            // MyBiLocal 动态 综合/视频
+	biliGridCount       map[string]int  // MyBiLocal per-page preload count
+	biliFavFolder       string          // MyBiLocal 收藏夹 selection
+	biliSpace           *localBiliSpace // MyBiLocal UP space
+}
+
+func newLocalUIState() *localUIState {
+	return &localUIState{
+		recommended: make(map[string]bool),
+		recommender: "我",
+		biliGridCount: make(map[string]int),
+		biliTab:     "home",
+		biliDynAll:  true,
+	}
+}
+
+// localState returns the private UI state of the active local tab.
+func (a *app) localState() *localUIState {
+	if a.localSurface == localSurfaceNone {
+		return newLocalUIState() // classic online render: transient, never stored
+	}
+	if a.localUI == nil {
+		a.localUI = newLocalUIState()
+	}
+	return a.localUI
+}
+
+func (a *app) isLocalTabActive() bool {
+	return a.localSurface != localSurfaceNone && a.localUI != nil
+}
+
+// enterLocalSurface opens (or activates) a dedicated browser tab for
+// MyDyLocal / MyBiLocal. It never mutates the online tab's pages, mine,
+// biliApp, videoFeedback, collectFolders or account state.
 func (a *app) enterLocalSurface(k localSurfaceKind) {
-	if k == localSurfaceDy {
-		a.mode = modeDouyin
-	} else if k == localSurfaceBili {
-		a.mode = modeBili
+	if k == localSurfaceNone {
+		return
 	}
+	m := modeDouyin
+	if k == localSurfaceBili {
+		m = modeBiLocal
+	} else {
+		m = modeDyLocal
+	}
+	if !a.browser.on {
+		// Classic single-surface mode keeps the old local behavior.
+		a.mode = m
+		a.localSurface = k
+		a.localState()
+		if k == localSurfaceDy {
+			a.initLocalMine()
+		}
+		if a.lv.page != nil {
+			a.root(a.lv.page)
+		}
+		return
+	}
+	for _, t := range a.browser.tabs {
+		if t.localSurface == k && t.localHome {
+			a.activateBrowserTab(t.id)
+			return
+		}
+	}
+	t := a.openModeBrowserTab(m, false)
+	t.localSurface = k
+	t.localOrigin, t.localHome = true, true
+	t.localUI = newLocalUIState()
 	a.localSurface = k
-	if t := a.browserActiveTab(); t != nil {
-		t.localSurface = k
+	a.localUI = t.localUI
+	if k == localSurfaceDy {
+		t.short = newLocalDySession(a)
+	} else {
+		t.bili = newLocalBiliSession(a)
 	}
+	a.browserInstallTabPointers(t)
 	if k == localSurfaceDy {
 		a.initLocalMine()
 	}
 	if a.lv.page != nil {
 		a.root(a.lv.page)
 	}
+	a.redraw()
 }
 
+// exitLocalSurface activates an online tab, leaving the local tab's entire
+// session intact for when the user comes back.
+func (a *app) exitLocalSurface() {
+	if a.localSurface == localSurfaceNone {
+		return
+	}
+	if !a.browser.on {
+		a.localSurface = localSurfaceNone
+		return
+	}
+	want := modeDouyin
+	if a.localSurface == localSurfaceBili {
+		want = modeBili
+	}
+	cur := a.browserActiveTab()
+	for _, t := range a.browser.tabs {
+		if t != cur && t.localSurface == localSurfaceNone && t.mode == want {
+			a.activateBrowserTab(t.id)
+			return
+		}
+	}
+	t := a.openModeBrowserTab(want, false)
+	t.localSurface = localSurfaceNone
+	t.localUI = nil
+	a.localSurface = localSurfaceNone
+	a.localUI = nil
+	a.redraw()
+}
+
+func newLocalDySession(a *app) *shortTabSession {
+	s := &shortTabSession{mode: modeDyLocal, stacks: map[*page][]*page{}, tabPages: map[int]*page{}}
+	s.pages = []*page{a.lv.page}
+	return s
+}
+
+func newLocalBiliSession(a *app) *biliApp {
+	b := newBiliApp(bili.Config{})
+	b.root = biliRootLocal
+	b.signedIn = false
+	b.img = newImages(a.fetchImage, a.post)
+	b.img.failed = a.imageFailed
+	if a.cacheDir != "" {
+		b.img.cacheDir = fmt.Sprintf("%s/bili-local-covers", a.cacheDir)
+	}
+	b.img.releasePixels = a.win != nil
+	return b
+}
+
+// initLocalMine builds MyDyLocal's own 喜欢 / 收藏 / 推荐 pages inside the
+// local tab's private shortTabSession (a.mine), never touching online a.mine.
 func (a *app) initLocalMine() {
 	list := func(title string, from func() dy.Pager[dy.Video]) *page {
 		return &page{title: title, next: from(), grid: true, restart: from, covers: portraitCovers}
 	}
-	a.mine = map[string]*page{
+	mine := map[string]*page{
 		"喜欢": list("喜欢", func() dy.Pager[dy.Video] { return oneShotLocalPager(a.localFilterVideos("喜欢")) }),
 		"收藏": list("收藏", func() dy.Pager[dy.Video] { return oneShotLocalPager(a.localFilterVideos("收藏")) }),
 		"推荐": list("推荐", func() dy.Pager[dy.Video] { return oneShotLocalPager(a.localFilterVideos("推荐")) }),
+	}
+	if a.browser.on && a.isLocalTabActive() {
+		// The local tab has its own shortTabSession; a.mine is private to it.
+		a.mine = mine
+	} else {
+		a.localClassicMine = mine
+	}
+}
+
+// refreshLocalMine reloads MyDyLocal's 喜欢 / 收藏 / 推荐 pages after local
+// state changes, without ever touching any online page.
+func (a *app) refreshLocalMine() {
+	if !a.isLocalTabActive() || len(a.mine) == 0 {
+		return
+	}
+	mine := a.mine
+	if !a.browser.on {
+		mine = a.localClassicMine
+	}
+	for kind, p := range mine {
+		if p == nil {
+			continue
+		}
+		if kind == "收藏" && p.localFav != "" && p.localFav != "__all__" {
+			continue
+		}
+		from := func() dy.Pager[dy.Video] { return oneShotLocalPager(a.localFilterVideos(kind)) }
+		p.restart = from
+		p.next = from()
+		if a.cur() == p {
+			a.refresh(p)
+		}
 	}
 }
 
@@ -150,6 +322,13 @@ func (a *app) localSetVideoFolders(key string, ids []string) {
 			turn(&s.v.Saved, &s.v.Collects, st.Saved)
 		}
 	}
+	if p := a.mine["收藏"]; p != nil && p.savesFolders != nil {
+		p.savesFolders.dirty = true
+	}
+	if p := a.lv.page; p != nil && p.savesFolders != nil {
+		p.savesFolders.dirty = true
+	}
+	a.refreshLocalMine()
 }
 
 func (a *app) localToggleFollow(creatorID string) bool {
@@ -170,11 +349,20 @@ func (a *app) localIsFollowed(creatorID string) bool {
 	return slices.Contains(a.lv.store.Followed, creatorID)
 }
 
+// localRecommender is the local-only identity used for 推荐给朋友 cards;
+// it never reads the online logged-in account.
 func (a *app) localRecommender() string {
-	if name := strings.TrimSpace(a.me.Nickname); name != "" {
-		return a.me.Nickname
+	if name := strings.TrimSpace(a.lv.store.RecommenderName); name != "" {
+		return name
+	}
+	if name := strings.TrimSpace(a.localState().recommender); name != "" {
+		return name
 	}
 	return "我"
+}
+
+func (a *app) localRecommended(key string) bool {
+	return a.localState().recommended[key]
 }
 
 func (a *app) localSetRecommended(key string, on bool) {
@@ -182,10 +370,37 @@ func (a *app) localSetRecommended(key string, on bool) {
 	st.Recommended = on
 	if on {
 		st.RecommendedBy = a.localRecommender()
+		a.localState().recommended[key] = true
 	} else {
 		st.RecommendedBy = ""
+		delete(a.localState().recommended, key)
 	}
 	a.lv.put(key, st)
+	if p := a.cur(); p != nil && p.playing && p.idx >= 0 && p.idx < len(p.list) {
+		if s := p.list[p.idx]; localVideoPath(s.v) == key {
+			s.v.Recommended = on
+			s.v.Recommenders = a.localVideoRecommenders(key)
+		}
+	}
+	a.refreshLocalMine()
+}
+
+// localVideoRecommenders shows the same lower-left recommendation card as
+// MyDouyin, backed purely by local-videos.json.
+func (a *app) localVideoRecommenders(key string) []dy.Recommender {
+	st := a.lv.store.Videos[key]
+	if !st.Recommended {
+		return nil
+	}
+	name := st.RecommendedBy
+	if strings.TrimSpace(name) == "" {
+		name = a.localRecommender()
+	}
+	return []dy.Recommender{{User: dy.User{Name: name, Avatar: a.localRecommenderAvatar()}}}
+}
+
+func (a *app) localRecommenderAvatar() string {
+	return strings.TrimSpace(a.lv.store.RecommenderAvatar)
 }
 
 func oneShotLocalPager(vs []dy.Video) dy.Pager[dy.Video] {
@@ -278,9 +493,26 @@ func (a *app) localMinePage(kind string) *page {
 func (a *app) localFollowPage() *page {
 	p := &page{title: "关注", grid: true, covers: portraitCovers,
 		local: &localPageState{kind: localPageFollow}}
-	p.restart = func() dy.Pager[dy.Video] { return oneShotLocalPager(nil) }
+	p.restart = func() dy.Pager[dy.Video] { return oneShotLocalPager(a.localFollowVideos(p.local.creatorID)) }
 	p.next = p.restart()
 	return p
+}
+
+// localFollowVideos returns local videos ordered by file modification time,
+// optionally limited to one followed creator.
+func (a *app) localFollowVideos(creatorID string) []dy.Video {
+	works := a.lv.following.works
+	out := make([]dy.Video, 0, len(works))
+	for _, w := range works {
+		if creatorID != "" && w.CreatorID != creatorID {
+			continue
+		}
+		out = append(out, w.Video)
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		return a.lv.following.workIndex[out[i].ID].Mod.After(a.lv.following.workIndex[out[j].ID].Mod)
+	})
+	return out
 }
 
 func (a *app) localSaveToast(msg string) {
@@ -300,53 +532,87 @@ type localFavChoice struct {
 	checked bool
 }
 
-// localFavPicker replicates collect_folders.go's Popover, rows and 保存 button
-// for local favorite folders, with no network calls.
+// localFavPicker replicates collect_folders.go's Popover, anchor geometry and
+// leaveUntil auto-dismiss for local favorite folders, with no network calls.
 func (a *app) localFavPicker(c *ui.Context, anchor ui.Element, s *slot) {
-	l := &a.lv
-	if !l.favOpen {
+	u := a.localState()
+	if a.lv.moreOpen || a.moreOpen || a.shareOpen || a.loginOpen {
+		u.favOpen = false
 		return
 	}
 	key := localVideoPath(s.v)
-	ui.PopoverBase(c.Key("local-fav-picker"), anchor, &l.favOpen, func(panel ui.Element) {
-		panel.AttachTo(anchor, ui.AnchorCenter, ui.AnchorRight).Margin(0, 34, 0, 0).
+	now := c.Now()
+	onAnchor := anchor.Hovered()
+	if !u.favOpen {
+		if !onAnchor {
+			u.favHoverUntil, u.favHoverUsed = time.Time{}, false
+			return
+		}
+		if !u.favHoverUsed {
+			if u.favHoverUntil.IsZero() {
+				u.favHoverUntil = now.Add(600 * time.Millisecond)
+			}
+			if wait := u.favHoverUntil.Sub(now); wait > 0 {
+				c.After(wait)
+				return
+			}
+			u.favOpen, u.favHoverUsed = true, true
+			u.favChoices, u.favKey, u.favNewOpen = nil, "", false
+		}
+	} else if onAnchor {
+		u.favHoverUntil, u.favHoverUsed = time.Time{}, false
+	}
+	panel := ui.PopoverBase(c.Key("local-fav-picker"), anchor, &u.favOpen, func(panel ui.Element) {
+		panel.AttachTo(anchor, ui.AnchorStart, ui.AnchorEnd).Margin(0, 8, 0, 0).
 			Width(276).Padding(12).Gap(8).Radius(12).Background(vid.popover).
 			Border(1, vid.hairline).Shadow(0, 8, 24, -4, ui.RGBA(0, 0, 0, 0.35)).
 			Role(ui.RoleDialog).Label(tl("收藏夹"))
-		if l.favNewOpen {
+		if u.favNewOpen {
 			a.localFavCreateForm(c, key)
 			return
 		}
 		folders := a.localFavFolders()
 		chosen := a.localVideoFolders(key)
-		if len(l.favChoices) != len(folders) {
-			l.favChoices = make([]localFavChoice, len(folders))
+		if len(u.favChoices) != len(folders) || u.favKey != key {
+			u.favChoices = make([]localFavChoice, len(folders))
 			for i, f := range folders {
-				l.favChoices[i] = localFavChoice{folder: f, checked: slices.Contains(chosen, f.ID)}
+				u.favChoices[i] = localFavChoice{folder: f, checked: slices.Contains(chosen, f.ID)}
 			}
+			u.favKey = key
 		}
 		ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
 			ui.Text(c, tl("选择收藏夹")).Grow(1).FontSize(14).FontWeight(600).TextColor(vid.text)
 			if menuItem(c, iconPlus, "新建").Clicked() {
-				l.favNewOpen, l.favDraft = true, ""
+				u.favNewOpen, u.favDraft = true, ""
 			}
 		})
-		ui.Scroll(c.Key("folders")).Height(float32(min(len(l.favChoices), 4)*44 - 4)).Gap(4).FocusGroup(ui.Vertical).Children(func() {
-			for i := range l.favChoices {
-				a.localFavFolderRow(c, &l.favChoices[i])
+		ui.Scroll(c.Key("folders")).Height(float32(min(len(u.favChoices), 4)*44 - 4)).Gap(4).FocusGroup(ui.Vertical).Children(func() {
+			for i := range u.favChoices {
+				a.localFavFolderRow(c, &u.favChoices[i])
 			}
 		})
 		if collectFolderSubmit(c.Key("save"), "保存", false) {
 			var ids []string
-			for _, ch := range l.favChoices {
+			for _, ch := range u.favChoices {
 				if ch.checked {
 					ids = append(ids, ch.folder.ID)
 				}
 			}
 			a.localSetVideoFolders(key, ids)
-			l.favOpen = false
+			u.favOpen = false
 		}
 	})
+	if !u.favOpen || onAnchor || panel.Hovered() || u.favNewOpen {
+		u.favUntil = time.Time{}
+	} else if u.favUntil.IsZero() {
+		u.favUntil = now.Add(240 * time.Millisecond)
+		c.After(u.favUntil.Sub(now))
+	} else if wait := u.favUntil.Sub(now); wait > 0 {
+		c.After(wait)
+	} else {
+		u.favOpen = false
+		c.Invalidate()
+	}
 }
 
 func (a *app) localFavFolderRow(c *ui.Context, choice *localFavChoice) {
@@ -368,18 +634,18 @@ func (a *app) localFavFolderRow(c *ui.Context, choice *localFavChoice) {
 }
 
 func (a *app) localFavCreateForm(c *ui.Context, key string) {
-	l := &a.lv
+	u := a.localState()
 	ui.Text(c, tl("新建收藏夹")).FontSize(14).FontWeight(600).TextColor(vid.text)
-	ui.TextInputBase(c.Key("local-folder-name"), &l.favDraft).AutoFocus().
+	ui.TextInputBase(c.Key("local-folder-name"), &u.favDraft).AutoFocus().
 		Label(tl("收藏夹名称")).Placeholder(tl("输入收藏夹名称（最多 15 个字）")).MaxLength(15).
 		Height(36).PaddingX(8).Radius(7).Background(vid.raised).TextColor(vid.text).PlaceholderColor(vid.muted)
 	ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
 		if ui.Button(c.Key("local-folder-cancel"), tl("取消")).Clicked() {
-			l.favNewOpen = false
+			u.favNewOpen = false
 		}
-		if collectFolderSubmit(c.Key("local-folder-create"), "确认新建", strings.TrimSpace(l.favDraft) == "") {
-			id := a.localAddFavFolder(l.favDraft)
-			l.favDraft, l.favNewOpen = "", false
+		if collectFolderSubmit(c.Key("local-folder-create"), "确认新建", strings.TrimSpace(u.favDraft) == "") {
+			id := a.localAddFavFolder(u.favDraft)
+			u.favDraft, u.favNewOpen = "", false
 			if id != "" {
 				a.localSetVideoFolders(key, append(a.localVideoFolders(key), id))
 			}

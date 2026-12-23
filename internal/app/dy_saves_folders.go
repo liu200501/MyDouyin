@@ -24,7 +24,7 @@ type dySavesFolders struct {
 }
 
 func (a *app) ensureSavesFolders(p *page) *dySavesFolders {
-	if p == nil || a.isTikTok() || (a.localSurface == localSurfaceNone && !a.signedIn && !a.hasLocalCollectedMixes()) {
+	if p == nil || a.isTikTok() || a.isLocalTabActive() || (!a.signedIn && !a.hasLocalCollectedMixes()) {
 		return nil
 	}
 	if p.savesFolders == nil {
@@ -41,19 +41,6 @@ func (a *app) ensureSavesFolders(p *page) *dySavesFolders {
 func (a *app) loadSavesFolders(p *page, force bool) {
 	st := a.ensureSavesFolders(p)
 	if st == nil || (!force && st.loading) {
-		return
-	}
-	if a.localSurface != localSurfaceNone {
-		folders := a.localFavFolders()
-		out := make([]dy.CollectFolder, 0, len(folders))
-		for _, f := range folders {
-			cf := dy.CollectFolder{ID: f.ID, Name: f.Name, Total: len(a.localFolderVideos(f.ID))}
-			if cover := a.localFolderCover(f.ID); cover != "" {
-				cf.Cover.URLs = []string{cover}
-			}
-			out = append(out, cf)
-		}
-		st.folders, st.loaded, st.loading, st.dirty, st.err = out, true, false, false, ""
 		return
 	}
 	if !a.signedIn || a.c == nil {
@@ -114,8 +101,6 @@ func (a *app) selectSavesFolder(p *page, folderID string) {
 	}
 	if folderID == "" {
 		p.restart = st.allPager
-	} else if a.localSurface != localSurfaceNone {
-		p.restart = func() dy.Pager[dy.Video] { return oneShotLocalPager(a.localFolderVideos(folderID)) }
 	} else if a.c != nil {
 		client := a.c
 		p.restart = func() dy.Pager[dy.Video] { return client.CollectFolderVideos(folderID) }

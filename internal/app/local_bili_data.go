@@ -1,0 +1,138 @@
+package app
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
+	"sort"
+	"time"
+
+	"douyin/internal/dy"
+)
+
+// localBiliStore is MyBiLocal's own likes, favorite folders and watch history,
+// kept separate from MyDyLocal's local-videos.json.
+type localBiliVideoStat struct {
+	Liked    bool      `json:"liked,omitempty"`
+	Folders  []string  `json:"folders,omitempty"`
+	Plays    int       `json:"plays,omitempty"`
+	ViewedAt time.Time `json:"viewedAt,omitempty"`
+	Coined   int       `json:"coined,omitempty"`
+}
+
+type localBiliStore struct {
+	Folders []localFavFolder           `json:"folders,omitempty"`
+	Videos  map[string]localBiliVideoStat `json:"videos,omitempty"`
+	file    string
+}
+
+func (a *app) localBiliDataSource() string {
+	if a.lv.store.BiliDataSource == "dy" {
+		return "dy"
+	}
+	return "bili"
+}
+
+func (a *app) initLocalBiliStore() {
+	if a.settingsFile == "" {
+		return
+	}
+	a.lvBili.file = filepath.Join(filepath.Dir(a.settingsFile), "local-bili.json")
+	if a.lvBili.Videos == nil {
+		a.lvBili.Videos = map[string]localBiliVideoStat{}
+	}
+	data, err := os.ReadFile(a.lvBili.file)
+	if err != nil || len(data) == 0 {
+		return
+	}
+	var st localBiliStore
+	if json.Unmarshal(data, &st) == nil {
+		if st.Videos != nil {
+			a.lvBili.Videos = st.Videos
+		}
+		a.lvBili.Folders = st.Folders
+	}
+}
+
+func (a *app) saveLocalBiliStore() {
+	if a.lvBili.file == "" {
+		return
+	}
+	data, err := json.MarshalIndent(a.lvBili, "", "  ")
+	if err != nil {
+		return
+	}
+	_ = os.WriteFile(a.lvBili.file, data, 0644)
+}
+
+// localBiliStat reads the active MyBiLocal data source for key.
+func (a *app) localBiliStat(key string) localStat {
+	if a.localBiliDataSource() == "dy" {
+		return a.lv.store.Videos[key]
+	}
+	st := a.lvBili.Videos[key]
+	return localStat{
+		Plays:       st.Plays,
+		Liked:       st.Liked,
+		Saved:       len(st.Folders) > 0,
+		Folders:     slices.Clone(st.Folders),
+		Coined:      st.Coined,
+		Recommended: a.lv.store.Videos[key].Recommended,
+	}
+}
+
+func (a *app) localBiliSetStat(key string, st localStat) {
+	if a.localBiliDataSource() == "dy" {
+		a.lv.put(key, st)
+		return
+	}
+	cur := a.lvBili.Videos[key]
+	cur.Liked, cur.Folders, cur.Plays, cur.Coined = st.Liked, slices.Clone(st.Folders), st.Plays, st.Coined
+	cur.ViewedAt = time.Now()
+	a.lvBili.Videos[key] = cur
+	a.saveLocalBiliStore()
+}
+
+func (a *app) localBiliFavFolders() []localFavFolder {
+	if a.localBiliDataSource() == "dy" {
+		return a.localFavFolders()
+	}
+	if len(a.lvBili.Folders) == 0 {
+		return []localFavFolder{{ID: localDefaultFavFolder, Name: "默认收藏夹"}}
+	}
+	return slices.Clone(a.lvBili.Folders)
+}
+
+func (a *app) localBiliFolderVideos(folderID string) []dy.Video {
+	var out []dy.Video
+	for _, v := range a.localAllVideos() {
+		if slices.Contains(a.localBiliStat(localVideoPath(v)).Folders, folderID) {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+func (a *app) localBiliLikedVideos() []dy.Video {
+	var out []dy.Video
+	for _, v := range a.localAllVideos() {
+		if a.localBiliStat(localVideoPath(v)).Liked {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+func (a *app) localBiliHistoryVideos() []dy.Video {
+	var out []dy.Video
+	for _, v := range a.localAllVideos() {
+		if a.localBiliStat(localVideoPath(v)).Plays > 0 {
+			out = append(out, v)
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		return a.localBiliStat(localVideoPath(out[i])).Plays > a.localBiliStat(localVideoPath(out[j])).Plays
+	})
+	return out
+}

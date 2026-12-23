@@ -211,6 +211,32 @@ func (a *app) browserLocalRootDirs(c *ui.Context) {
 	ui.Box(c.Key("browser-side-roots-div")).Height(1).Background(pal.hairline).Margin(6, 6, 2, 6)
 	ui.Scroll(c.Key("browser-side-roots")).Grow(1).MinHeight(0).Children(func() {
 		ui.Column(c).FillWidth().Gap(3).Children(func() {
+			if a.mode == modeDyLocal {
+				for _, jump := range []struct {
+					key, label string
+					icon       *ui.SVG
+				}{
+					{"喜欢", "喜欢", iconHeart},
+					{"收藏", "收藏", iconStar},
+					{"推荐", "推荐", iconSpark},
+				} {
+					jump := jump
+					active := a.mineTab == jump.key && a.mine[jump.key] != nil && a.pages[0] == a.mine[jump.key]
+					row := ui.ButtonBase(c.Key("browser-local-mine:" + jump.key)).Row().Height(34).
+						Padding(0, 8).Gap(6).Radius(8).AlignItems(ui.Center).FocusRing(false).
+						Label(tl(jump.label)).Tooltip(tl(jump.label))
+					row.Background(onOff(active, pal.accent.Alpha(0.18), onOff(row.Hovered(), pal.hover, ui.Transparent)))
+					row.Children(func() {
+						ui.Icon(c, jump.icon).Size(14, 14).TextColor(onOff(active, pal.accent, pal.muted)).Shrink(0)
+						ui.Text(c, tl(jump.label)).FontSize(12.5).FontWeight(onOff(active, 700, 500)).
+							TextColor(onOff(active, pal.accent, pal.strong)).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+					})
+					if row.Clicked() {
+						a.showMine(jump.key)
+					}
+				}
+				ui.Box(c.Key("browser-local-mine-div")).Height(1).Background(pal.hairline).Margin(2, 4, 2, 4)
+			}
 			groups := a.localRootGroups()
 			sel, _ := a.selectedRootGroup(groups)
 			for _, g := range groups {

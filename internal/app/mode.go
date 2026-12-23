@@ -42,6 +42,8 @@ const (
 	modeFanqie
 	modeLive
 	modeXimalaya
+	modeDyLocal
+	modeBiLocal
 	modePlugin
 )
 
@@ -84,6 +86,10 @@ func (m appMode) String() string {
 		return "live"
 	case modeXimalaya:
 		return "ximalaya"
+	case modeDyLocal:
+		return "dylocal"
+	case modeBiLocal:
+		return "bililocal"
 	}
 	return "douyin"
 }
@@ -110,6 +116,10 @@ func parseBuiltinAppMode(s string) (appMode, bool) {
 		return modeLive, true
 	case "ximalaya", "xmly", "xm", "myximalaya":
 		return modeXimalaya, true
+	case "dylocal", "mydylocal":
+		return modeDyLocal, true
+	case "bililocal", "mybililocal":
+		return modeBiLocal, true
 	}
 	return modeDouyin, false
 }
@@ -161,13 +171,10 @@ func (a *app) parseMode(s string) appMode {
 // isShortVideo reports whether the shared Douyin/TikTok short-video surface
 // owns the active window state.
 func (a *app) isShortVideo() bool {
-	return a.mode == modeDouyin || a.mode == modeTikTok
+	return a.mode == modeDouyin || a.mode == modeTikTok || a.mode == modeDyLocal
 }
 
 func (a *app) windowTitle() string {
-	if t := a.localSurfaceTitle(); t != "" {
-		return t
-	}
 	return a.modeTitle(a.mode)
 }
 
@@ -204,6 +211,10 @@ func modeTitle(m appMode) string {
 		return "MyLive"
 	case modeXimalaya:
 		return "MyXimalaya"
+	case modeDyLocal:
+		return "MyDyLocal"
+	case modeBiLocal:
+		return "MyBiLocal"
 	}
 	return "MyDouyin"
 }
@@ -241,6 +252,10 @@ func modeLogo(m appMode) *ui.Bitmap {
 		return liveLogo
 	case modeXimalaya:
 		return ximalayaLogo
+	case modeBiLocal:
+		return biliLogo
+	case modeDyLocal:
+		return logo
 	}
 	return logo
 }
@@ -823,7 +838,7 @@ func (a *app) ensureXM() *xmApp {
 // modeAutoPlaysOnEnter reports whether entering m immediately starts playing
 // feed video/audio without the user picking a card first.
 func modeAutoPlaysOnEnter(m appMode) bool {
-	return m == modeDouyin || m == modeTikTok
+	return m == modeDouyin || m == modeTikTok || m == modeDyLocal
 }
 
 func (a *app) xmSuspend() {
@@ -886,6 +901,10 @@ func (a *app) changeMainMode(next appMode, returning bool) {
 	a.brandMenuOpen = false
 	if a.browserHandleModeSwitch(next, returning) {
 		return
+	}
+	if !a.browser.on {
+		a.localSurface = localSurfaceNone
+		a.localUI = nil
 	}
 	if next == a.mode && (!next.isPlugin() || a.resolvePluginID(next) == a.activePluginID) {
 		if !returning {
@@ -1065,9 +1084,9 @@ type modeGroupDef struct {
 }
 
 var modeGroupDefs = [modeGroupCount]modeGroupDef{
-	modeGroupShort:   {modeGroupShort, "短视频", "短视频", []appMode{modeDouyin, modeTikTok}},
+	modeGroupShort:   {modeGroupShort, "短视频", "短视频", []appMode{modeDouyin, modeTikTok, modeDyLocal}},
 	modeGroupHongguo: {modeGroupHongguo, "红果短剧", "红果", []appMode{modeHongguo}},
-	modeGroupVideo:   {modeGroupVideo, "视频社区", "长视频", []appMode{modeBili, modeYouTube}},
+	modeGroupVideo:   {modeGroupVideo, "视频社区", "长视频", []appMode{modeBili, modeYouTube, modeBiLocal}},
 	modeGroupVOD:     {modeGroupVOD, "影视剧集", "影视", []appMode{modeRenren, modeTVBox}},
 	modeGroupLive:    {modeGroupLive, "聚合直播", "聚合直播", []appMode{modeLive}},
 	modeGroupRead:    {modeGroupRead, "阅读听书", "读听", []appMode{modeFanqie, modeXimalaya}},
@@ -1455,7 +1474,7 @@ func (a *app) cycleMode() {
 // keeping where each got to for when it comes back.
 func (a *app) suspendMode(m appMode) {
 	switch m {
-	case modeDouyin, modeTikTok:
+	case modeDouyin, modeTikTok, modeDyLocal:
 		if len(a.pages) > 0 {
 			a.cur().paused = a.paused
 		}
@@ -1485,6 +1504,13 @@ func (a *app) suspendMode(m appMode) {
 			a.setPip(false)
 		}
 		a.biliSuspend()
+	case modeBiLocal:
+		if m == a.mode {
+			a.setPip(false)
+		}
+		if b := a.bili; b != nil && b.player != nil {
+			a.biliStopPlayer()
+		}
 	case modeYouTube:
 		a.ytSuspend()
 	case modeRenren:
@@ -1518,6 +1544,8 @@ func (a *app) enterMode(m appMode) {
 			a.biliLoadLiveStream(lp)
 			a.biliConnectLiveWS(lp)
 		}
+	case modeBiLocal:
+		a.ensureBili()
 	case modeYouTube:
 		a.ensureYT()
 		a.ytRefreshStale()
@@ -1779,6 +1807,8 @@ var builtinModeAbout = [int(modePlugin)]modeAboutInfo{
 	modeFanqie:   {"番茄", "番茄小说 · 书架 · 阅读"},
 	modeLive:     {"聚合直播", "聚合直播 · 虎牙 · 斗鱼 · B站 · 抖音 · Twitch"},
 	modeXimalaya: {"喜马拉雅", "喜马拉雅 · 有声书 · 播客 · 榜单"},
+	modeDyLocal:  {"MyDyLocal", "本地视频 · 关注 · 喜欢收藏推荐"},
+	modeBiLocal:  {"MyBiLocal", "本地视频 · 动态 · 历史 · 收藏夹"},
 }
 
 func modeAboutOf(m appMode) modeAboutInfo {

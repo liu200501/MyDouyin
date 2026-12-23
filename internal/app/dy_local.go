@@ -149,6 +149,9 @@ type localStore struct {
 	Videos     map[string]localStat `json:"videos,omitempty"`     // by the file's path
 	FavFolders []localFavFolder     `json:"favFolders,omitempty"` // 本地收藏夹
 	Followed   []string             `json:"followed,omitempty"`   // 关注的本地博主 ID
+	RecommenderName   string `json:"recommenderName,omitempty"`   // MyDyLocal 左下角推荐卡片名称
+	RecommenderAvatar string `json:"recommenderAvatar,omitempty"` // MyDyLocal 左下角推荐卡片头像
+	BiliDataSource    string `json:"biliDataSource,omitempty"`    // MyBiLocal: "bili" / "dy"
 }
 
 // localShelf is which of the videos 本地 shows: all, or those liked or saved.
@@ -190,6 +193,7 @@ type localWorksPanel struct {
 }
 
 type localVideos struct {
+	owner      *app // only for private local UI state; never for online state
 	file       string // local-videos.json; "" keeps nothing
 	openFile   string // local-openlist.json; "" keeps nothing
 	followFile string // local-following.json; cached scan of folders and OpenList
@@ -207,6 +211,8 @@ type localVideos struct {
 	favOpen    bool   // local favorite folder picker
 	favNewOpen bool
 	favChoices []localFavChoice
+	favKey     string    // video whose folders favChoices holds
+	favUntil   time.Time // outside-press dismiss, as collect_folders.go
 	counted    *slot // whose play was counted last: another plays before it counts again
 	picking    bool  // the folder dialog is open
 	files      localFileServer
@@ -219,6 +225,7 @@ type localVideos struct {
 	catName    string    // the new category typed there
 	catBox     ui.Handle // its field
 	moreOpen   bool      // the rail's 更多 menu
+	moreUntil  time.Time // outside-press dismiss
 	manageOpen bool      // 管理分类
 	drafts     []string  // its fields, a category's new name by its place
 	newName    string    // its field for a new one
@@ -227,12 +234,20 @@ type localVideos struct {
 // modalOpen reports whether a dialog of 本地 is over the window, which the
 // player's keys stay out of.
 func (l *localVideos) modalOpen() bool {
-	return l.confirm != nil || l.manageOpen || l.ol.open || l.panel.open || l.moreOpen
+	var u *localUIState
+	if l.owner != nil {
+		u = l.owner.localState()
+	} else {
+		u = newLocalUIState()
+	}
+	return l.confirm != nil || u.manageOpen || l.ol.open || l.panel.open || u.moreOpen || u.favOpen || u.catOpen
 }
 
 // loadLocalVideos reads local-videos.json and makes 本地's page.
 func (a *app) loadLocalVideos() {
 	l := &a.lv
+	l.owner = a
+	a.initLocalBiliStore()
 	if a.settingsFile != "" {
 		l.file = filepath.Join(filepath.Dir(a.settingsFile), "local-videos.json")
 		l.openFile = filepath.Join(filepath.Dir(a.settingsFile), "local-openlist.json")
@@ -419,6 +434,11 @@ func (a *app) toggleLocal(s *slot, save bool) {
 	if save {
 		turn(&s.v.Saved, &s.v.Collects, !st.Saved)
 		st.Saved = s.v.Saved
+		if !st.Saved {
+			st.Folders = nil
+		} else if len(st.Folders) == 0 {
+			st.Folders = []string{localDefaultFavFolder}
+		}
 		if !a.turnToastsOff {
 			a.toast = turnedToast(true, st.Saved)
 		}
@@ -430,6 +450,7 @@ func (a *app) toggleLocal(s *slot, save bool) {
 		}
 	}
 	a.lv.put(path, st)
+	a.refreshLocalMine()
 }
 
 // localRailCounts derives stable display counts for a local video's rail,
@@ -931,6 +952,9 @@ func (a *app) localCaption(c *ui.Context, s *slot, stageH, alpha float32, active
 	st := a.lv.store.Videos[path]
 	hovered := false
 	col.Children(func() {
+		if recs := a.localVideoRecommenders(localVideoPath(s.v)); len(recs) > 0 {
+			a.friendRecommendPill(c, a.cur(), recs, &hovered)
+		}
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			if w, ok := a.localWorkOf(s.v.ID); ok && w.CreatorName != "" {
 				nb := ui.ButtonBase(c.Key("local-caption-creator")).Row().Gap(8).AlignItems(ui.Center).
@@ -965,12 +989,13 @@ func (a *app) localCaption(c *ui.Context, s *slot, stageH, alpha float32, active
 // localRail is the rail beside a local video, as Douyin's: 喜欢, 评论, 收藏,
 // 分享, 听抖音 and 更多, with its own stable counts and persisted like/save.
 func (a *app) localRail(c *ui.Context, s *slot, icon, gap, alpha float32, active bool) bool {
-	l := &a.lv
+	u := a.localState()
 	if !s.localStatsSeeded || s.v.Likes == 0 {
 		likes, comments, collects, shares := localRailCounts(s.v.ID)
 		s.v.Likes = likes + onOff(s.v.Liked, 1, 0)
 		s.v.Collects = collects + onOff(s.v.Saved, 1, 0)
 		s.v.Comments, s.v.Shares = comments, shares
+		s.v.Recommenders = a.localVideoRecommenders(localVideoPath(s.v))
 		s.localStatsSeeded = true
 	}
 	col := ui.Column(c.Key("rail")).Absolute().Right(14).Bottom(64).Gap(gap).AlignItems(ui.Center).Opacity(alpha)
@@ -989,7 +1014,7 @@ func (a *app) localRail(c *ui.Context, s *slot, icon, gap, alpha float32, active
 					Label(tl("TA的作品")).Radius(999).Border(2, white)
 				ab.Children(func() { a.avatar(c, vid, cr.Avatar, cr.Name, avatarSize) })
 				if ab.Clicked() {
-					if a.localSurface != localSurfaceNone {
+					if a.isLocalTabActive() {
 						a.openLocalInNewTab(a.mode, func() { a.openLocalCreator(cr.ID) })
 					} else {
 						a.toggleLocalWorksPanel(cr.ID)
@@ -1020,9 +1045,10 @@ func (a *app) localRail(c *ui.Context, s *slot, icon, gap, alpha float32, active
 		}
 		collectBtn := action("collects", iconStar, onOff(s.v.Saved, "取消收藏", "收藏"), count(s.v.Collects), onOff(s.v.Saved, starColor, white))
 		if collectBtn.Clicked() {
-			a.collect(s)
+			a.lv.favChoices = nil
+			u.favOpen, u.favNewOpen, u.favDraft = true, false, ""
 		}
-		if a.localSurface != localSurfaceNone {
+		if a.isLocalTabActive() {
 			a.localFavPicker(c, collectBtn, s)
 		}
 		if action("share", iconShare, "分享", count(s.v.Shares), white).Clicked() {
@@ -1034,46 +1060,65 @@ func (a *app) localRail(c *ui.Context, s *slot, icon, gap, alpha float32, active
 		action("listen", iconHeadphones, "听抖音", "听抖音", white)
 		more := action("more", iconMore, "本地更多", "", white)
 		if more.Clicked() {
-			l.moreOpen = !l.moreOpen
+			u.moreOpen = !u.moreOpen
 		}
-		a.localMoreMenu(c, s)
+		a.localMoreMenu(c, more, s)
 		a.localCategoryMenu(c, more, s)
 	})
 	return col.Hovered()
 }
 
-func (a *app) localMoreMenu(c *ui.Context, s *slot) {
+func (a *app) localMoreMenu(c *ui.Context, anchor ui.Element, s *slot) {
 	l := &a.lv
-	if !l.moreOpen {
+	u := a.localState()
+	if !u.moreOpen {
 		return
 	}
-	ui.DialogBase(c.Key("local-more-menu"), &l.moreOpen, func(back, panel ui.Element) {
-		back.PassThrough()
-		panel.Width(200).Padding(5).Gap(1).Radius(12).Background(ui.Hex("#2b2b2e")).
+	now := c.Now()
+	onAnchor := anchor.Hovered()
+	panel := ui.PopoverBase(c.Key("local-more-menu"), anchor, &u.moreOpen, func(panel ui.Element) {
+		panel.AttachTo(anchor, ui.AnchorStart, ui.AnchorEnd).Margin(0, 8, 0, 0).
+			Width(200).Padding(5).Gap(1).Radius(12).Background(ui.Hex("#2b2b2e")).
 			Border(0.5, ui.RGBA(255, 255, 255, 0.14)).Shadow(0, 8, 24, -4, ui.RGBA(0, 0, 0, 0.35)).
 			Role(ui.RoleMenu).FocusGroup(ui.Vertical).Label(tl("更多")).
 			Transition(ui.ElementTransition{Animation: &ui.Snappy, Enter: &ui.Motion{Scale: 0.96}, Exit: &ui.Motion{Scale: 0.98}})
-		if a.localSurface != localSurfaceNone && a.canRecommend(s) {
-			recommended := a.videoRecommended(s)
+		if a.isLocalTabActive() && localVideoPath(s.v) != "" {
+			recommended := a.localRecommended(localVideoPath(s.v))
 			if menuItem(c, onOff(recommended, iconCheck, iconSpark), onOff(recommended, "取消推荐", "推荐给朋友")).Clicked() {
-				l.moreOpen = false
-				a.sendVideoFeedback(s, feedbackRecommend)
+				u.moreOpen = false
+				key := localVideoPath(s.v)
+				want := !a.localRecommended(key)
+				a.localSetRecommended(key, want)
+				s.v.Recommended = want
+				s.v.Recommenders = a.localVideoRecommenders(key)
+				a.toast = onOff(want, "已推荐给朋友", "已取消推荐")
 			}
 		}
 		in := len(l.store.Videos[localVideoPath(s.v)].Categories) > 0
 		if menuItem(c, iconTag, onOff(in, "设置分类", "分类")).Clicked() {
-			l.moreOpen = false
-			l.catOpen = true
+			u.moreOpen = false
+			u.catOpen = true
 		}
 		if menuItem(c, iconTrash, onOff(runtime.GOOS == "darwin", "移入废纸篓", "移入回收站")).Clicked() {
-			l.moreOpen = false
+			u.moreOpen = false
 			a.askTrashLocal(s)
 		}
 		if menuItem(c, iconGrid, "全部视频").Clicked() {
-			l.moreOpen = false
+			u.moreOpen = false
 			a.back()
 		}
 	})
+	if !u.moreOpen || onAnchor || panel.Hovered() {
+		u.moreUntil = time.Time{}
+	} else if u.moreUntil.IsZero() {
+		u.moreUntil = now.Add(240 * time.Millisecond)
+		c.After(u.moreUntil.Sub(now))
+	} else if wait := u.moreUntil.Sub(now); wait > 0 {
+		c.After(wait)
+	} else {
+		u.moreOpen = false
+		c.Invalidate()
+	}
 }
 
 var (
@@ -1087,24 +1132,25 @@ var (
 // so that a list is sorted flicking through it.
 func (a *app) localCategoryMenu(c *ui.Context, anchor ui.Element, s *slot) {
 	l := &a.lv
-	if !l.catOpen {
+	u := a.localState()
+	if !u.catOpen {
 		return
 	}
 	in := l.store.Videos[localVideoPath(s.v)].Categories
-	if !c.Focused(l.catBox) {
+	if !c.Focused(u.catBox) {
 		for i, name := range l.store.Categories[:min(9, len(l.store.Categories))] {
 			c.OnShortcut(0, ui.Key1+ui.Key(i), func() { a.toggleLocalCategory(s, name) })
 		}
 	}
-	ui.PopoverBase(c.Key("local-categories"), anchor, &l.catOpen, func(panel ui.Element) {
-		panel.AttachTo(anchor, ui.AnchorCenter, ui.AnchorRight).Margin(0, 34, 0, 0).
+	ui.PopoverBase(c.Key("local-categories"), anchor, &u.catOpen, func(panel ui.Element) {
+		panel.AttachTo(anchor, ui.AnchorStart, ui.AnchorEnd).Margin(0, 8, 0, 0).
 			Width(260).Padding(12).Gap(6).Radius(12).Background(vid.popover).
 			Border(1, vid.hairline).Shadow(0, 8, 24, -4, ui.RGBA(0, 0, 0, 0.35)).
 			Role(ui.RoleDialog).Label(tl("设置分类"))
 		ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
 			ui.Text(c, tl("放进分类")).Grow(1).FontSize(14).FontWeight(600).TextColor(vid.text)
 			if menuItem(c, iconSettings, "管理").Clicked() {
-				l.catOpen, l.manageOpen = false, true
+				u.catOpen, u.manageOpen = false, true
 			}
 		})
 		if len(l.store.Categories) == 0 {
@@ -1128,12 +1174,12 @@ func (a *app) localCategoryMenu(c *ui.Context, anchor ui.Element, s *slot) {
 			}
 		}
 		ui.Row(c).Height(32).PaddingX(8).Radius(7).AlignItems(ui.Center).Background(vid.raised).Children(func() {
-			in := ui.TextInputBase(c.Key("local-cat-new"), &l.catName).Bind(&l.catBox).Grow(1).FontSize(13).
+			in := ui.TextInputBase(c.Key("local-cat-new"), &u.catName).Bind(&u.catBox).Grow(1).FontSize(13).
 				Placeholder(tl("新建分类，回车放进去")).Label(tl("新建分类"))
 			if in.Submitted() {
-				if name := l.cleanCategory(l.catName, ""); name != "" && a.addLocalCategory(name) {
+				if name := l.cleanCategory(u.catName, ""); name != "" && a.addLocalCategory(name) {
 					a.toggleLocalCategory(s, name)
-					l.catName = ""
+					u.catName = ""
 					anchor.Focus() // the digits and ↑/↓ go on sorting
 				} else {
 					a.toast = "分类名不能为空，也不能和已有的重复"
@@ -1147,6 +1193,7 @@ func (a *app) localCategoryMenu(c *ui.Context, anchor ui.Element, s *slot) {
 // 管理分类.
 func (a *app) localDialogs(c *ui.Context) {
 	l := &a.lv
+	u := a.localState()
 	w, h := c.Size()
 	if s := l.confirm; s != nil {
 		open := true
@@ -1174,12 +1221,12 @@ func (a *app) localDialogs(c *ui.Context) {
 		}
 	}
 	a.localOpenListDialog(c)
-	if !l.manageOpen {
-		l.drafts = nil
+	if !u.manageOpen {
+		u.drafts = nil
 		return
 	}
-	if len(l.drafts) != len(l.store.Categories) {
-		l.drafts = slices.Clone(l.store.Categories)
+	if len(u.drafts) != len(l.store.Categories) {
+		u.drafts = slices.Clone(l.store.Categories)
 	}
 	counts := map[string]int{}
 	for _, st := range l.store.Videos {
@@ -1187,13 +1234,13 @@ func (a *app) localDialogs(c *ui.Context) {
 			counts[name]++
 		}
 	}
-	ui.DialogBase(c.Key("local-manage"), &l.manageOpen, func(back, panel ui.Element) {
+	ui.DialogBase(c.Key("local-manage"), &u.manageOpen, func(back, panel ui.Element) {
 		back.Background(ui.RGBA(0, 0, 0, 0.5))
 		panel.Width(min(480, w-32)).MaxHeight(h - 32).Radius(16).Padding(20).Gap(10).Background(pal.popover).Label(tl("管理分类"))
 		ui.Row(c).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, tl("管理分类")).FontSize(17).FontWeight(700).TextColor(pal.strong).Grow(1)
 			if iconButton(c.Key("local-manage-close"), iconClose, 16, pal.muted, "关闭").Clicked() {
-				l.manageOpen = false
+				u.manageOpen = false
 			}
 		})
 		if len(l.store.Categories) == 0 {
@@ -1202,7 +1249,7 @@ func (a *app) localDialogs(c *ui.Context) {
 		field := func(key string, text *string, placeholder string) ui.Element {
 			return ui.TextInput(c.Key(key), text).Grow(1).Height(32).Placeholder(tl(placeholder)).Label(tl(placeholder))
 		}
-		cats, drafts := l.store.Categories, l.drafts
+		cats, drafts := l.store.Categories, u.drafts
 		ui.Scroll(c.Key("local-manage-list")).Shrink(1).MinHeight(0).Gap(8).Children(func() {
 			for i, name := range cats {
 				ui.Row(c.Key(fmt.Sprint("cat", i))).Gap(8).AlignItems(ui.Center).Children(func() {
@@ -1215,7 +1262,7 @@ func (a *app) localDialogs(c *ui.Context) {
 					}
 					if ui.Button(c.Key("local-delete"), tl("删除")).Label(tl("删除分类「" + name + "」")).Clicked() {
 						a.deleteLocalCategory(name)
-						l.drafts = nil
+						u.drafts = nil
 					}
 				})
 			}

@@ -59,15 +59,27 @@ func (a *app) openLocalInNewTab(m appMode, open func()) {
 	// Defer to the next frame: a click runs while the current view is still
 	// building rows that index p.list, and switching tabs refreshes that list.
 	a.post(func() {
+		surf, uiState := a.localSurface, a.localUI
 		t := a.openModeBrowserTab(m, false)
 		t.localOrigin, t.localHome = true, false
+		if surf != localSurfaceNone && uiState != nil {
+			t.localSurface = surf
+			t.localUI = newLocalUIState()
+			t.localUI.recommender = uiState.recommender
+			if surf == localSurfaceDy {
+				t.short = newLocalDySession(a)
+			} else {
+				t.bili = newLocalBiliSession(a)
+			}
+			a.localSurface, a.localUI = surf, t.localUI
+		}
 		a.browserRunInTab(t, open)
 	})
 }
 
 // localRootTab marks the active browser tab as a 本地 tab.
 func (a *app) localRootTab() {
-	if !a.browser.on {
+	if !a.browser.on || !a.isLocalTabActive() {
 		return
 	}
 	if t := a.browserActiveTab(); t != nil {

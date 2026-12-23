@@ -77,6 +77,64 @@ func (a *app) localFollowingView(c *ui.Context, p *page) {
 	})
 }
 
+// localFollowSplitView is MyDyLocal 关注: the followed creators on the left,
+// and the video playback stage on the right. Without a creator selected it
+// plays all local videos in modification-time order; clicking a creator filters
+// to their works and highlights it, clicking again cancels the filter.
+func (a *app) localFollowSplitView(c *ui.Context, p *page) {
+	l := &a.lv
+	if !l.following.loaded && !l.following.loading {
+		a.loadLocalFollowing()
+	}
+	if p.local == nil {
+		p.local = &localPageState{kind: localPageFollow}
+	}
+	ui.Row(c.Key("local-follow-split")).Grow(1).MinHeight(0).Children(func() {
+		ui.Column(c.Key("local-follow-ups")).Width(220).Shrink(0).Margin(0, 0, 16, 12).Radius(10).Clip().
+			Background(pal.raised).Border(1, pal.cardBorder).Children(func() {
+			ui.Scroll(c.Key("local-follow-ups-scroll")).Grow(1).MinHeight(0).FillWidth().Padding(6).Gap(2).Children(func() {
+				row := func(id, name string, cr *localCreator) {
+					active := p.local.creatorID == id
+					btn := ui.ButtonBase(c.Key("local-follow-up:"+id)).Row().Height(42).PaddingX(10).Gap(10).
+						Radius(6).AlignItems(ui.Center).FocusRing(false).Label(tl(name)).Tooltip(tl(name))
+					btn.Background(onOff(active || btn.Hovered(), pal.accent.Alpha(0.14), ui.Transparent))
+					btn.Children(func() {
+						if cr == nil {
+							ui.Box(c).Size(28, 28).Shrink(0).Radius(14).Center().Background(pal.accent.Alpha(0.14)).Children(func() {
+								ui.Icon(c, iconFollow).Size(15, 15).TextColor(pal.accent)
+							})
+						} else {
+							a.localCreatorAvatar(c, *cr, 28)
+						}
+						ui.Text(c, tl(name)).FontSize(13).FontWeight(onOff(active, 600, 500)).
+							TextColor(onOff(active, pal.accent, pal.text)).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+					})
+					if btn.Clicked() {
+						p.local.creatorID = onOff(active, "", id)
+						a.refresh(p)
+					}
+				}
+				row("", "全部关注", nil)
+				for _, cr := range a.localDisplayCreators() {
+					if a.localIsFollowed(cr.ID) {
+						cr := cr
+						row(cr.ID, cr.Name, &cr)
+					}
+				}
+			})
+		})
+		ui.Column(c.Key("local-follow-stage-col")).Grow(1).Basis(0).MinWidth(0).MinHeight(0).Children(func() {
+			if len(p.list) == 0 && !p.fetching {
+				ui.Column(c).Grow(1).Center().Children(func() {
+					ui.Text(c, tl("这些文件夹里没有视频")).FontSize(14).TextColor(pal.muted)
+				})
+				return
+			}
+			a.stage(c, p)
+		})
+	})
+}
+
 func (a *app) localFollowingCreatorRow(c *ui.Context, p *page, cr localCreator, idxs []int) {
 	const leftW float32 = 236
 	const rowPad float32 = 14
@@ -104,7 +162,7 @@ func (a *app) localFollowingCreatorRow(c *ui.Context, p *page, cr localCreator, 
 				FocusRing(false).Label(tl("查看 TA 的作品"))
 			ab.Children(func() { a.localCreatorAvatar(c, cr, 56) })
 			if ab.Clicked() {
-				a.openLocalInNewTab(modeDouyin, func() { a.openLocalCreatorWorks(cr.ID) })
+				a.openLocalInNewTab(modeDyLocal, func() { a.openLocalCreatorWorks(cr.ID) })
 			}
 			nb := ui.ButtonBase(c.Key("local-row-name:" + cr.ID)).Grow(1).Shrink(1).MinWidth(0).
 				Column().AlignItems(ui.Start).Justify(ui.Center).Gap(5).FocusRing(false).Label(tl(cr.Name))
@@ -118,7 +176,7 @@ func (a *app) localFollowingCreatorRow(c *ui.Context, p *page, cr localCreator, 
 				}
 			})
 			if nb.Clicked() {
-				a.openLocalInNewTab(modeDouyin, func() { a.openLocalCreator(cr.ID) })
+				a.openLocalInNewTab(modeDyLocal, func() { a.openLocalCreator(cr.ID) })
 			}
 			followed := a.localIsFollowed(cr.ID)
 			fb := ui.ButtonBase(c.Key("local-follow:"+cr.ID)).Size(26, 26).Radius(13).Shrink(0).
@@ -152,7 +210,7 @@ func (a *app) localRowPreviewCard(c *ui.Context, p *page, i int, s *slot, width 
 			TextColor(onOff(b.Hovered(), pal.strong, pal.text)).MaxLines(2)
 	})
 	if b.Clicked() {
-		a.openLocalInNewTab(modeDouyin, func() {
+		a.openLocalInNewTab(modeDyLocal, func() {
 			if a.browser.on {
 				q := a.localPageCopy()
 				a.root(q)

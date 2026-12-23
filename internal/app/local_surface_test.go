@@ -44,12 +44,15 @@ func TestLocalSurfaceFoldersFollowsAndRecommendations(t *testing.T) {
 		t.Fatal("favorite folder removal failed")
 	}
 
-	// Recommendation defaults to the signed-in Douyin account.
-	a.me.Nickname = "测试用户"
+	// Recommendations use a local identity, never the online Douyin account.
+	a.localState().recommender = "测试用户"
 	a.localSetRecommended(key, true)
 	if !a.lv.store.Videos[key].Recommended || a.lv.store.Videos[key].RecommendedBy != "测试用户" ||
 		len(a.localFilterVideos("推荐")) != 1 {
 		t.Fatalf("recommendation not kept: %+v", a.lv.store.Videos[key])
+	}
+	if a.me.Nickname != "" {
+		t.Fatalf("online account leaked into local recommendation: %+v", a.me)
 	}
 
 	// Follows are local and drive the 关注 page.

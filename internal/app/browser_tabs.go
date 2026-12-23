@@ -187,6 +187,7 @@ type browserTab struct {
 	localOrigin  bool // opened from 本地: keeps the root directory visible
 	localHome    bool // this tab is the 本地 home itself, not a page opened from it
 	localSurface localSurfaceKind // MyDyLocal / MyBiLocal surface of this tab
+	localUI      *localUIState    // private popover/feedback state for a local tab
 
 	short  *shortTabSession
 	bili   *biliApp

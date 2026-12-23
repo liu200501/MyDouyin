@@ -1528,6 +1528,10 @@ func dockRow(c *ui.Context, key string, icon *ui.SVG, label string, on bool, act
 // shown is marked; pressed again it is refreshed, 引力场 bringing the next
 // ring of covers.
 func (a *app) dock(c *ui.Context, h float32) {
+	if a.mode == modeDyLocal {
+		a.localDyDock(c, h)
+		return
+	}
 	if !a.isTikTok() {
 		a.renderDouyinDock(c, h)
 		return
