@@ -64,6 +64,39 @@ func (a *app) biliLocalView(c *ui.Context, b *biliApp) {
 				groups[w.CreatorID] = append(groups[w.CreatorID], i)
 			}
 		}
+		switch b.localTab {
+		case "关注":
+			for _, cr := range a.localDisplayCreators() {
+				if a.localIsFollowed(cr.ID) {
+					a.biliLocalFollowingRow(c, p, cr, groups[cr.ID])
+				}
+			}
+			return
+		case "推荐", "我的喜欢", "我的收藏", "我的推荐":
+			var vs []dy.Video
+			switch b.localTab {
+			case "推荐":
+				vs = a.localShuffledVideos()
+			case "我的喜欢":
+				vs = a.localFilterVideos("喜欢")
+			case "我的收藏":
+				vs = a.localFilterVideos("收藏")
+			case "我的推荐":
+				vs = a.localFilterVideos("推荐")
+			}
+			items := make([]bili.Video, 0, len(vs))
+			for _, v := range vs {
+				items = append(items, a.biliLocalVideo(v))
+			}
+			list := &biliVideoList{items: items, loaded: true, hasMore: false}
+			list.onOpen = func(idx int, _ bili.Video) {
+				if idx >= 0 && idx < len(vs) {
+					a.biliOpenLocalVideo(vs[idx])
+				}
+			}
+			a.biliVideoGrid(c, b, "bili-local:"+b.localTab, list, "暂无本地视频", nil, nil)
+			return
+		}
 		for _, cr := range sel.Creators {
 			a.biliLocalFollowingRow(c, p, cr, groups[cr.ID])
 		}

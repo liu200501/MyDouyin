@@ -410,6 +410,16 @@ func (a *app) biliDock(c *ui.Context, b *biliApp, winH float32) {
 			switch it.id {
 			case "hist":
 				on, click = a.hubUI.open && a.hubUI.mode != hubPanelBookmarks, a.openHubHistory
+			case "local", "feed", "follow", "likes", "saves", "recommends":
+				if a.localSurface == localSurfaceBili {
+					on = len(b.stack) == 0 && b.root == biliRootLocal && b.localTab == it.label
+					click = func() {
+						b.stack = nil
+						b.root = biliRootLocal
+						b.localTab = it.label
+						a.biliStopPlayer()
+					}
+				}
 			case "watchlater":
 				on, click = watchLaterActive, func() { a.biliOpenMineTab(biliMineTabWatchLater) }
 			case "downloads":
