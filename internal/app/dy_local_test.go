@@ -217,6 +217,8 @@ func TestLocalLikeAndSaveFilterTheCards(t *testing.T) {
 		t.Fatalf("抖音's keys acted on a file: sheet %v, later %v", a.sheet, a.later)
 	}
 
+	a.closeLocalWorksPanel()
+	waitFor(t, a, tt, func() bool { return !a.lv.panel.open })
 	clickMoreRail(t, a, tt)
 	if err := tt.Click("全部视频"); err != nil {
 		t.Fatal(err)
@@ -302,6 +304,8 @@ func TestLocalCategoriesSortWhileWatching(t *testing.T) {
 	p := playLocal(t, a, tt, 3)
 	first, second := p.list[0], p.list[1]
 
+	a.closeLocalWorksPanel()
+	waitFor(t, a, tt, func() bool { return !a.lv.panel.open })
 	clickMoreRail(t, a, tt)
 	if err := tt.Click("分类"); err != nil {
 		t.Fatal(err)
