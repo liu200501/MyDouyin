@@ -419,15 +419,13 @@ func (a *app) biliDock(c *ui.Context, b *biliApp, winH float32) {
 						b.localTab = it.label
 						a.biliStopPlayer()
 					}
+				} else if it.id == "local" && a.browser.on {
+					click = func() { a.enterLocalSurface(localSurfaceBili) }
 				}
 			case "watchlater":
 				on, click = watchLaterActive, func() { a.biliOpenMineTab(biliMineTabWatchLater) }
 			case "downloads":
 				on, click = a.dl.open, func() { a.dl.open = true }
-			case "local":
-				if a.localSurface != localSurfaceBili && a.browser.on {
-					click = func() { a.enterLocalSurface(localSurfaceBili) }
-				}
 			}
 			if dockRow(c, "bili-dock:"+it.id, it.icon, it.label, on, pal.accent, look, "") {
 				click()
