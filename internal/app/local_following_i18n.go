@@ -59,7 +59,8 @@ func init() {
 		"文件夹设置":             "Folder settings",
 		"添加本地文件夹":           "Add local folder",
 		"管理本地文件夹与 OpenList 根路径，独立于 MyTV": "Manage local folders and OpenList root paths, independent of MyTV",
-		"折叠或展开 ": "Collapse or expand ",
+		"折叠或展开 %s": "Collapse or expand %s",
+		"根目录 · %s": "Root · %s",
 	}
 	for zh, en := range entries {
 		if _, ok := enText[zh]; !ok {

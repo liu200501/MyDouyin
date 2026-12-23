@@ -24,7 +24,7 @@ func TestLocalFollowingStyleCreatorAndCollection(t *testing.T) {
 	waitFor(t, a, tt, func() bool {
 		return a.cur() == a.lv.page && a.lv.following.loaded && len(a.lv.page.list) == 5
 	})
-	if !tt.HasText("博主") || !tt.HasText("泪未凉") || !tt.HasText("5 个作品 · 2 个合集") {
+	if !tt.HasText("根目录 · library") || !tt.HasText("泪未凉") || !tt.HasText("5 个作品 · 2 个合集") {
 		t.Fatalf("following page: %q", tt.Texts())
 	}
 	if len(a.lv.page.list) != 5 {

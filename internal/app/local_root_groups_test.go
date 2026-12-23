@@ -18,7 +18,8 @@ func TestLocalHomeGroupsByRootAndCollapses(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, a, tt, func() bool {
-		return a.cur() == a.lv.page && a.lv.following.loaded && len(a.lv.following.creators) == 2
+		return a.cur() == a.lv.page && a.lv.following.loaded &&
+			len(a.lv.following.creators) == 2 && len(a.lv.page.list) == 2
 	})
 	gs := a.localRootGroups()
 	if len(gs) != 2 || gs[0].Title != filepath.Base(rootA) || gs[1].Title != filepath.Base(rootB) {

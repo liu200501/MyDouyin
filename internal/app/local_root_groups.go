@@ -99,7 +99,7 @@ func (a *app) localRootGroupView(c *ui.Context, p *page, g localRootGroup, group
 		AlignItems(ui.Center).FocusRing(false).Label(tl("折叠或展开 " + g.Title))
 	head.Children(func() {
 		ui.Icon(c, onOff(collapsed, iconNext, iconChevronDown)).Size(14, 14).TextColor(pal.muted)
-		ui.Text(c, tl(g.Title)).FontSize(14.5).FontWeight(700).TextColor(pal.strong).SingleLine()
+		ui.Text(c, tl("根目录 · " + g.Title)).FontSize(14.5).FontWeight(700).TextColor(pal.strong).SingleLine()
 		ui.Text(c, fmt.Sprintf("%d", len(g.Creators)+len(g.Folders))).FontSize(12).TextColor(pal.faint)
 		ui.Box(c).Grow(1)
 		if g.Sub != "" {
