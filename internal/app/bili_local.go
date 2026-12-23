@@ -28,6 +28,10 @@ type localBiliSpace struct {
 // creator whose page replicates B站's source space page.
 func (a *app) biliLocalView(c *ui.Context, b *biliApp) {
 	l := &a.lv
+	p := a.cur()
+	if p == nil {
+		p = l.page
+	}
 	a.localRootTab()
 	if !l.following.loaded && !l.following.loading {
 		a.loadLocalFollowing()
