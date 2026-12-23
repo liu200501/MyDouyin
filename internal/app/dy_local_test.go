@@ -217,10 +217,7 @@ func TestLocalLikeAndSaveFilterTheCards(t *testing.T) {
 		t.Fatalf("抖音's keys acted on a file: sheet %v, later %v", a.sheet, a.later)
 	}
 
-	if err := tt.Click("更多"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
+	clickMoreRail(t, tt)
 	if err := tt.Click("全部视频"); err != nil {
 		t.Fatal(err)
 	}
@@ -305,10 +302,7 @@ func TestLocalCategoriesSortWhileWatching(t *testing.T) {
 	p := playLocal(t, a, tt, 3)
 	first, second := p.list[0], p.list[1]
 
-	if err := tt.Click("更多"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
+	clickMoreRail(t, tt)
 	if err := tt.Click("分类"); err != nil {
 		t.Fatal(err)
 	}
@@ -491,4 +485,14 @@ func TestLocalCategoryDeleteFirstDoesNotPanic(t *testing.T) {
 	if got := a.lv.store.Categories; !slices.Equal(got, []string{"电影", "纪录片"}) {
 		t.Fatalf("categories after deleting first = %q, want [电影 纪录片]", got)
 	}
+}
+
+func clickMoreRail(t *testing.T, tt *ui.Tester) {
+	t.Helper()
+	b, ok := tt.Access("更多")
+	if !ok {
+		t.Fatal("more rail button not found")
+	}
+	tt.ClickAt(b.Bounds.X+b.Bounds.W/2, b.Bounds.Y+b.Bounds.H/2)
+	tt.Frame()
 }
