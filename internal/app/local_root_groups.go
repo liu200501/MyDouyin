@@ -181,21 +181,17 @@ func (a *app) localRootSideDir(c *ui.Context, g localRootGroup, active bool) {
 // local creator/UP page, returns that same tab to its platform's local home.
 func (a *app) showLocalRootInCurrentTab(key string) {
 	a.selectRootGroup(key)
-	if a.browser.on {
-		if t := a.browserActiveTab(); t != nil {
-			t.localOrigin = true
-		}
-	}
-	if a.mode == modeBili {
-		b := a.bili
-		if b != nil && (b.root != biliRootLocal || len(b.stack) > 0) {
-			a.biliSelectRoot(biliRootLocal)
-		}
+	if !a.browser.on {
 		return
 	}
-	if a.cur() == nil || a.cur().local == nil || a.cur().local.kind != localPageRoot {
-		a.root(a.lv.page)
+	// Reuse the existing 本地 home tab instead of rebuilding it in the new tab.
+	for _, t := range a.browser.tabs {
+		if t != nil && t.localHome && t.mode == a.mode {
+			a.activateBrowserTab(t.id)
+			return
+		}
 	}
+	a.localRootTab()
 }
 
 func (a *app) browserLocalRootsVisible() bool {

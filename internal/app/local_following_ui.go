@@ -134,9 +134,12 @@ func (a *app) localRowPreviewCard(c *ui.Context, p *page, i int, s *slot, width 
 	if b.Clicked() {
 		a.openLocalInNewTab(modeDouyin, func() {
 			if a.browser.on {
-				a.root(a.lv.page)
+				q := a.localPageCopy()
+				a.root(q)
+				a.playLocalOrExternal(q, i)
+			} else {
+				a.playLocalOrExternal(p, i)
 			}
-			a.playLocalOrExternal(a.lv.page, i)
 		})
 	}
 	return b

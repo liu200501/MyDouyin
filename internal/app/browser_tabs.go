@@ -185,6 +185,7 @@ type browserTab struct {
 	focusOmni    bool
 	stage        modeMemory
 	localOrigin  bool // opened from 本地: keeps the root directory visible
+	localHome    bool // this tab is the 本地 home itself, not a page opened from it
 
 	short  *shortTabSession
 	bili   *biliApp

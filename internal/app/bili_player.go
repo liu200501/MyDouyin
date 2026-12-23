@@ -1290,10 +1290,9 @@ func (a *app) biliLoadStreamMode(bp *biliPlayer, cid int64, resume time.Duration
 				// Last-resort fallback to single-file durl when DASH fails on all tracks.
 				if lastErr != nil && pb.DurlURL != "" && ctx.Err() == nil {
 					opts := media.StreamOptions{
-						Headers:       pb.MediaHeaders,
-						Client:        svc.MediaClient(),
-						Loudness:      pb.Loudness,
-						SplitMP4Audio: true,
+						Headers:  pb.MediaHeaders,
+						Client:   svc.MediaClient(),
+						Loudness: pb.Loudness,
 					}
 					for i, u := range biliOrderedMediaURLs(pb.DurlURL, pb.DurlBackupURLs) {
 						if ctx.Err() != nil {
@@ -1321,10 +1320,9 @@ func (a *app) biliLoadStreamMode(bp *biliPlayer, cid int64, resume time.Duration
 			} else {
 				candidates := biliOrderedMediaURLs(pb.URL, pb.BackupURLs)
 				opts := media.StreamOptions{
-					Headers:       pb.MediaHeaders,
-					Client:        svc.MediaClient(),
-					Loudness:      pb.Loudness,
-					SplitMP4Audio: true,
+					Headers:  pb.MediaHeaders,
+					Client:   svc.MediaClient(),
+					Loudness: pb.Loudness,
 				}
 				var lastErr error
 				for i, u := range candidates {
@@ -1957,12 +1955,11 @@ func (a *app) biliTryFallbackDASH(bp *biliPlayer) {
 	fastRates := bp.fastRates
 	go func() {
 		opts := media.StreamOptions{
-			Headers:       nextPB.MediaHeaders,
-			Client:        svc.MediaClient(),
-			Loudness:      nextPB.Loudness,
-			SplitAudio:    !useDurl,
-			SplitMP4Audio: useDurl,
-			FastRates:     fastRates,
+			Headers:   nextPB.MediaHeaders,
+			Client:    svc.MediaClient(),
+			Loudness:  nextPB.Loudness,
+			SplitAudio: !useDurl,
+			FastRates: fastRates,
 		}
 		targetURL := nextPB.URL
 		if !useDurl {

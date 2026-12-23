@@ -60,7 +60,7 @@ func (a *app) openLocalInNewTab(m appMode, open func()) {
 	// building rows that index p.list, and switching tabs refreshes that list.
 	a.post(func() {
 		t := a.openModeBrowserTab(m, false)
-		t.localOrigin = true
+		t.localOrigin, t.localHome = true, false
 		a.browserRunInTab(t, open)
 	})
 }
@@ -71,8 +71,22 @@ func (a *app) localRootTab() {
 		return
 	}
 	if t := a.browserActiveTab(); t != nil {
-		t.localOrigin = true
+		t.localOrigin, t.localHome = true, true
 	}
+}
+
+// localPageCopy makes an independent copy of 本地's home page, with its own
+// slots, so playing a video in a new tab never changes the original 本地 tab.
+func (a *app) localPageCopy() *page {
+	src := a.lv.page
+	q := &page{title: src.title, grid: src.grid, covers: src.covers,
+		local: &localPageState{kind: localPageRoot}, restart: src.restart}
+	q.list = make([]*slot, len(src.list))
+	for i, s := range src.list {
+		cp := *s
+		q.list[i] = &cp
+	}
+	return q
 }
 
 // openLocalCreatorWorks opens the compact TA的作品 view an avatar press shows.

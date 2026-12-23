@@ -97,7 +97,6 @@ func (a *app) biliLoadPreview(svc bili.Service, bp *biliPlayer) {
 			Loudness:      pb.Loudness,
 			DASH:          toMediaDASH(pb.DASH),
 			SplitAudio:    pb.DASH != nil,
-			SplitMP4Audio: pb.DASH == nil,
 		}
 		if opts.DASH != nil {
 			opts.DASH.Duration = pb.Duration

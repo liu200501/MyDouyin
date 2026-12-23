@@ -85,6 +85,7 @@ func TestLocalCreatorOpensInNewTabAndRootReusesIt(t *testing.T) {
 			a.lv.following.loaded && tt.HasText("甲")
 	})
 	before := len(a.browser.tabs)
+	homeTab := a.browserActiveTab()
 	if err := tt.Click("甲"); err != nil {
 		t.Fatal(err)
 	}
@@ -101,8 +102,9 @@ func TestLocalCreatorOpensInNewTabAndRootReusesIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, a, tt, func() bool {
-		return len(a.browser.tabs) == before+1 && a.cur() != nil && a.cur().local != nil &&
-			a.cur().local.kind == localPageRoot
+		return len(a.browser.tabs) == before+1 && a.browserActiveTab() == homeTab &&
+			a.cur() != nil && a.cur().local != nil && a.cur().local.kind == localPageRoot &&
+			!a.lv.page.playing
 	})
 }
 

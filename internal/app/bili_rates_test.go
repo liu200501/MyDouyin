@@ -95,12 +95,12 @@ func TestBiliStreamOptionsEnableSplitAudio(t *testing.T) {
 				second.SplitAudio, second.SplitMP4Audio, second.FastRates)
 		}
 
-		// Final fallback to DurlURL switches to SplitMP4Audio.
+		// Final fallback to DurlURL keeps single-stream playback.
 		a.biliTryFallbackDASH(bp)
 		waitUntil(t, a, tt, "fallback durl opened", func() bool { return opened.len() == 3 && bp.pl.vp != nil && !bp.loading })
 		third := opened.at(2).opts
-		if third.SplitAudio || !third.SplitMP4Audio {
-			t.Fatalf("fallback durl SplitAudio=%v SplitMP4Audio=%v, want false/true", third.SplitAudio, third.SplitMP4Audio)
+		if third.SplitAudio || third.SplitMP4Audio {
+			t.Fatalf("fallback durl SplitAudio=%v SplitMP4Audio=%v, want false/false", third.SplitAudio, third.SplitMP4Audio)
 		}
 	})
 
@@ -132,14 +132,14 @@ func TestBiliStreamOptionsEnableSplitAudio(t *testing.T) {
 		a.switchMode(modeBili)
 		a.biliOpenVideo(bili.Video{BVID: "BV1durlfb475", CID: 1, Title: "Durl fallback"})
 		waitUntil(t, a, tt, "durl fallback opened", func() bool { return opened.len() == 1 && a.bili.player.pl.vp != nil && !a.bili.player.loading })
-		if o := opened.at(0).opts; o.SplitAudio || !o.SplitMP4Audio {
-			t.Fatalf("last-resort durl SplitAudio=%v SplitMP4Audio=%v, want false/true", o.SplitAudio, o.SplitMP4Audio)
+		if o := opened.at(0).opts; o.SplitAudio || o.SplitMP4Audio {
+			t.Fatalf("last-resort durl SplitAudio=%v SplitMP4Audio=%v, want false/false", o.SplitAudio, o.SplitMP4Audio)
 		}
 
 		a.biliOpenVideo(bili.Video{BVID: "BV1direct475", CID: 2, Title: "Direct durl"})
 		waitUntil(t, a, tt, "direct durl opened", func() bool { return opened.len() == 2 && a.bili.player.pl.vp != nil && !a.bili.player.loading })
-		if o := opened.at(1).opts; o.SplitAudio || !o.SplitMP4Audio {
-			t.Fatalf("direct durl SplitAudio=%v SplitMP4Audio=%v, want false/true", o.SplitAudio, o.SplitMP4Audio)
+		if o := opened.at(1).opts; o.SplitAudio || o.SplitMP4Audio {
+			t.Fatalf("direct durl SplitAudio=%v SplitMP4Audio=%v, want false/false", o.SplitAudio, o.SplitMP4Audio)
 		}
 	})
 }

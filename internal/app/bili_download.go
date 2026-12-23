@@ -1384,7 +1384,7 @@ func (a *app) biliOpenLocalStream(b *biliApp, bp *biliPlayer) {
 		return
 	}
 	playURL := a.lv.files.playURL(bp.localPath)
-	a.biliOpenLocalStreamURL(b, bp, playURL, media.StreamOptions{SplitMP4Audio: true})
+	a.biliOpenLocalStreamURL(b, bp, playURL, media.StreamOptions{})
 }
 
 func (a *app) biliOpenLocalStreamURL(b *biliApp, bp *biliPlayer, playURL string, opts media.StreamOptions) {
