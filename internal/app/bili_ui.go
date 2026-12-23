@@ -405,7 +405,7 @@ func (a *app) biliDock(c *ui.Context, b *biliApp, winH float32) {
 				on, click = a.hubUI.open && a.hubUI.mode != hubPanelBookmarks, a.openHubHistory
 			case "local":
 				if a.browser.on {
-					click = func() { a.enterLocalSurface(localSurfaceBili) }
+					click = func() { a.enterLocalSurfaceInCurrentTab(localSurfaceBili) }
 				}
 			case "watchlater":
 				on, click = watchLaterActive, func() { a.biliOpenMineTab(biliMineTabWatchLater) }

@@ -56,6 +56,26 @@ func (a *app) biliLocalView(c *ui.Context, b *biliApp) {
 				a.localRootDirRow(c, g, sel.Key == g.Key)
 			}
 		}
+		if a.mode == modeBili {
+			// MyBili's 本地 root keeps the original creator preview rows.
+			p := a.cur()
+			if p == nil {
+				p = l.page
+			}
+			groups := map[string][]int{}
+			for i, s := range p.list {
+				if w, ok := a.localWorkOf(s.v.ID); ok {
+					groups[w.CreatorID] = append(groups[w.CreatorID], i)
+				}
+			}
+			for _, cr := range sel.Creators {
+				a.biliLocalFollowingRow(c, p, cr, groups[cr.ID])
+			}
+			for _, f := range sel.Folders {
+				a.localFollowingFolderRow(c, f)
+			}
+			return
+		}
 		ui.Row(c.Key("bili-local-tabs")).Height(42).Padding(4, 14, 8, 14).Gap(20).AlignItems(ui.Center).Children(func() {
 			for _, t := range []struct{ key, label string }{
 				{"home", "本地"}, {"dynamic", "动态"},

@@ -63,7 +63,10 @@ func newLocalUIState() *localUIState {
 // localState returns the private UI state of the active local tab.
 func (a *app) localState() *localUIState {
 	if a.localSurface == localSurfaceNone {
-		return newLocalUIState() // classic online render: transient, never stored
+		if a.localClassicUI == nil {
+			a.localClassicUI = newLocalUIState()
+		}
+		return a.localClassicUI
 	}
 	if a.localUI == nil {
 		a.localUI = newLocalUIState()
@@ -119,6 +122,46 @@ func (a *app) enterLocalSurface(k localSurfaceKind) {
 		t.bili = newLocalBiliSession(a)
 	}
 	a.browserInstallTabPointers(t)
+	if k == localSurfaceDy {
+		a.initLocalMine()
+	}
+	if a.lv.page != nil {
+		a.root(a.lv.page)
+	}
+	a.redraw()
+}
+
+// enterLocalSurfaceInCurrentTab is used by the 本地 dock entry: it keeps the
+// current tab but gives it a fresh private local session, so online state is
+// never shared with MyDyLocal / MyBiLocal.
+func (a *app) enterLocalSurfaceInCurrentTab(k localSurfaceKind) {
+	if k == localSurfaceNone {
+		return
+	}
+	m := modeDyLocal
+	if k == localSurfaceBili {
+		m = modeBiLocal
+	}
+	if !a.browser.on {
+		a.enterLocalSurface(k)
+		return
+	}
+	if t := a.browserActiveTab(); t != nil {
+		t.localSurface = k
+		t.localOrigin, t.localHome = true, true
+		t.localUI = newLocalUIState()
+		if k == localSurfaceDy {
+			t.short = newLocalDySession(a)
+		} else {
+			t.bili = newLocalBiliSession(a)
+		}
+	}
+	a.localSurface, a.localUI = k, nil
+	a.mode = m
+	if t := a.browserActiveTab(); t != nil {
+		a.localUI = t.localUI
+		a.browserInstallTabPointers(t)
+	}
 	if k == localSurfaceDy {
 		a.initLocalMine()
 	}

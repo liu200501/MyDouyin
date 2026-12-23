@@ -1,0 +1,25 @@
+package app
+
+func init() {
+	enText["本地视频 · 关注 · 喜欢收藏推荐"] = "Local videos · Following · Likes, favorites, recommendations"
+	enText["本地视频 · 动态 · 历史 · 收藏夹"] = "Local videos · Dynamic · History · Favorites"
+	enText["暂无喜欢的本地视频"] = "No liked local videos"
+	enText["暂无关注 UP 主的本地动态"] = "No local updates from followed creators"
+	enText["按本地播放次数排列"] = "Sorted by local play count"
+	enText["全部关注"] = "All followed"
+	enText["MyDyLocal（本地抖音）"] = "MyDyLocal (Local Douyin)"
+	enText["推荐卡片名称"] = "Recommendation card name"
+	enText["左下角「推荐给朋友」卡片显示的名字，仅在 MyDyLocal 生效"] = "Name shown on the lower-left recommendation card in MyDyLocal only"
+	enText["推荐人名称"] = "Recommender name"
+	enText["推荐卡片头像"] = "Recommendation card avatar"
+	enText["图片路径或 URL，留空使用默认头像"] = "Image path or URL; leave empty for the default avatar"
+	enText["图片路径或 URL"] = "Image path or URL"
+	enText["推荐人头像"] = "Recommender avatar"
+	enText["MyBiLocal（本地 B 站）"] = "MyBiLocal (Local Bilibili)"
+	enText["历史记录 / 收藏夹 / 我的喜欢数据源"] = "History / Favorites / Liked data source"
+	enText["选择 MyBiLocal 独立数据，或共用 MyDyLocal 的本地喜欢与收藏数据"] = "Use MyBiLocal's own data, or share MyDyLocal's local likes and favorites"
+	enText["MyBiLocal 数据"] = "MyBiLocal data"
+	enText["MyDyLocal 数据"] = "MyDyLocal data"
+	enText["这些文件夹里没有视频"] = "No videos in these folders"
+	enText["首页"] = "Home"
+}

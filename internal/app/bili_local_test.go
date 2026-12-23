@@ -125,18 +125,20 @@ func TestLocalBiliInteractionsStayLocal(t *testing.T) {
 	a.biliLocalAction(bp, "like")
 	a.biliLocalAction(bp, "coin")
 	a.biliLocalAction(bp, "fav")
-	st := a.lv.store.Videos[bp.localKey]
+	st := a.localBiliStat(bp.localKey)
 	if !st.Liked || st.Coined != 1 || !st.Saved || !bp.rel.Liked || bp.rel.Coins != 1 || !bp.rel.Favorited {
 		t.Fatalf("local like/coin/fav did not stick: st=%+v rel=%+v", st, bp.rel)
 	}
 	bp.dmDraft = "本地弹幕"
 	a.biliLocalAction(bp, "danmaku")
-	st = a.lv.store.Videos[bp.localKey]
+	st = a.localBiliStat(bp.localKey)
 	if len(st.Danmaku) != 1 || st.Danmaku[0].Text != "本地弹幕" || len(bp.danmaku) != 1 {
 		t.Fatalf("local danmaku did not stick: st=%+v bp.danmaku=%+v", st, bp.danmaku)
 	}
 	a.biliLocalAction(bp, "triple")
-	if saved := reloaded(a).lv.store.Videos[bp.localKey]; !saved.Liked || saved.Coined != 1 || !saved.Saved || len(saved.Danmaku) != 1 {
+	re := reloaded(a)
+	saved, full := re.localBiliStat(bp.localKey), re.lv.store.Videos[bp.localKey]
+	if !saved.Liked || saved.Coined != 1 || !saved.Saved || len(full.Danmaku) != 1 {
 		t.Fatalf("local interactions were not persisted: %+v", saved)
 	}
 	if b.player != nil {
