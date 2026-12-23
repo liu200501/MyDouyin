@@ -17,7 +17,11 @@ func (a *app) toggleLocalWorksPanel(creatorID string) {
 	}
 	l.panel.hidden = false
 	l.panel.open, l.panel.creatorID = true, creatorID
-	l.panel.list = ui.ListState{}
+	// Do not replace the whole ui.ListState here: a click inside the panel's
+	// ui.List can call this while that list is building its rows, and zeroing
+	// ListState.frame would nil out the frame's own state pointer.
+	l.panel.list.HoldPlace()
+	l.panel.list.ScrollTo(0, ui.Start)
 }
 
 func (a *app) closeLocalWorksPanel() {
@@ -41,7 +45,8 @@ func (a *app) autoOpenLocalWorksPanel(v dy.Video) {
 	}
 	l.panel.hidden = false
 	l.panel.open, l.panel.creatorID = true, w.CreatorID
-	l.panel.list = ui.ListState{}
+	l.panel.list.HoldPlace()
+	l.panel.list.ScrollTo(0, ui.Start)
 }
 
 func (a *app) localWorksPanelView(c *ui.Context, p *page, panelW float32) {

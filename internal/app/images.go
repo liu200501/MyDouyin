@@ -285,6 +285,20 @@ func (im *images) failedAt(key string) bool {
 	return p != nil && p.failed
 }
 
+// retryFailed drops the negative cache of failed pictures so the next redraw
+// asks for them again: a brief network outage (an offline OpenList, say) would
+// otherwise keep every cover blank until the app restarts.
+func (im *images) retryFailed() {
+	if im == nil {
+		return
+	}
+	for _, p := range im.m {
+		if p.failed && p.bmp == nil && !p.loading {
+			p.failed = false
+		}
+	}
+}
+
 func (im *images) load(key, url string, p *picture, maxEdge int, motion, across bool, lane imageLane) {
 	var bmp *ui.Bitmap
 	var player *ui.VideoPlayer

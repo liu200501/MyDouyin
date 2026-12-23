@@ -630,6 +630,7 @@ func (a *app) loadLocalFollowing() { a.startLocalFollowing(false) }
 // again.
 func (a *app) refreshLocalFollowing() {
 	a.startLocalFollowing(true)
+	a.img.retryFailed()
 	a.refreshLocalFollowingPages()
 }
 

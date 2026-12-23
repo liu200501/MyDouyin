@@ -214,3 +214,36 @@ func TestLocalPlaybackOpensCreatorWorksPanel(t *testing.T) {
 		return a.lv.panel.open && a.lv.panel.creatorID == a.lv.following.creators[0].ID
 	})
 }
+
+// Clicking another work inside the panel calls autoOpenLocalWorksPanel while
+// the panel's ui.List is building its rows: resetting the whole ListState
+// there nil-ed the frame's state pointer and crashed the app.
+func TestLocalWorksPanelClickDoesNotCrash(t *testing.T) {
+	a, home := localApp(t)
+	root := filepath.Join(home, "library")
+	writeVideos(t, root, "@作者/作品一.mp4", "@作者/作品二.mp4")
+	a.addLocalFolders([]string{root})
+
+	tt := newTester(a)
+	tt.Frame()
+	if err := tt.Click("本地"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, a, tt, func() bool {
+		return a.cur() == a.lv.page && a.lv.following.loaded && len(a.lv.page.list) == 2
+	})
+	if err := tt.Click("作品一"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, a, tt, func() bool {
+		return a.cur().playing && a.lv.panel.open && tt.HasText("TA的作品")
+	})
+	if err := tt.Click("作品二"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	tt.Frame()
+	if !a.lv.panel.open || a.cur().idx != 1 {
+		t.Fatalf("panel click: open=%v idx=%d", a.lv.panel.open, a.cur().idx)
+	}
+}

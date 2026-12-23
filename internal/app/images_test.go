@@ -272,3 +272,38 @@ func TestCoverFadesOnlyAsItArrives(t *testing.T) {
 		t.Fatal("a cover the cache had fades in again")
 	}
 }
+
+// A brief outage (OpenList offline) must not keep covers blank forever: a
+// refresh clears the failed state so the next redraw fetches them again.
+func TestImagesRetryFailedAfterRefresh(t *testing.T) {
+	t.Parallel()
+	var fetches atomic.Int32
+	done := make(chan func(), 4)
+	im := newImages(func(string) ([]byte, error) {
+		if fetches.Add(1) == 1 {
+			return nil, errors.New("offline")
+		}
+		var buf bytes.Buffer
+		png.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 2, 2)))
+		return buf.Bytes(), nil
+	}, func(fn func()) { done <- fn })
+	const url = "http://nas/cover.webp"
+	if im.get(url) != nil {
+		t.Fatal("returned a picture before load")
+	}
+	(<-done)()
+	if im.get(url) != nil || !im.failedAt(url) || fetches.Load() != 1 {
+		t.Fatal("a failed picture should be cached as failed")
+	}
+	im.retryFailed()
+	if im.failedAt(url) {
+		t.Fatal("refresh did not clear the failed state")
+	}
+	if im.get(url) != nil {
+		t.Fatal("returned a picture before the retry loaded")
+	}
+	(<-done)()
+	if im.get(url) == nil || fetches.Load() != 2 {
+		t.Fatalf("the retry did not load: fetches=%d", fetches.Load())
+	}
+}
