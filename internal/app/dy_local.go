@@ -940,7 +940,7 @@ func (a *app) localRail(c *ui.Context, s *slot, icon, gap, alpha float32, active
 			}
 		}
 		action("listen", iconHeadphones, "听抖音", "听抖音", white)
-		more := action("more", iconMore, "更多", "", white)
+		more := action("more", iconMore, "本地更多", "", white)
 		if more.Clicked() {
 			l.moreOpen = !l.moreOpen
 		}
@@ -954,7 +954,7 @@ func (a *app) localMoreMenu(c *ui.Context, anchor ui.Element, s *slot) {
 	if !l.moreOpen {
 		return
 	}
-	ui.PopoverBase(c.Key("more-menu"), anchor, &l.moreOpen, func(panel ui.Element) {
+	ui.PopoverBase(c.Key("local-more-menu"), anchor, &l.moreOpen, func(panel ui.Element) {
 		panel.AttachTo(anchor, ui.AnchorStart, ui.AnchorEnd).Margin(0, 8, 0, 0).Padding(5).Gap(1).Width(200).
 			Radius(12).Background(ui.Hex("#2b2b2e")).Border(0.5, ui.RGBA(255, 255, 255, 0.14)).
 			Shadow(0, 8, 24, -4, ui.RGBA(0, 0, 0, 0.35)).
