@@ -56,6 +56,10 @@ func init() {
 		"%d 个作品 · 播放 %d 次":  "%d videos · played %d times",
 		"已喜欢":               "Liked",
 		"已取消喜欢":             "Unliked",
+		"文件夹设置":             "Folder settings",
+		"添加本地文件夹":           "Add local folder",
+		"管理本地文件夹与 OpenList 根路径，独立于 MyTV": "Manage local folders and OpenList root paths, independent of MyTV",
+		"折叠或展开 ": "Collapse or expand ",
 	}
 	for zh, en := range entries {
 		if _, ok := enText[zh]; !ok {

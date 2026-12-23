@@ -116,16 +116,36 @@ func (a *app) localOpenListDialog(c *ui.Context) {
 	ui.DialogBase(c.Key("local-openlist"), &l.ol.open, func(back, panel ui.Element) {
 		back.Background(ui.RGBA(0, 0, 0, 0.5))
 		panel.Width(min(560, w-32)).MaxHeight(h - 32).Radius(16).Padding(20).Gap(10).
-			Background(pal.popover).Label(tl("OpenList"))
+			Background(pal.popover).Label(tl("管理文件夹"))
 		ui.Row(c).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, tl("OpenList")).FontSize(17).FontWeight(700).TextColor(pal.strong).Grow(1)
+			ui.Text(c, tl("管理文件夹")).FontSize(17).FontWeight(700).TextColor(pal.strong).Grow(1)
 			if iconButton(c.Key("local-ol-close"), iconClose, 16, pal.muted, "关闭").Clicked() {
 				l.ol.open = false
 			}
 		})
-		ui.Text(c, tl("这里的 OpenList 独立于 MyTV，只供抖音「本地」页使用")).FontSize(12.5).TextColor(pal.muted)
+		ui.Text(c, tl("管理本地文件夹与 OpenList 根路径，独立于 MyTV")).FontSize(12.5).TextColor(pal.muted)
 		body := ui.Scroll(c.Key("local-ol-body")).Shrink(1).MinHeight(0).Gap(10)
 		body.Children(func() {
+			ui.Row(c.Key("local-ol-local-title")).AlignItems(ui.Center).Margin(6, 0, 0, 0).Children(func() {
+				ui.Text(c, tl("本地文件夹")).FontSize(13).FontWeight(700).TextColor(pal.strong).Grow(1)
+				if ui.Button(c.Key("local-ol-add-dir"), tl("添加本地文件夹")).Disabled(l.picking).Clicked() {
+					a.pickLocalFolders()
+				}
+			})
+			for _, dir := range slices.Clone(l.store.Folders) {
+				dir := dir
+				ui.Row(c.Key("local-ol-dir:" + dir)).Gap(8).AlignItems(ui.Center).Children(func() {
+					ui.Icon(c, iconFolder).Size(16, 16).TextColor(pal.muted)
+					ui.Text(c, tl(dir)).FontSize(12.5).TextColor(pal.text).Grow(1).Shrink(1).MinWidth(0).SingleLine()
+					if ui.Button(c.Key("local-ol-dir-del:" + dir), tl("移除")).Clicked() {
+						a.removeLocalFolder(dir)
+					}
+				})
+			}
+			ui.Box(c).Height(1).Background(pal.hairline).Margin(4, 0, 0, 0)
+			ui.Row(c.Key("local-ol-ol-title")).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, tl("OpenList")).FontSize(13).FontWeight(700).TextColor(pal.strong).Grow(1)
+			})
 			if len(l.openLists) == 0 {
 				ui.Text(c, tl("还没有 OpenList，在下面填写地址后保存")).FontSize(12.5).TextColor(pal.faint)
 			}

@@ -24,12 +24,18 @@ func (a *app) localCreatorAvatar(c *ui.Context, cr localCreator, size float32) {
 	})
 }
 
-// localFollowingView is 本地's root: one row per creator, the creator's info
-// on the left and a preview strip of their videos on the right.
+// localFollowingView is 本地's root: one foldable group per configured root
+// directory, with a row per creator inside (info on the left, previews right).
 func (a *app) localFollowingView(c *ui.Context, p *page) {
 	l := &a.lv
 	if !l.following.loaded && !l.following.loading {
 		a.loadLocalFollowing()
+	}
+	groups := map[string][]int{}
+	for i, s := range p.list {
+		if w, ok := a.localWorkOf(s.v.ID); ok {
+			groups[w.CreatorID] = append(groups[w.CreatorID], i)
+		}
 	}
 	ui.Scroll(c.Key("local-following-rows")).Grow(1).Shrink(1).MinWidth(0).Gap(12).
 		Padding(4, barGutter, 20, 24).Children(func() {
@@ -39,39 +45,16 @@ func (a *app) localFollowingView(c *ui.Context, p *page) {
 			})
 			return
 		}
-		creators := a.localDisplayCreators()
-		folders := l.following.folders
-		if len(creators) == 0 && len(folders) == 0 && l.following.loaded {
+		roots := a.localRootGroups()
+		if len(roots) == 0 && len(l.following.creators) == 0 && len(l.following.folders) == 0 && l.following.loaded {
 			ui.Column(c.Key("local-following-empty")).Grow(1).Center().Gap(14).Padding(0, 16, 80, 0).Children(func() {
 				ui.Icon(c, iconFolder).Size(40, 40).TextColor(pal.faint)
 				ui.Text(c, tl("把名字以 @ 开头的文件夹加进来，就会按博主显示在这里")).FontSize(14).TextColor(pal.muted)
 			})
 			return
 		}
-		groups := map[string][]int{}
-		for i, s := range p.list {
-			if w, ok := a.localWorkOf(s.v.ID); ok {
-				groups[w.CreatorID] = append(groups[w.CreatorID], i)
-			}
-		}
-		if len(creators) > 0 {
-			ui.Row(c.Key("local-following-creator-title")).Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, tl("博主")).FontSize(13).FontWeight(700).TextColor(pal.strong)
-				ui.Text(c, fmt.Sprintf("%d", len(creators))).FontSize(12).TextColor(pal.faint)
-			})
-			for _, cr := range creators {
-				a.localFollowingCreatorRow(c, p, cr, groups[cr.ID])
-			}
-		}
-		if len(folders) > 0 {
-			ui.Box(c).Height(1).Background(pal.hairline).Margin(6, 0, 2, 0)
-			ui.Row(c.Key("local-following-folder-title")).Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, tl("文件夹")).FontSize(13).FontWeight(700).TextColor(pal.strong)
-				ui.Text(c, fmt.Sprintf("%d", len(folders))).FontSize(12).TextColor(pal.faint)
-			})
-			for _, f := range folders {
-				a.localFollowingFolderRow(c, f)
-			}
+		for _, g := range roots {
+			a.localRootGroupView(c, p, g, groups)
 		}
 	})
 }

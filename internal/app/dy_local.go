@@ -182,6 +182,7 @@ type localVideos struct {
 	sort       localSort
 	page       *page // 本地 in the dock
 	filter     localFilter
+	collapsed  map[string]bool // root groups folded on 本地's home
 	counted    *slot // whose play was counted last: another plays before it counts again
 	picking    bool  // the folder dialog is open
 	files      localFileServer
@@ -707,10 +708,10 @@ func (a *app) localHeader(c *ui.Context) {
 			if p.local.kind != localPageRemote && ui.Button(c.Key("local-add"), tl("添加文件夹")).Disabled(l.picking).Clicked() {
 				a.pickLocalFolders()
 			}
-			if len(l.store.Folders) > 0 && ui.Button(c.Key("local-folders"), tl("管理文件夹")).Clicked() {
+			if len(l.store.Folders) > 0 && ui.Button(c.Key("local-folders"), tl("文件夹设置")).Clicked() {
 				a.openModeSettings(modeDouyin)
 			}
-			if ui.Button(c.Key("local-openlist"), tl("OpenList")).Clicked() {
+			if ui.Button(c.Key("local-openlist"), tl("管理文件夹")).Clicked() {
 				a.openLocalOLDialog()
 			}
 		})
