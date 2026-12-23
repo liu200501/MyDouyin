@@ -903,7 +903,7 @@ func (a *app) localCaption(c *ui.Context, s *slot, stageH, alpha float32, active
 func (a *app) localRail(c *ui.Context, s *slot, icon, gap, alpha float32, active bool) bool {
 	l := &a.lv
 	col := ui.Column(c.Key("rail")).Absolute().Right(14).Bottom(2).Gap(gap).AlignItems(ui.Center).Opacity(alpha)
-	if !active {
+	if !active && alpha <= 0.01 {
 		col.PassThrough()
 	}
 	col.Children(func() {
