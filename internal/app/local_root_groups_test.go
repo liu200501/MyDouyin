@@ -76,6 +76,7 @@ func TestLocalRootsInSideTabBar(t *testing.T) {
 	writeVideos(t, root, "@甲/作品一.mp4")
 	a.addLocalFolders([]string{root})
 	a.setBrowserMode(true)
+	a.setBrowserTabLayout(browserTabsSide)
 	dy := a.browserActiveTab()
 	tt := newTester(a)
 	tt.Frame()

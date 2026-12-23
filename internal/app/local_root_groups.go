@@ -153,6 +153,9 @@ func (a *app) localRootSideDir(c *ui.Context, g localRootGroup) {
 }
 
 func (a *app) browserLocalRootsVisible() bool {
+	if !a.browser.on || a.browserLayout() != browserTabsSide {
+		return false
+	}
 	t := a.browserActiveTab()
 	if t == nil || a.cur() == nil || a.cur().local == nil || a.cur().local.kind != localPageRoot {
 		return false
