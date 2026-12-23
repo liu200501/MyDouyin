@@ -182,3 +182,30 @@ func TestLocalFollowingNestedOpenListRefreshAndResolve(t *testing.T) {
 		t.Fatalf("refreshed scan was not persisted: %+v", reloadedAgain.lv.following.creators)
 	}
 }
+
+func TestLocalPlaybackOpensCreatorWorksPanel(t *testing.T) {
+	a, home := localApp(t)
+	root := filepath.Join(home, "library")
+	writeVideos(t, root, "@作者/作品一.mp4", "@作者/作品二.mp4")
+	a.addLocalFolders([]string{root})
+
+	tt := newTester(a)
+	tt.Frame()
+	openLocal(t, a, tt, 2)
+	if err := tt.Click("作品一"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, a, tt, func() bool {
+		return a.cur().playing && a.lv.panel.open &&
+			tt.HasText("TA的作品") && tt.HasText("评论") && tt.HasText("相关推荐")
+	})
+	if !tt.HasText("@作者") {
+		t.Fatalf("creator name missing: %q", tt.Texts())
+	}
+	a.dismissLocalWorksPanel()
+	waitFor(t, a, tt, func() bool { return !a.lv.panel.open })
+	a.playLocalOrExternal(a.cur(), 1)
+	waitFor(t, a, tt, func() bool {
+		return a.lv.panel.open && a.lv.panel.creatorID == a.lv.following.creators[0].ID
+	})
+}

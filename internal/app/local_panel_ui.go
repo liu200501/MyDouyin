@@ -32,9 +32,6 @@ func (a *app) dismissLocalWorksPanel() {
 
 func (a *app) autoOpenLocalWorksPanel(v dy.Video) {
 	l := &a.lv
-	if l.panel.hidden {
-		return
-	}
 	w, ok := l.following.workIndex[v.ID]
 	if !ok || w.CreatorID == "" {
 		return
@@ -42,9 +39,7 @@ func (a *app) autoOpenLocalWorksPanel(v dy.Video) {
 	if _, ok := a.localCreatorByID(w.CreatorID); !ok {
 		return
 	}
-	if l.panel.open && l.panel.creatorID == w.CreatorID {
-		return
-	}
+	l.panel.hidden = false
 	l.panel.open, l.panel.creatorID = true, w.CreatorID
 	l.panel.list = ui.ListState{}
 }
