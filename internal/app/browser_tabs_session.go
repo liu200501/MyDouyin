@@ -1668,6 +1668,7 @@ func (a *app) activateBrowserTab(id uint64) {
 	cur := a.browserTabByID(a.browser.activeID)
 	if cur != nil {
 		cur.lastActiveAt = now
+		cur.localSurface = a.localSurface
 		if cur.kind == browserTabMode {
 			a.browserCaptureStage(cur)
 			a.browserCaptureCurrentIntoTab(cur)
@@ -1686,6 +1687,7 @@ func (a *app) activateBrowserTab(id uint64) {
 
 	a.browserClearTransientUI()
 	a.browser.activeID = next.id
+	a.localSurface = next.localSurface
 
 	if next.kind == browserTabNew {
 		next.lastActiveAt = now

@@ -371,7 +371,19 @@ func (a *app) openBiliDockRoot(b *biliApp, root biliRootKind) {
 func (a *app) biliDock(c *ui.Context, b *biliApp, winH float32) {
 	var items []dockSpec
 	divs := 0
-	for _, id := range a.biliLayout().ordered() {
+	ids := a.biliLayout().ordered()
+	if a.localSurface == localSurfaceBili {
+		items = []dockSpec{
+			{id: "local", icon: iconFolder, label: "本地", isPage: true, root: biliRootLocal},
+			{id: "feed", icon: iconSpark, label: "推荐", isPage: true, root: biliRootHome},
+			{id: "follow", icon: iconFollow, label: "关注", isPage: true, root: biliRootDynamic},
+			{id: "likes", icon: iconHeart, label: "我的喜欢", isPage: true, root: biliRootMine},
+			{id: "saves", icon: iconStar, label: "我的收藏", isPage: true, root: biliRootMine},
+			{id: "recommends", icon: iconSpark, label: "我的推荐", isPage: true, root: biliRootMine},
+		}
+		ids = nil
+	}
+	for _, id := range ids {
 		if a.biliSidebar.hidden[id] {
 			continue
 		}
@@ -402,6 +414,10 @@ func (a *app) biliDock(c *ui.Context, b *biliApp, winH float32) {
 				on, click = watchLaterActive, func() { a.biliOpenMineTab(biliMineTabWatchLater) }
 			case "downloads":
 				on, click = a.dl.open, func() { a.dl.open = true }
+			case "local":
+				if a.localSurface != localSurfaceBili {
+					click = func() { a.enterLocalSurface(localSurfaceBili) }
+				}
 			}
 			if dockRow(c, "bili-dock:"+it.id, it.icon, it.label, on, pal.accent, look, "") {
 				click()

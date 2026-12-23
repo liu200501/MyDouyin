@@ -240,6 +240,7 @@ type pageRefreshSnapshot struct {
 
 type page struct {
 	title        string
+	localMine    string // 喜欢 / 收藏 / 推荐 when this is a MyDyLocal/MyBiLocal mine page
 	next         dy.Pager[dy.Video]
 	list         []*slot
 	grid         bool
@@ -913,6 +914,7 @@ type app struct {
 	gesture                       mouseGesture // the right button's press as it is drawn
 
 	mode                appMode
+	localSurface        localSurfaceKind // MyDyLocal / MyBiLocal independent local mode
 	browser             browserWorkspace
 	classicForward      []browserTabForwardEntry // 经典单窗口的前进历史 (#1180)
 	modeMemory          map[appMode]modeMemory
@@ -1564,7 +1566,7 @@ func (a *app) setHiddenPickTabs(ids []int) {
 // like likes s's video, or takes the like back: at once on screen, then on
 // Douyin, the screen put back if Douyin did not take it.
 func (a *app) like(s *slot) {
-	if isLocalVideo(s.v) {
+	if isLocalVideo(s.v) || a.localSurface != localSurfaceNone {
 		a.toggleLocal(s, false)
 		return
 	}
@@ -1582,6 +1584,11 @@ func (a *app) likeOn(s *slot) {
 // collect saves s's video (收藏), or takes it out, as like does; save is
 // keeping its file in Downloads.
 func (a *app) collect(s *slot) {
+	if a.localSurface != localSurfaceNone {
+		a.lv.favOpen = true
+		a.lv.favDraft = ""
+		return
+	}
 	if isLocalVideo(s.v) {
 		a.toggleLocal(s, true)
 		return

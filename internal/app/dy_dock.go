@@ -362,7 +362,11 @@ type dyDockRenderItem struct {
 func (a *app) dyDockRenderItems() (items []dyDockRenderItem, divs int) {
 	availPages := a.dyDockAvailablePages()
 	root := a.pages[0]
-	for _, id := range a.dyDock.ordered() {
+	ordered := a.dyDock.ordered()
+	if a.localSurface == localSurfaceDy {
+		ordered = []string{dyDockLocal, dyDockFeed, dyDockFollow, dyDockLikes, dyDockSaves, dyDockRecommends}
+	}
+	for _, id := range ordered {
 		if a.dyDock.isHidden(id, availPages) || !a.dyDockEntryAvailable(id) {
 			continue
 		}
@@ -388,17 +392,50 @@ func (a *app) dyDockRenderItems() (items []dyDockRenderItem, divs int) {
 			}
 		case dyDockLikes:
 			it.active = a.mine != nil && a.mine["喜欢"] != nil && root == a.mine["喜欢"]
-			it.onClick = func() { a.openDyMineFromDock("喜欢", "登录后可查看我的喜欢") }
+			if a.localSurface == localSurfaceDy {
+				it.active = root.localMine == "喜欢"
+				it.onClick = func() { a.root(a.localMinePage("喜欢")) }
+			} else {
+				it.onClick = func() { a.openDyMineFromDock("喜欢", "登录后可查看我的喜欢") }
+			}
 		case dyDockSaves:
 			it.active = a.mine != nil && a.mine["收藏"] != nil && root == a.mine["收藏"]
-			it.onClick = func() { a.openDyMineFromDock("收藏", "登录后可查看我的收藏") }
+			if a.localSurface == localSurfaceDy {
+				it.active = root.localMine == "收藏"
+				it.onClick = func() { a.root(a.localMinePage("收藏")) }
+			} else {
+				it.onClick = func() { a.openDyMineFromDock("收藏", "登录后可查看我的收藏") }
+			}
 		case dyDockRecommends:
 			it.active = a.mine != nil && a.mine["推荐"] != nil && root == a.mine["推荐"]
-			it.onClick = func() { a.openDyMineFromDock("推荐", "登录后可查看我的推荐") }
+			if a.localSurface == localSurfaceDy {
+				it.active = root.localMine == "推荐"
+				it.onClick = func() { a.root(a.localMinePage("推荐")) }
+			} else {
+				it.onClick = func() { a.openDyMineFromDock("推荐", "登录后可查看我的推荐") }
+			}
+		case dyDockLocal:
+			p := a.lv.page
+			it.active = p == root
+			it.onClick = func() {
+				if a.localSurface == localSurfaceDy {
+					a.root(a.lv.page)
+				} else {
+					a.enterLocalSurface(localSurfaceDy)
+				}
+			}
 		default:
 			p := a.dyDockPage(id)
 			it.active = p == root
-			it.onClick = func() { a.root(p) }
+			it.onClick = func() {
+				if a.localSurface == localSurfaceDy && id == dyDockFeed {
+					a.root(a.localFeedPage())
+				} else if a.localSurface == localSurfaceDy && id == dyDockFollow {
+					a.root(a.localFollowPage())
+				} else {
+					a.root(p)
+				}
+			}
 		}
 		if len(items) > 0 && items[len(items)-1].spec.group != sp.group {
 			divs++

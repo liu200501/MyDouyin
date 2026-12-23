@@ -164,7 +164,12 @@ func (a *app) isShortVideo() bool {
 	return a.mode == modeDouyin || a.mode == modeTikTok
 }
 
-func (a *app) windowTitle() string { return a.modeTitle(a.mode) }
+func (a *app) windowTitle() string {
+	if t := a.localSurfaceTitle(); t != "" {
+		return t
+	}
+	return a.modeTitle(a.mode)
+}
 
 func (a *app) brandLogo() *ui.Bitmap { return a.modeLogo(a.mode) }
 

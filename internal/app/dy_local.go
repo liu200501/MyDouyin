@@ -114,12 +114,15 @@ var localVideoExts = map[string]bool{
 // localStat is what is kept of one file. A file with nothing to keep has
 // no entry.
 type localStat struct {
-	Plays      int      `json:"plays,omitempty"`
-	Liked      bool     `json:"liked,omitempty"`
-	Saved      bool     `json:"saved,omitempty"`
-	Coined     int      `json:"coined,omitempty"`   // B站本地投币: 0/1/2
-	Danmaku    []localDanmaku `json:"danmaku,omitempty"` // B站本地弹幕
-	Categories []string `json:"categories,omitempty"` // of localStore.Categories, in its order
+	Plays         int            `json:"plays,omitempty"`
+	Liked         bool           `json:"liked,omitempty"`
+	Saved         bool           `json:"saved,omitempty"`
+	Folders       []string       `json:"folders,omitempty"`       // 本地收藏夹 ID
+	Recommended   bool           `json:"recommended,omitempty"`   // 推荐给朋友
+	RecommendedBy string         `json:"recommendedBy,omitempty"` // 推荐人（默认抖音登录账号）
+	Coined        int            `json:"coined,omitempty"`        // B站本地投币: 0/1/2
+	Danmaku       []localDanmaku `json:"danmaku,omitempty"`       // B站本地弹幕
+	Categories    []string       `json:"categories,omitempty"`    // of localStore.Categories, in its order
 }
 
 type localDanmaku struct {
@@ -130,7 +133,13 @@ type localDanmaku struct {
 
 func (s localStat) empty() bool {
 	return s.Plays == 0 && !s.Liked && !s.Saved && s.Coined == 0 &&
-		len(s.Danmaku) == 0 && len(s.Categories) == 0
+		len(s.Danmaku) == 0 && len(s.Categories) == 0 && len(s.Folders) == 0 &&
+		!s.Recommended
+}
+
+type localFavFolder struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
 }
 
 // localStore is local-videos.json.
@@ -138,6 +147,8 @@ type localStore struct {
 	Folders    []string             `json:"folders,omitempty"`
 	Categories []string             `json:"categories,omitempty"` // the user's own, in the order they show
 	Videos     map[string]localStat `json:"videos,omitempty"`     // by the file's path
+	FavFolders []localFavFolder     `json:"favFolders,omitempty"` // 本地收藏夹
+	Followed   []string             `json:"followed,omitempty"`   // 关注的本地博主 ID
 }
 
 // localShelf is which of the videos 本地 shows: all, or those liked or saved.
@@ -192,6 +203,8 @@ type localVideos struct {
 	page       *page // 本地 in the dock
 	filter     localFilter
 	activeRoot string // selected root group key on 本地's home
+	favDraft   string // new local favorite folder name
+	favOpen    bool   // local favorite folder picker
 	counted    *slot // whose play was counted last: another plays before it counts again
 	picking    bool  // the folder dialog is open
 	files      localFileServer
@@ -304,6 +317,7 @@ func cloneLocalStats(m map[string]localStat) map[string]localStat {
 	out := make(map[string]localStat, len(m))
 	for k, v := range m {
 		v.Categories = slices.Clone(v.Categories)
+		v.Folders = slices.Clone(v.Folders)
 		v.Danmaku = slices.Clone(v.Danmaku)
 		out[k] = v
 	}

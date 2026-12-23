@@ -38,6 +38,17 @@ func (a *app) localFollowingView(c *ui.Context, p *page) {
 			groups[w.CreatorID] = append(groups[w.CreatorID], i)
 		}
 	}
+	if p.local != nil && p.local.kind == localPageFollow {
+		ui.Scroll(c.Key("local-follow-creators")).Grow(1).Shrink(1).MinWidth(0).Gap(12).
+			Padding(4, barGutter, 20, 24).Children(func() {
+			for _, cr := range a.localDisplayCreators() {
+				if a.localIsFollowed(cr.ID) {
+					a.localFollowingCreatorRow(c, p, cr, groups[cr.ID])
+				}
+			}
+		})
+		return
+	}
 	ui.Scroll(c.Key("local-following-rows")).Grow(1).Shrink(1).MinWidth(0).Gap(12).
 		Padding(4, barGutter, 20, 24).Children(func() {
 		if l.following.loading && !l.following.loaded {

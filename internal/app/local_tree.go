@@ -17,6 +17,7 @@ const (
 	localPageCreator
 	localPageCreatorWorks
 	localPageCollection
+	localPageFollow
 )
 
 // localPageState tells which local source a grid page shows: the root
