@@ -63,6 +63,7 @@ func init() {
 		"根目录 · %s": "Root · %s",
 		"已投币":               "Coined",
 		"已取消投币":             "Coin removed",
+		"选择根目录：%s": "Select root folder: %s",
 	}
 	for zh, en := range entries {
 		if _, ok := enText[zh]; !ok {

@@ -32,7 +32,7 @@ func TestLocalHomeSelectsOneRootGroup(t *testing.T) {
 	if !tt.HasText("作品一") || tt.HasText("作品二") {
 		t.Fatalf("only the selected root's works should show: %q", tt.Texts())
 	}
-	if err := tt.Click(filepath.Base(rootB)); err != nil {
+	if err := tt.Click("选择根目录：" + filepath.Base(rootB)); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
@@ -83,7 +83,7 @@ func TestLocalRootsInSideTabBar(t *testing.T) {
 	if !tt.HasText("library") || !tt.HasText("作品一") {
 		t.Fatalf("side root directory and works should show: %q", tt.Texts())
 	}
-	if err := tt.Click("library"); err != nil {
+	if err := tt.Click("选择根目录：library"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()

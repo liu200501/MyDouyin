@@ -129,7 +129,7 @@ func (a *app) selectRootGroup(key string) {
 func (a *app) localRootDirRow(c *ui.Context, g localRootGroup, active bool) {
 	head := ui.ButtonBase(c.Key("local-root-head:" + g.Key)).Row().Height(44).Gap(8).
 		Padding(0, 10).AlignItems(ui.Center).FocusRing(false).
-		Label(tl(g.Short)).Tooltip(tl(g.Sub))
+		Label(tl("选择根目录：" + g.Short)).Tooltip(tl(g.Sub))
 	if active {
 		head.Background(pal.accent.Alpha(0.16))
 	} else if head.Hovered() {
@@ -160,7 +160,7 @@ func (a *app) localRootGroupBody(c *ui.Context, p *page, g localRootGroup, group
 func (a *app) localRootSideDir(c *ui.Context, g localRootGroup, active bool) {
 	row := ui.ButtonBase(c.Key("browser-root-dir:" + g.Key)).Row().Height(34).
 		Padding(0, 8).Gap(6).Radius(8).AlignItems(ui.Center).FocusRing(false).
-		Label(tl(g.Short)).Tooltip(tl(g.Sub))
+		Label(tl("选择根目录：" + g.Short)).Tooltip(tl(g.Sub))
 	switch {
 	case active:
 		row.Background(pal.accent.Alpha(0.18))
