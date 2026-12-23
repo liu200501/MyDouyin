@@ -5042,7 +5042,7 @@ func (a *app) prepare(s *slot) {
 	s.cancel = cancel
 	s.loadGen++
 	if fetch := s.resolve; fetch != nil {
-		id, gen := s.v.ID, s.loadGen
+		id, gen, prev := s.v.ID, s.loadGen, s.v
 		go func() {
 			v, err := fetch(id)
 			a.post(func() {
@@ -5052,13 +5052,24 @@ func (a *app) prepare(s *slot) {
 				}
 				s.loading, s.cancel, s.err = false, nil, err
 				if err == nil {
-					s.v, s.resolve = v, nil
+					s.v, s.resolve = mergeResolvedVideo(prev, v), nil
 					a.prepare(s)
 				}
 			})
 		}()
 		return
 	}
+
+// mergeResolvedVideo applies a resolve's stream address to a local video
+// without dropping the locally kept cover, rail counts and like/save state:
+// resolveOpenListVideo only returns a minimal dy.Video with the play URL.
+func mergeResolvedVideo(prev, resolved dy.Video) dy.Video {
+	if !isLocalVideo(resolved) {
+		return resolved
+	}
+	prev.PlayURL, prev.StreamHeaders = resolved.PlayURL, resolved.StreamHeaders
+	return prev
+}
 	if s.v.IsAlbum() {
 		a.prepareAlbum(ctx, s)
 		return

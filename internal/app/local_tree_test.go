@@ -5,6 +5,7 @@ import (
 	"slices"
 	"testing"
 
+	"douyin/internal/dy"
 	"douyin/internal/tvbox"
 )
 
@@ -94,6 +95,34 @@ func TestLocalOpenListBrowseAndResolve(t *testing.T) {
 	}
 	if got.PlayURL != "http://nas/movie.mp4" || got.StreamHeaders["X-OpenList"] != "1" {
 		t.Fatalf("resolved = %+v", got)
+	}
+}
+
+// Resolving an OpenList video only supplies the play URL; the slot's cover,
+// rail counts and like/save state must survive the resolve.
+func TestMergeResolvedVideoKeepsLocalFields(t *testing.T) {
+	id := makeOpenListVideoID("ol-1", "/电影/movie.mp4")
+	likes, comments, collects, shares := localRailCounts(id)
+	prev := dy.Video{
+		ID: id, Desc: "movie", Cover: "http://nas/thumb.jpg",
+		Likes: likes, Collects: collects, Comments: comments, Shares: shares,
+		Liked: true, Saved: true,
+	}
+	resolved := dy.Video{
+		ID: id, Desc: "movie", PlayURL: "http://nas/p/movie.mp4",
+		StreamHeaders: map[string]string{"X-OpenList": "1"},
+	}
+	got := mergeResolvedVideo(prev, resolved)
+	if got.PlayURL != resolved.PlayURL || got.StreamHeaders["X-OpenList"] != "1" {
+		t.Fatalf("stream not applied: %+v", got)
+	}
+	if got.Cover != prev.Cover || got.Likes != likes || got.Collects != collects ||
+		got.Comments != comments || got.Shares != shares || !got.Liked || !got.Saved {
+		t.Fatalf("local fields lost on resolve: %+v", got)
+	}
+	foreign := dy.Video{ID: "42", PlayURL: "https://cdn/x.mp4"}
+	if got := mergeResolvedVideo(prev, foreign); got.ID != "42" {
+		t.Fatalf("non-local resolve should use the resolved video: %+v", got)
 	}
 }
 

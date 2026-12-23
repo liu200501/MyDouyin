@@ -930,7 +930,7 @@ func (a *app) localCaption(c *ui.Context, s *slot, stageH, alpha float32, active
 // 分享, 听抖音 and 更多, with its own stable counts and persisted like/save.
 func (a *app) localRail(c *ui.Context, s *slot, icon, gap, alpha float32, active bool) bool {
 	l := &a.lv
-	if !s.localStatsSeeded {
+	if !s.localStatsSeeded || s.v.Likes == 0 {
 		likes, comments, collects, shares := localRailCounts(s.v.ID)
 		s.v.Likes = likes + onOff(s.v.Liked, 1, 0)
 		s.v.Collects = collects + onOff(s.v.Saved, 1, 0)
