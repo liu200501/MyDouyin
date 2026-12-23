@@ -40,6 +40,10 @@ import (
 const (
 	maxPlaylistBytes = 4 << 20
 	vodHeadCacheSize = 256 << 10 // 256 KiB preflight head cache for instant VOD startup
+	// An AList encrypted (/p/) relay never answers an open-ended or whole-tail
+	// range, but serves bounded chunks immediately. Keep every upstream read
+	// for such sources finite and small (8 MiB answered in <10 ms in practice).
+	vodUpstreamRangeLimit = 8 << 20
 )
 
 var m3u8URIAttr = regexp.MustCompile(`URI="([^"]+)"`)
@@ -72,7 +76,8 @@ type StreamOptions struct {
 	SplitMP4Audio bool
 	// BoundedPreflight asks for a bounded initial range instead of
 	// "bytes=N-": some netdisk relays (AList encrypted storage) never answer
-	// an open-ended range, while bounded ranges stream immediately.
+	// an open-ended range, while bounded ranges stream immediately. Every
+	// later upstream read for the route is bounded to vodUpstreamRangeLimit too.
 	BoundedPreflight bool
 	preloadHead      bool // a background MP4 probe must not download past its cached prefix
 	// SourceReader uses the Windows file decoder for a VOD that Media Engine rejects.
@@ -184,6 +189,9 @@ type proxyRoute struct {
 	headMod     string
 	headRanges  bool
 	rangeProbed bool // relay returned 200 at offset zero, 206 at a nonzero offset
+	// boundedRange: upstream never answers open-ended or whole-tail ranges,
+	// so every relay read requests a finite chunk of at most vodUpstreamRangeLimit.
+	boundedRange bool
 	// headRest is the preflight's body past headData, which the first read
 	// past the head continues instead of waiting on the upstream again (#28).
 	// It waits as long as the route lives: a preloaded video's turn may come
@@ -1969,6 +1977,7 @@ func (p *streamProxy) registerAt(ctx context.Context, host, source string, opts 
 		headers:       hdrs,
 		client:        client,
 		filterAds:     opts.FilterAds && vod,
+		boundedRange:  opts.BoundedPreflight && vod,
 		h5e:           cctvH5ESource(source),
 		sessionID:     hex.EncodeToString(signKey[:]),
 		live:          !vod,
@@ -3484,9 +3493,12 @@ func (p *streamProxy) serveVODCached(
 		}
 
 		holeEnd := route.vodCache.nextHoleEnd(pos, end)
+		if route.boundedRange {
+			holeEnd = min(holeEnd, pos+vodUpstreamRangeLimit-1)
+		}
 		// A bounded preload has no open response. Re-establish sequential
 		// reading when playback crosses its prefix, never for random seeks.
-		resume := route.slowMP4 && pos == headLen && holeEnd == end && end < route.headTotal-1
+		resume := !route.boundedRange && route.slowMP4 && pos == headLen && holeEnd == end && end < route.headTotal-1
 		span := fmt.Sprintf("bytes=%d-%d", pos, holeEnd)
 		if resume {
 			span = fmt.Sprintf("bytes=%d-", pos)
