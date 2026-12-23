@@ -955,8 +955,7 @@ func (a *app) localMoreMenu(c *ui.Context, s *slot) {
 	if !l.moreOpen {
 		return
 	}
-	open := l.moreOpen
-	ui.DialogBase(c.Key("local-more-menu"), &open, func(back, panel ui.Element) {
+	ui.DialogBase(c.Key("local-more-menu"), &l.moreOpen, func(back, panel ui.Element) {
 		back.PassThrough()
 		panel.Width(220).Padding(6).Gap(2).Radius(12).Background(ui.Hex("#2b2b2e")).
 			Border(0.5, ui.RGBA(255, 255, 255, 0.14)).Shadow(0, 8, 24, -4, ui.RGBA(0, 0, 0, 0.35)).
@@ -975,7 +974,6 @@ func (a *app) localMoreMenu(c *ui.Context, s *slot) {
 			a.back()
 		}
 	})
-	l.moreOpen = open
 }
 
 var (
