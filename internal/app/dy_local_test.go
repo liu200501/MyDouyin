@@ -217,6 +217,10 @@ func TestLocalLikeAndSaveFilterTheCards(t *testing.T) {
 		t.Fatalf("抖音's keys acted on a file: sheet %v, later %v", a.sheet, a.later)
 	}
 
+	if err := tt.Click("更多"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
 	if err := tt.Click("全部视频"); err != nil {
 		t.Fatal(err)
 	}
@@ -301,7 +305,13 @@ func TestLocalCategoriesSortWhileWatching(t *testing.T) {
 	p := playLocal(t, a, tt, 3)
 	first, second := p.list[0], p.list[1]
 
-	tt.Key(0, ui.KeyE)
+	if err := tt.Click("更多"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("分类"); err != nil {
+		t.Fatal(err)
+	}
 	tt.Frame()
 	for _, name := range []string{"风景", "美食"} {
 		if err := tt.Click("新建分类"); err != nil {
@@ -322,7 +332,7 @@ func TestLocalCategoriesSortWhileWatching(t *testing.T) {
 	if !a.lv.catOpen || p.idx != 1 || !slices.Equal(categoriesOf(a, first), []string{"美食"}) || !slices.Equal(categoriesOf(a, second), []string{"风景"}) {
 		t.Fatalf("by digits: open %v at %d, %q and %q", a.lv.catOpen, p.idx, categoriesOf(a, first), categoriesOf(a, second))
 	}
-	tt.Key(0, ui.KeyE)
+	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
 	if a.lv.catOpen {
 		t.Fatal("E again left 分类 open")
