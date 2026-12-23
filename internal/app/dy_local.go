@@ -989,6 +989,19 @@ func (a *app) localRail(c *ui.Context, s *slot, icon, gap, alpha float32, active
 					}
 				}
 			}
+			if a.localSurface == localSurfaceDy {
+				if w, ok := a.localWorkOf(s.v.ID); ok {
+					followed := a.localIsFollowed(w.CreatorID)
+					fb := ui.ButtonBase(c.Key("local-rail-follow")).Absolute().Bottom(0).Left((avatarSize - 22) / 2).
+						Size(22, 22).Radius(11).Center().FocusRing(false).Label(tl(onOff(followed, "已关注", "关注")))
+					fb.Background(onOff(followed, pal.pillBg, vid.accent))
+					fb.Children(func() { ui.Icon(c, onOff(followed, iconCheck, iconPlus)).Size(12, 12).TextColor(white) })
+					if fb.Clicked() {
+						on := a.localToggleFollow(w.CreatorID)
+						a.toast = onOff(on, "已关注", "已取消关注")
+					}
+				}
+			}
 		})
 		action := func(key string, ic *ui.SVG, label, text string, color ui.Color) ui.Element {
 			return railAction(c, key, ic, icon, label, text, color)

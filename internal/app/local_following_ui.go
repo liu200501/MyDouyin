@@ -120,6 +120,15 @@ func (a *app) localFollowingCreatorRow(c *ui.Context, p *page, cr localCreator, 
 			if nb.Clicked() {
 				a.openLocalInNewTab(modeDouyin, func() { a.openLocalCreator(cr.ID) })
 			}
+			followed := a.localIsFollowed(cr.ID)
+			fb := ui.ButtonBase(c.Key("local-follow:"+cr.ID)).Size(26, 26).Radius(13).Shrink(0).
+				Center().FocusRing(false).Label(tl(onOff(followed, "已关注", "关注")))
+			fb.Background(onOff(followed, pal.pillBg, pal.accent))
+			fb.Children(func() { ui.Icon(c, onOff(followed, iconCheck, iconPlus)).Size(13, 13).TextColor(white) })
+			if fb.Clicked() {
+				on := a.localToggleFollow(cr.ID)
+				a.toast = onOff(on, "已关注", "已取消关注")
+			}
 		})
 		ui.Row(c.Key("local-row-preview:" + cr.ID)).Grow(1).Shrink(1).MinWidth(0).Gap(12).
 			AlignItems(ui.Start).Children(func() {
