@@ -217,7 +217,7 @@ func TestLocalLikeAndSaveFilterTheCards(t *testing.T) {
 		t.Fatalf("抖音's keys acted on a file: sheet %v, later %v", a.sheet, a.later)
 	}
 
-	clickMoreRail(t, tt)
+	clickMoreRail(t, a, tt)
 	if err := tt.Click("全部视频"); err != nil {
 		t.Fatal(err)
 	}
@@ -302,7 +302,7 @@ func TestLocalCategoriesSortWhileWatching(t *testing.T) {
 	p := playLocal(t, a, tt, 3)
 	first, second := p.list[0], p.list[1]
 
-	clickMoreRail(t, tt)
+	clickMoreRail(t, a, tt)
 	if err := tt.Click("分类"); err != nil {
 		t.Fatal(err)
 	}
@@ -487,7 +487,7 @@ func TestLocalCategoryDeleteFirstDoesNotPanic(t *testing.T) {
 	}
 }
 
-func clickMoreRail(t *testing.T, tt *ui.Tester) {
+func clickMoreRail(t *testing.T, a *app, tt *ui.Tester) {
 	t.Helper()
 	b, ok := tt.Access("本地更多")
 	if !ok {
@@ -495,4 +495,8 @@ func clickMoreRail(t *testing.T, tt *ui.Tester) {
 	}
 	tt.ClickAt(b.Bounds.X+b.Bounds.W/2, b.Bounds.Y+b.Bounds.H/2)
 	tt.Frame()
+	tt.Frame()
+	if !a.lv.moreOpen {
+		t.Fatalf("more menu did not open; bounds=%+v texts=%q", b.Bounds, tt.Texts())
+	}
 }
