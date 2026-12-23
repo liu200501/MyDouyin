@@ -1036,20 +1036,20 @@ func (a *app) localRail(c *ui.Context, s *slot, icon, gap, alpha float32, active
 		if more.Clicked() {
 			l.moreOpen = !l.moreOpen
 		}
-		a.localMoreMenu(c, more, s)
+		a.localMoreMenu(c, s)
 		a.localCategoryMenu(c, more, s)
 	})
 	return col.Hovered()
 }
 
-func (a *app) localMoreMenu(c *ui.Context, anchor ui.Element, s *slot) {
+func (a *app) localMoreMenu(c *ui.Context, s *slot) {
 	l := &a.lv
 	if !l.moreOpen {
 		return
 	}
-	ui.PopoverBase(c.Key("local-more-menu"), anchor, &l.moreOpen, func(panel ui.Element) {
-		panel.AttachTo(anchor, ui.AnchorStart, ui.AnchorEnd).Margin(0, 8, 0, 0).
-			Width(200).Padding(5).Gap(1).Radius(12).Background(ui.Hex("#2b2b2e")).
+	ui.DialogBase(c.Key("local-more-menu"), &l.moreOpen, func(back, panel ui.Element) {
+		back.PassThrough()
+		panel.Width(200).Padding(5).Gap(1).Radius(12).Background(ui.Hex("#2b2b2e")).
 			Border(0.5, ui.RGBA(255, 255, 255, 0.14)).Shadow(0, 8, 24, -4, ui.RGBA(0, 0, 0, 0.35)).
 			Role(ui.RoleMenu).FocusGroup(ui.Vertical).Label(tl("更多")).
 			Transition(ui.ElementTransition{Animation: &ui.Snappy, Enter: &ui.Motion{Scale: 0.96}, Exit: &ui.Motion{Scale: 0.98}})
