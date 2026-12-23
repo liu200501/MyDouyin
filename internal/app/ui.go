@@ -2641,7 +2641,7 @@ func (a *app) stage(c *ui.Context, p *page) {
 		overOverlay := over && !a.clear && a.stageHUD.overlayHovered
 		pinned := (!a.clear && (a.keepOverlay || s.descOpen)) || a.paused || a.dragging || a.listen || a.pipOn ||
 			a.qualityOpen || a.speedOpen || a.volumeOpen || a.dmSettingsOpen || a.subtitleOpen || a.chaptersOpen || a.scaleOpen || a.barMoreOpen || a.moreOpen || a.shareOpen ||
-			a.collectFolders != nil && a.collectFolders.open || a.lv.catOpen ||
+			a.collectFolders != nil && a.collectFolders.open || a.localState().catOpen ||
 			c.Focused(a.dmBox) || overBar || overOverlay
 		wantControls, hideIn := a.stageHUD.want(now, px, py, over, pinned, a.clear)
 		a.clearStage = true

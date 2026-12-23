@@ -579,7 +579,7 @@ type localFavChoice struct {
 // leaveUntil auto-dismiss for local favorite folders, with no network calls.
 func (a *app) localFavPicker(c *ui.Context, anchor ui.Element, s *slot) {
 	u := a.localState()
-	if a.lv.moreOpen || a.moreOpen || a.shareOpen || a.loginOpen {
+	if a.localState().moreOpen || a.moreOpen || a.shareOpen || a.loginOpen {
 		u.favOpen = false
 		return
 	}

@@ -186,7 +186,7 @@ func (a *app) showLocalRootInCurrentTab(key string) {
 	}
 	// Reuse the existing 本地 home tab instead of rebuilding it in the new tab.
 	for _, t := range a.browser.tabs {
-		if t != nil && t.localHome && t.mode == a.mode {
+		if t != nil && t.localHome && t.localSurface == a.localSurface {
 			a.activateBrowserTab(t.id)
 			return
 		}

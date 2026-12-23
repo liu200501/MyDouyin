@@ -277,7 +277,7 @@ var keyActions = [actCount]keyAction{
 		if a.clear { // the menu is beside the rail
 			a.setClear(false)
 		}
-		a.lv.catOpen = !a.lv.catOpen
+		a.localState().catOpen = !a.localState().catOpen
 	}},
 	actLocalTrash: {"localTrash", scopeDouyin, "本地视频：移入废纸篓/回收站（再按一次确认）", []keyCombo{{0, ui.KeyDelete}, {ui.Cmd, ui.KeyBackspace}}, func(a *app, s *slot) { a.askTrashLocal(s) }},
 	actAutoNext: {"autoNext", scopeDouyin, "自动连播", key1(ui.KeyK), func(a *app, _ *slot) {

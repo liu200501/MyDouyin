@@ -328,12 +328,12 @@ func TestLocalCategoriesSortWhileWatching(t *testing.T) {
 	tt.Frame()
 	tt.Key(0, ui.Key1) // 风景 on the next video, the menu still open
 	tt.Frame()
-	if !a.lv.catOpen || p.idx != 1 || !slices.Equal(categoriesOf(a, first), []string{"美食"}) || !slices.Equal(categoriesOf(a, second), []string{"风景"}) {
-		t.Fatalf("by digits: open %v at %d, %q and %q", a.lv.catOpen, p.idx, categoriesOf(a, first), categoriesOf(a, second))
+	if !a.localState().catOpen || p.idx != 1 || !slices.Equal(categoriesOf(a, first), []string{"美食"}) || !slices.Equal(categoriesOf(a, second), []string{"风景"}) {
+		t.Fatalf("by digits: open %v at %d, %q and %q", a.localState().catOpen, p.idx, categoriesOf(a, first), categoriesOf(a, second))
 	}
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
-	if a.lv.catOpen {
+	if a.localState().catOpen {
 		t.Fatal("E again left 分类 open")
 	}
 
@@ -477,7 +477,7 @@ func TestLocalCategoryDeleteFirstDoesNotPanic(t *testing.T) {
 	a.addLocalCategory("动漫")
 	a.addLocalCategory("电影")
 	a.addLocalCategory("纪录片")
-	a.lv.manageOpen = true
+	a.localState().manageOpen = true
 
 	tt := newTester(a)
 	tt.Frame()
@@ -493,10 +493,10 @@ func TestLocalCategoryDeleteFirstDoesNotPanic(t *testing.T) {
 func clickMoreRail(t *testing.T, a *app, tt *ui.Tester) {
 	t.Helper()
 	a.stageHUD.wake = true
-	a.lv.moreOpen = true
+	a.localState().moreOpen = true
 	tt.Frame()
 	tt.Frame()
-	if !a.lv.moreOpen {
+	if !a.localState().moreOpen {
 		t.Fatal("more menu did not open")
 	}
 }

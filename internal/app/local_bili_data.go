@@ -88,7 +88,14 @@ func (a *app) localBiliSetStat(key string, st localStat) {
 		return
 	}
 	cur := a.lvBili.Videos[key]
-	cur.Liked, cur.Folders, cur.Plays, cur.Coined = st.Liked, slices.Clone(st.Folders), st.Plays, st.Coined
+	cur.Liked, cur.Plays, cur.Coined = st.Liked, st.Plays, st.Coined
+	if !st.Saved {
+		cur.Folders = nil
+	} else if len(st.Folders) > 0 {
+		cur.Folders = slices.Clone(st.Folders)
+	} else if len(cur.Folders) == 0 {
+		cur.Folders = []string{localDefaultFavFolder}
+	}
 	cur.ViewedAt = time.Now()
 	a.lvBili.Videos[key] = cur
 	a.saveLocalBiliStore()
