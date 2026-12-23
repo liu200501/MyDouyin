@@ -7,7 +7,7 @@ import (
 	"douyin/internal/dy"
 )
 
-func TestBiliLocalDockShowsLocalVideos(t *testing.T) {
+func TestLocalBiliDockShowsLocalVideos(t *testing.T) {
 	a, home := localApp(t)
 	root := filepath.Join(home, "library")
 	writeVideos(t, root, "@UP主/作品一.mp4")
@@ -27,7 +27,7 @@ func TestBiliLocalDockShowsLocalVideos(t *testing.T) {
 	}
 }
 
-func TestBiliLocalInteractionsStayLocal(t *testing.T) {
+func TestLocalBiliInteractionsStayLocal(t *testing.T) {
 	a, home := localApp(t)
 	root := filepath.Join(home, "library")
 	writeVideos(t, root, "@UP主/作品一.mp4")
