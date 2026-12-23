@@ -757,7 +757,7 @@ func (a *app) localHeader(c *ui.Context) {
 				}
 			}
 			if ui.Button(c.Key("local-manage"), tl("管理分类")).Clicked() {
-				l.manageOpen = true
+				a.localState().manageOpen = true
 			}
 			if i := localFirstVideo(p.list); i >= 0 && ui.Button(c.Key("local-play"), tl("开始刷播")).Clicked() {
 				a.playLocalOrExternal(p, i)
