@@ -1373,11 +1373,6 @@ func (a *app) biliPlayLocalFile(dst, title, author, bvid string) {
 }
 
 func (a *app) biliOpenLocalStream(b *biliApp, bp *biliPlayer) {
-	ctx, cancel := context.WithCancel(context.Background())
-	bp.cancel = cancel
-	bp.loading = true
-	bp.loadGen++
-	gen := bp.loadGen
 	if bp.localMedia {
 		// One stream like Douyin's local player; local files go through the
 		// loopback HTTP server so Media Foundation and mpv both accept them.
@@ -1393,6 +1388,11 @@ func (a *app) biliOpenLocalStream(b *biliApp, bp *biliPlayer) {
 }
 
 func (a *app) biliOpenLocalStreamURL(b *biliApp, bp *biliPlayer, playURL string, opts media.StreamOptions) {
+	ctx, cancel := context.WithCancel(context.Background())
+	bp.cancel = cancel
+	bp.loading = true
+	bp.loadGen++
+	gen := bp.loadGen
 	native := a.win != nil && media.NativeAvailable
 	openFn := a.biliStreamOpener("")
 	pauseOnOpen := a.pauseOnOpen()
