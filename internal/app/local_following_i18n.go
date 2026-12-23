@@ -69,6 +69,9 @@ func init() {
 		"进入主页":      "Open profile",
 		"打开 %s":      "Open %s",
 		"%d 个合集":     "%d collections",
+		"默认收藏夹":      "Default favorites",
+		"新建收藏夹名称":    "New favorite folder name",
+		"完成":         "Done",
 	}
 	for zh, en := range entries {
 		if _, ok := enText[zh]; !ok {

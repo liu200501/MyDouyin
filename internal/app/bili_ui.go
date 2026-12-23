@@ -415,7 +415,7 @@ func (a *app) biliDock(c *ui.Context, b *biliApp, winH float32) {
 			case "downloads":
 				on, click = a.dl.open, func() { a.dl.open = true }
 			case "local":
-				if a.localSurface != localSurfaceBili {
+				if a.localSurface != localSurfaceBili && a.browser.on {
 					click = func() { a.enterLocalSurface(localSurfaceBili) }
 				}
 			}

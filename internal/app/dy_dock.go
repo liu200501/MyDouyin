@@ -418,7 +418,7 @@ func (a *app) dyDockRenderItems() (items []dyDockRenderItem, divs int) {
 			p := a.lv.page
 			it.active = p == root
 			it.onClick = func() {
-				if a.localSurface == localSurfaceDy {
+				if a.localSurface == localSurfaceDy || !a.browser.on {
 					a.root(a.lv.page)
 				} else {
 					a.enterLocalSurface(localSurfaceDy)
