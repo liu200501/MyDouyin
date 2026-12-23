@@ -391,13 +391,13 @@ func (a *app) toggleLocal(s *slot, save bool) {
 	st := a.lv.store.Videos[path]
 	if save {
 		turn(&s.v.Saved, &s.v.Collects, !st.Saved)
-		s.v.Saved = st.Saved
+		st.Saved = s.v.Saved
 		if !a.turnToastsOff {
 			a.toast = turnedToast(true, st.Saved)
 		}
 	} else {
 		turn(&s.v.Liked, &s.v.Likes, !st.Liked)
-		s.v.Liked = st.Liked
+		st.Liked = s.v.Liked
 		if !a.turnToastsOff {
 			a.toast = onOff(st.Liked, "已喜欢", "已取消喜欢")
 		}

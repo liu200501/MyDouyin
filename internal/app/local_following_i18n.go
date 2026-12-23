@@ -54,6 +54,8 @@ func init() {
 		"本地更多":              "Local more",
 		"正在刷新本地与 OpenList…": "Refreshing local videos and OpenList…",
 		"%d 个作品 · 播放 %d 次":  "%d videos · played %d times",
+		"已喜欢":               "Liked",
+		"已取消喜欢":             "Unliked",
 	}
 	for zh, en := range entries {
 		if _, ok := enText[zh]; !ok {
