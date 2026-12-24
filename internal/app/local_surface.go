@@ -49,7 +49,13 @@ type localUIState struct {
 	biliGridLoading     map[string]bool // guard so pages load one at a time
 	biliLists           map[string]*biliVideoList // persistent grid scroll state per page
 	biliHomeOrder       []dy.Video      // shuffled 首页 order for this session
+	biliHomeRoot        string          // root group whose videos biliHomeOrder holds
 	biliFavFolder       string          // MyBiLocal 收藏夹 selection
+	biliFavOpen         bool            // local favorite-folder dialog (player star)
+	biliFavKey          string
+	biliFavNew          bool
+	biliFavDraft        string
+	biliFavChoices      []localFavChoice
 	biliSpace           *localBiliSpace // MyBiLocal UP space
 }
 
@@ -488,7 +494,11 @@ func (a *app) localAllVideos() []dy.Video {
 }
 
 func (a *app) localShuffledVideos() []dy.Video {
-	vs := a.localAllVideos()
+	return localShuffleVideos(a.localAllVideos())
+}
+
+func localShuffleVideos(in []dy.Video) []dy.Video {
+	vs := slices.Clone(in)
 	mrand.Shuffle(len(vs), func(i, j int) { vs[i], vs[j] = vs[j], vs[i] })
 	return vs
 }

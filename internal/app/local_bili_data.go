@@ -2,10 +2,12 @@ package app
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	"douyin/internal/dy"
@@ -110,6 +112,44 @@ func (a *app) localBiliFavFolders() []localFavFolder {
 		return []localFavFolder{{ID: localDefaultFavFolder, Name: "默认收藏夹"}}
 	}
 	return slices.Clone(a.lvBili.Folders)
+}
+
+func (a *app) localBiliAddFavFolder(name string) string {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return ""
+	}
+	if a.localBiliDataSource() == "dy" {
+		return a.localAddFavFolder(name)
+	}
+	for _, f := range a.lvBili.Folders {
+		if f.Name == name {
+			return f.ID
+		}
+	}
+	id := fmt.Sprintf("fav-%d", len(a.lvBili.Folders)+1)
+	for slices.ContainsFunc(a.lvBili.Folders, func(f localFavFolder) bool { return f.ID == id }) {
+		id += "-x"
+	}
+	a.lvBili.Folders = append(a.lvBili.Folders, localFavFolder{ID: id, Name: name})
+	a.saveLocalBiliStore()
+	return id
+}
+
+// localBiliInvalidateLists drops cached local grids so favorite/like changes
+// show up immediately on MyBiLocal pages.
+func (a *app) localBiliInvalidateLists() {
+	u := a.localState()
+	if u.biliLists != nil {
+		clear(u.biliLists)
+	}
+	if u.biliGridCount != nil {
+		for k := range u.biliGridCount {
+			if k != "local-home" {
+				delete(u.biliGridCount, k)
+			}
+		}
+	}
 }
 
 func (a *app) localBiliFolderVideos(folderID string) []dy.Video {

@@ -481,7 +481,7 @@ func (a *app) biliToggleFollow(bp *biliPlayer) {
 
 func (a *app) biliOpenFavDialog(bp *biliPlayer) {
 	if bp != nil && bp.localMedia {
-		a.biliLocalAction(bp, "fav")
+		a.localBiliOpenFavDialog(bp)
 		return
 	}
 	if !a.biliRequireLogin("请先扫码登录 B 站账号") || bp == nil || bp.video.AID <= 0 {

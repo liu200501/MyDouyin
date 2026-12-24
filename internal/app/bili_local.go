@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 	"hash/fnv"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
@@ -149,8 +150,32 @@ func (a *app) biliLegacyLocalView(c *ui.Context, b *biliApp) {
 // biliLocalHomeVideos keeps one shuffled order per local session so the 首页
 // grid does not reshuffle on every frame.
 func (a *app) biliLocalHomeVideos(u *localUIState) []dy.Video {
-	if len(u.biliHomeOrder) == 0 {
-		u.biliHomeOrder = a.localShuffledVideos()
+	roots := a.localRootGroups()
+	sel, ok := a.selectedRootGroup(roots)
+	rootKey := ""
+	if ok {
+		rootKey = sel.Key
+	}
+	if len(u.biliHomeOrder) == 0 || u.biliHomeRoot != rootKey {
+		vs := a.localAllVideos()
+		if ok {
+			allow := make(map[string]bool, len(sel.Creators))
+			for _, cr := range sel.Creators {
+				allow[cr.ID] = true
+			}
+			filtered := make([]dy.Video, 0, len(vs))
+			for _, v := range vs {
+				if w, found := a.localWorkOf(v.ID); found && allow[w.CreatorID] {
+					filtered = append(filtered, v)
+				}
+			}
+			vs = filtered
+		}
+		u.biliHomeOrder = localShuffleVideos(vs)
+		u.biliHomeRoot = rootKey
+		delete(u.biliGridCount, "local-home")
+		delete(u.biliGridLoading, "local-home")
+		delete(u.biliLists, "local-home")
 	}
 	return u.biliHomeOrder
 }
@@ -432,6 +457,33 @@ func (a *app) biliOpenLocalCreator(cr localCreator) {
 	b.stack = append(b.stack, &biliPage{kind: biliPageSpace, title: cr.Name, localSpace: sp})
 }
 
+// biliOpenLocalPlayerOwner opens the local UP page for a local player's
+// 视频作者 card. It returns true when bp belongs to local media so callers do
+// not fall through to Bilibili's online space lookup.
+func (a *app) biliOpenLocalPlayerOwner(bp *biliPlayer) bool {
+	if bp == nil || !bp.localMedia {
+		return false
+	}
+	if w, ok := a.localWorkOf(bp.localVideo.ID); ok {
+		if cr, ok := a.localCreatorByID(w.CreatorID); ok {
+			a.biliHidePlayer()
+			a.biliOpenLocalCreator(cr)
+			return true
+		}
+	}
+	name := bp.video.Owner.Name
+	if name != "" {
+		for _, cr := range a.localDisplayCreators() {
+			if cr.Name == name {
+				a.biliHidePlayer()
+				a.biliOpenLocalCreator(cr)
+				return true
+			}
+		}
+	}
+	return true
+}
+
 func (a *app) biliLocalSpaceRefresh(sp *localBiliSpace) {
 	vs, _ := a.localCreatorPager(sp.creator.ID, "")()
 	sort.SliceStable(vs, func(i, j int) bool {
@@ -575,6 +627,7 @@ func (a *app) biliOpenLocalVideo(v dy.Video) {
 		localMedia: true,
 		localKey:   key,
 		localVideo: v,
+		drawerTab:  biliDrawerTabComments,
 	}
 	if isOpenListLocal(v) {
 		resolved, err := a.resolveOpenListVideo(v.ID)
@@ -590,6 +643,103 @@ func (a *app) biliOpenLocalVideo(v dy.Video) {
 	b.stack = append(b.stack, &biliPage{kind: biliPagePlayer, title: v.Desc, video: bp.video})
 	b.player = bp
 	a.biliOpenLocalStream(b, bp)
+}
+
+// biliLocalEpisodes lists the local videos belonging with the current playing
+// video: its creator's collection when the video is in one, otherwise all of
+// that creator's local works.
+func (a *app) biliLocalEpisodes(bp *biliPlayer) []dy.Video {
+	if bp == nil || !bp.localMedia {
+		return nil
+	}
+	w, ok := a.localWorkOf(bp.localVideo.ID)
+	if !ok {
+		return nil
+	}
+	var vs []dy.Video
+	if w.Collection != "" {
+		vs, _ = a.localCreatorPager(w.CreatorID, w.Collection)()
+		if len(vs) <= 1 {
+			vs, _ = a.localCreatorPager(w.CreatorID, "")()
+		}
+	} else {
+		vs, _ = a.localCreatorPager(w.CreatorID, "")()
+	}
+	return vs
+}
+
+func (a *app) biliLocalPartsDrawerBody(c *ui.Context, b *biliApp, bp *biliPlayer, eps []dy.Video) {
+	if len(eps) == 0 {
+		return
+	}
+	idx := 0
+	for i, v := range eps {
+		if v.ID == bp.localVideo.ID {
+			idx = i
+			break
+		}
+	}
+	ui.Row(c.Key("bili-local-parts-head")).Padding(10, 14, 6, 14).Gap(6).AlignItems(ui.Center).Children(func() {
+		ui.Text(c, tl(fmt.Sprintf("视频选集（%d/%d）", idx+1, len(eps)))).FontSize(12).FontWeight(600).TextColor(pal.faint).Grow(1).SingleLine().MinWidth(0)
+	})
+	ui.Scroll(c.Key("bili-local-parts")).Grow(1).MinHeight(0).Padding(4, 8, 12, 8).Children(func() {
+		for i, v := range eps {
+			active := v.ID == bp.localVideo.ID
+			bv := a.biliLocalVideo(v)
+			title := v.Desc
+			if strings.TrimSpace(title) == "" {
+				title = filepath.Base(localVideoPath(v))
+			}
+			if a.biliEpisodeRow(c, b, bp, fmt.Sprintf("localpart:%d", i), title, bv.Cover, 0, active) {
+				a.biliLocalSwitchEpisode(v)
+			}
+		}
+	})
+}
+
+// biliLocalSwitchEpisode replaces the current local player with another local
+// video from the 选集 drawer without pushing an extra player page.
+func (a *app) biliLocalSwitchEpisode(v dy.Video) {
+	b := a.ensureBili()
+	if b == nil {
+		return
+	}
+	key := localVideoPath(v)
+	if key == "" {
+		key = v.ID
+	}
+	old := b.player
+	drawerOpen, drawerTab := false, biliDrawerTabComments
+	if old != nil {
+		drawerOpen, drawerTab = old.drawerOpen, old.drawerTab
+	}
+	bp := &biliPlayer{
+		video: a.biliLocalVideo(v), localMedia: true, localKey: key, localVideo: v,
+		drawerOpen: drawerOpen, drawerTab: drawerTab,
+	}
+	if isOpenListLocal(v) {
+		resolved, err := a.resolveOpenListVideo(v.ID)
+		if err != nil {
+			a.biliNotify(bp, err.Error())
+			return
+		}
+		bp.localURL = resolved.PlayURL
+	} else {
+		bp.localPath = key
+	}
+	if old != nil {
+		a.biliReleasePlayer()
+	}
+	a.biliLocalInitPlayer(bp)
+	if top := b.top(); top != nil && top.kind == biliPagePlayer {
+		top.video, top.title = bp.video, v.Desc
+	} else {
+		b.stack = append(b.stack, &biliPage{kind: biliPagePlayer, title: v.Desc, video: bp.video})
+	}
+	b.player = bp
+	a.biliOpenLocalStream(b, bp)
+	a.biliLocalInvalidateLists()
+	a.redraw()
 }
 
 func (a *app) biliLocalInitPlayer(bp *biliPlayer) {

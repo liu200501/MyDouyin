@@ -63,19 +63,12 @@ func (a *app) localBiliDock(c *ui.Context, winH float32) {
 		icon      *ui.SVG
 		onClick   func()
 	}{
-		{"local", "本地", iconFolder, func() { u.biliTab = "home"; a.biliStopPlayer() }},
-		{"home", "首页", iconCompass, func() {
-			u.biliTab = "home"
-			u.biliHomeOrder = nil
-			delete(u.biliGridCount, "local-home")
-			delete(u.biliGridLoading, "local-home")
-			delete(u.biliLists, "local-home")
-			a.biliStopPlayer()
-		}},
-		{"dynamic", "动态", iconFollow, func() { u.biliTab = "dynamic"; a.biliStopPlayer() }},
-		{"hist", "历史记录", iconHistory, func() { u.biliTab = "history"; a.biliStopPlayer() }},
-		{"saves", "收藏夹", iconStar, func() { u.biliTab = "favorites"; a.biliStopPlayer() }},
-		{"likes", "我的喜欢", iconHeart, func() { u.biliTab = "likes"; a.biliStopPlayer() }},
+		{"local", "本地", iconFolder, func() { a.localBiliGo("home", false) }},
+		{"home", "首页", iconCompass, func() { a.localBiliGo("home", true) }},
+		{"dynamic", "动态", iconFollow, func() { a.localBiliGo("dynamic", false) }},
+		{"hist", "历史记录", iconHistory, func() { a.localBiliGo("history", false) }},
+		{"saves", "收藏夹", iconStar, func() { a.localBiliGo("favorites", false) }},
+		{"likes", "我的喜欢", iconHeart, func() { a.localBiliGo("likes", false) }},
 	}
 	dock, look := a.dockFrame(c, "local-bili-dock", winH, len(items)+1, 1)
 	dock.Children(func() {
@@ -88,4 +81,26 @@ func (a *app) localBiliDock(c *ui.Context, winH float32) {
 			}
 		}
 	})
+}
+
+// localBiliGo leaves any local creator/player page and opens a MyBiLocal tab
+// page, clearing the player so switching from playback never leaves a black
+// screen behind.
+func (a *app) localBiliGo(tab string, resetHome bool) {
+	u := a.localState()
+	u.biliTab = tab
+	if resetHome {
+		u.biliHomeOrder = nil
+		u.biliHomeRoot = ""
+		delete(u.biliGridCount, "local-home")
+		delete(u.biliGridLoading, "local-home")
+		delete(u.biliLists, "local-home")
+	}
+	if b := a.ensureBili(); b != nil {
+		b.stopPreview()
+		a.biliStopPlayer()
+		b.player = nil
+		b.stack = nil
+	}
+	a.redraw()
 }

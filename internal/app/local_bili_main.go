@@ -32,6 +32,7 @@ func (a *app) localBiliMain(c *ui.Context) {
 						}
 					case biliPagePlayer:
 						if b.player != nil && b.player.localMedia {
+							a.biliEnsurePlayerResumed()
 							a.biliPlayerView(c, b, top)
 						}
 					}
@@ -42,6 +43,7 @@ func (a *app) localBiliMain(c *ui.Context) {
 		})
 		a.localBiliDock(c, winH)
 		a.renderDockBackToTop(c)
+		a.biliLocalFavDialog(c)
 	})
 }
 

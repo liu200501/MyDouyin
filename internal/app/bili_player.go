@@ -3316,8 +3316,10 @@ func (a *app) biliClassicDrawerHead(c *ui.Context, b *biliApp, bp *biliPlayer) {
 				}
 			})
 		})
-		if upBtn.Clicked() && bp.video.Owner.MID > 0 {
-			a.biliOpenSpace(bp.video.Owner.MID, bp.video.Owner.Name, bp.video.Owner.Avatar)
+		if upBtn.Clicked() {
+			if !a.biliOpenLocalPlayerOwner(bp) && bp.video.Owner.MID > 0 {
+				a.biliOpenSpace(bp.video.Owner.MID, bp.video.Owner.Name, bp.video.Owner.Avatar)
+			}
 		}
 		a.biliFollowButton(c, bp)
 		if iconButton(c.Key("bili-drawer-close"), iconClose, 14, pal.muted, "收起侧栏").Clicked() {
@@ -3417,8 +3419,10 @@ func (a *app) biliDetailDrawerBody(c *ui.Context, b *biliApp, bp *biliPlayer, ow
 						}
 					})
 				})
-				if upBtn.Clicked() && bp.video.Owner.MID > 0 {
-					a.biliOpenSpace(bp.video.Owner.MID, bp.video.Owner.Name, bp.video.Owner.Avatar)
+				if upBtn.Clicked() {
+					if !a.biliOpenLocalPlayerOwner(bp) && bp.video.Owner.MID > 0 {
+						a.biliOpenSpace(bp.video.Owner.MID, bp.video.Owner.Name, bp.video.Owner.Avatar)
+					}
 				}
 				a.biliFollowButton(c, bp)
 			})
@@ -3490,7 +3494,14 @@ func (a *app) biliDrawer(c *ui.Context, b *biliApp, bp *biliPlayer, sideW float3
 			} else if bp.drawerTab == biliDrawerTabPlaylist {
 				bp.drawerTab = biliDrawerTabComments
 			}
-			if bp.hasCollection() {
+			localEpisodes := a.biliLocalEpisodes(bp)
+			if bp.localMedia && len(localEpisodes) > 1 {
+				tabs = append(tabs, tabSpec{idx: biliDrawerTabParts, key: "parts", label: fmt.Sprintf("选集 %d", len(localEpisodes))})
+			} else if bp.localMedia {
+				if bp.drawerTab == biliDrawerTabParts {
+					bp.drawerTab = biliDrawerTabComments
+				}
+			} else if bp.hasCollection() {
 				partsLbl := "选集"
 				if bp.pgc != nil && len(bp.pgc.Episodes) > 0 {
 					partsLbl = fmt.Sprintf("选集 %d", len(bp.pgc.Episodes))
@@ -3584,7 +3595,11 @@ func (a *app) biliDrawer(c *ui.Context, b *biliApp, bp *biliPlayer, sideW float3
 			case biliDrawerTabPlaylist:
 				a.biliPlaylistDrawerBody(c, b, bp)
 			case biliDrawerTabParts:
-				a.biliPartsDrawerBody(c, b, bp)
+				if bp.localMedia {
+					a.biliLocalPartsDrawerBody(c, b, bp, localEpisodes)
+				} else {
+					a.biliPartsDrawerBody(c, b, bp)
+				}
 			case biliDrawerTabRelated:
 				a.biliRelatedDrawerBody(c, b, bp)
 			case biliDrawerTabDanmaku:
@@ -3618,7 +3633,11 @@ func (a *app) biliEpisodeRow(c *ui.Context, b *biliApp, bp *biliPlayer, key, tit
 func (a *app) biliSideRow(c *ui.Context, b *biliApp, bp *biliPlayer, key, title, cover string, dur time.Duration, active bool, sub func()) bool {
 	var bmp *ui.Bitmap
 	if cover != "" && b != nil && b.img != nil {
-		bmp = b.img.getSized(bili.ResizeImageURL(cover, 384, 216), thumbEdge)
+		u := cover
+		if !strings.HasPrefix(u, localThumbScheme) && (strings.Contains(u, "hdslb.com/") || strings.HasPrefix(u, "//")) {
+			u = bili.ResizeImageURL(u, 384, 216)
+		}
+		bmp = b.img.getSized(u, thumbEdge)
 	}
 	length := ""
 	if dur > 0 {
