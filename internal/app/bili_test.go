@@ -172,6 +172,10 @@ func (s *stubBiliService) SearchWithOrder(ctx context.Context, keyword string, p
 	return s.Search(ctx, keyword, page)
 }
 
+func (s *stubBiliService) SearchFiltered(ctx context.Context, keyword string, page int, filter bili.SearchFilter) ([]bili.Video, bool, error) {
+	return s.SearchWithOrder(ctx, keyword, page, filter.Order)
+}
+
 func (s *stubBiliService) Suggest(ctx context.Context, term string) ([]string, error) {
 	s.mu.Lock()
 	fn := s.suggestFn
@@ -942,6 +946,10 @@ type orderedBiliSearch struct{ *stubBiliService }
 func (s orderedBiliSearch) SearchWithOrder(_ context.Context, keyword string, page int, order bili.SearchOrder) ([]bili.Video, bool, error) {
 	title := fmt.Sprintf("%s-%s-%d", keyword, order, page)
 	return []bili.Video{{BVID: title, Title: title}}, page == 1, nil
+}
+
+func (s orderedBiliSearch) SearchFiltered(ctx context.Context, keyword string, page int, filter bili.SearchFilter) ([]bili.Video, bool, error) {
+	return s.SearchWithOrder(ctx, keyword, page, filter.Order)
 }
 
 func TestBiliVideoSearchSort(t *testing.T) {
