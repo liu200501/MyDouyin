@@ -170,7 +170,7 @@ func (c *Core) localRoots(r *http.Request) (any, error) {
 	s := c.local()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if r.Method == http.MethodPut {
+	if r.Method == http.MethodPost {
 		var body struct {
 			Add    *localRoot `json:"add"`
 			Remove string     `json:"remove"`
@@ -281,6 +281,29 @@ func (c *Core) localList(r *http.Request) (any, error) {
 		}
 		return strings.ToLower(out[i].Name) < strings.ToLower(out[j].Name)
 	})
+	// Register each scanned video in both local modes so likes, saves, follows
+	// and history can be recorded before the first interaction, while keeping
+	// the two modes' interaction state independent.
+	s.mu.Lock()
+	for _, e := range out {
+		if !e.IsVideo {
+			continue
+		}
+		for _, items := range []map[string]localItem{s.st.Dy, s.st.Bi} {
+			it, ok := items[e.Key]
+			if !ok {
+				items[e.Key] = localItem{
+					Key: e.Key, Root: root.ID, Path: e.Path, Name: e.Name,
+					Author: e.Author, Size: e.Size, ModTime: e.Modified,
+				}
+			} else {
+				it.Size, it.ModTime, it.Name, it.Author = e.Size, e.Modified, e.Name, e.Author
+				items[e.Key] = it
+			}
+		}
+	}
+	_ = s.save()
+	s.mu.Unlock()
 	return map[string]any{"root": root, "entries": out}, nil
 }
 

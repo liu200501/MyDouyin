@@ -118,7 +118,7 @@ func (c *Core) routes() http.Handler {
 	// Local library (MyDyLocal / MyBiLocal): disk roots, browsing, metadata,
 	// per-mode interactions, feed and Range playback.
 	h("GET /api/v1/local/roots", c.localRoots)
-	h("PUT /api/v1/local/roots", c.localRoots)
+	h("POST /api/v1/local/roots", c.localRoots)
 	mode("GET /api/v1/local/list", c.localList)
 	mode("GET /api/v1/local/feed", c.localFeed)
 	mode("POST /api/v1/local/interact", c.localInteract)

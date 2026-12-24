@@ -1106,4 +1106,23 @@ class ContractJsonTest {
         assertEquals("", shareRes.noteError)
         assertEquals("", shareRes.message)
     }
+
+    @Test
+    fun localLibraryWireModels() {
+        val roots: LocalRoots = CoreJson.decodeFromString(
+            """{"roots":[{"id":"r1","name":"电影","path":"/sdcard/Movies"}],"biSharesDy":false}""",
+        )
+        assertEquals(1, roots.roots.size)
+        assertEquals("电影", roots.roots.first().name)
+
+        val list: LocalList = CoreJson.decodeFromString(
+            """{"root":{"id":"r1","name":"电影","path":"/sdcard/Movies"},"entries":[{"name":"a.mp4","path":"a.mp4","key":"k1","isVideo":true,"size":12,"modified":1}]}""",
+        )
+        assertEquals("a.mp4", list.entries.first().name)
+
+        val feed: LocalFeed = CoreJson.decodeFromString(
+            """{"items":[{"key":"k1","name":"a.mp4","liked":true,"author":"UP"}]}""",
+        )
+        assertTrue(feed.items.first().liked)
+    }
 }

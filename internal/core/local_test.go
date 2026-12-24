@@ -20,7 +20,7 @@ func localTestCore(t *testing.T) (*Core, string) {
 func localPutRoot(t *testing.T, c *Core, path string) string {
 	t.Helper()
 	body, _ := json.Marshal(map[string]any{"add": map[string]string{"name": "测试盘", "path": path}})
-	r := httptest.NewRequest(http.MethodPut, "/api/v1/local/roots", strings.NewReader(string(body)))
+	r := httptest.NewRequest(http.MethodPost, "/api/v1/local/roots", strings.NewReader(string(body)))
 	res, err := c.localRoots(r)
 	if err != nil {
 		t.Fatalf("localRoots add: %v", err)
@@ -87,6 +87,9 @@ func TestLocalInteractIsolationAndRename(t *testing.T) {
 	}
 	id := localPutRoot(t, c, root)
 	key := localKey(id, "UP主-作品.mp4")
+	if _, err := c.localList(httptest.NewRequest(http.MethodGet, "/api/v1/local/list?root="+id, nil)); err != nil {
+		t.Fatalf("localList: %v", err)
+	}
 
 	interact := func(mode, action string) {
 		t.Helper()
@@ -148,26 +151,25 @@ func TestMP4Meta(t *testing.T) {
 	binary.BigEndian.PutUint32(tkhd[80:84], 1080<<16)
 	stsd := make([]byte, 32)
 	copy(stsd[12:16], "hvc1")
+	moovStart := len(b)
 	box("moov", nil)
-	// Rebuild moov size after children are appended.
-	children := len(b)
 	box("mvhd", mvhd)
+	trakStart := len(b)
 	box("trak", nil)
-	trakChildren := len(b)
 	box("tkhd", tkhd)
+	mdiaStart := len(b)
 	box("mdia", nil)
-	mdiaChildren := len(b)
+	minfStart := len(b)
 	box("minf", nil)
-	minfChildren := len(b)
+	stblStart := len(b)
 	box("stbl", nil)
-	stblChildren := len(b)
 	box("stsd", stsd)
 	for _, p := range []struct{ at, size int }{
-		{stblChildren, len(b) - stblChildren},
-		{minfChildren, len(b) - minfChildren},
-		{mdiaChildren, len(b) - mdiaChildren},
-		{trakChildren, len(b) - trakChildren},
-		{children, len(b) - children},
+		{stblStart, len(b) - stblStart},
+		{minfStart, len(b) - minfStart},
+		{mdiaStart, len(b) - mdiaStart},
+		{trakStart, len(b) - trakStart},
+		{moovStart, len(b) - moovStart},
 	} {
 		binary.BigEndian.PutUint32(b[p.at:p.at+4], uint32(p.size))
 	}
