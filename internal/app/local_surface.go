@@ -46,6 +46,8 @@ type localUIState struct {
 	biliDynMid          int             // MyBiLocal 动态 filter
 	biliDynAll          bool            // MyBiLocal 动态 综合/视频
 	biliGridCount       map[string]int  // MyBiLocal per-page preload count
+	biliGridLoading     map[string]bool // guard so pages load one at a time
+	biliHomeOrder       []dy.Video      // shuffled 首页 order for this session
 	biliFavFolder       string          // MyBiLocal 收藏夹 selection
 	biliSpace           *localBiliSpace // MyBiLocal UP space
 }
@@ -55,6 +57,7 @@ func newLocalUIState() *localUIState {
 		recommended: make(map[string]bool),
 		recommender: "我",
 		biliGridCount: make(map[string]int),
+		biliGridLoading: make(map[string]bool),
 		biliTab:     "home",
 		biliDynAll:  true,
 	}
@@ -212,6 +215,7 @@ func newLocalBiliSession(a *app) *biliApp {
 	b.signedIn = false
 	b.img = newImages(a.fetchImage, a.post)
 	b.img.failed = a.imageFailed
+	b.img.keep, b.img.budget = biliPictureKeep, biliPictureBudget
 	if a.cacheDir != "" {
 		b.img.cacheDir = fmt.Sprintf("%s/bili-local-covers", a.cacheDir)
 	}
@@ -241,7 +245,7 @@ func (a *app) initLocalMine() {
 // refreshLocalMine reloads MyDyLocal's 喜欢 / 收藏 / 推荐 pages after local
 // state changes, without ever touching any online page.
 func (a *app) refreshLocalMine() {
-	if !a.isLocalTabActive() || len(a.mine) == 0 {
+	if !a.isLocalTabActive() {
 		return
 	}
 	mine := a.mine
@@ -252,16 +256,28 @@ func (a *app) refreshLocalMine() {
 		if p == nil {
 			continue
 		}
-		if kind == "收藏" && p.localFav != "" && p.localFav != "__all__" {
-			continue
+		kind, p := kind, p
+		from := func() dy.Pager[dy.Video] {
+			if kind == "收藏" && p.localFav != "" && p.localFav != "__all__" {
+				return oneShotLocalPager(a.localFolderVideos(p.localFav))
+			}
+			return oneShotLocalPager(a.localFilterVideos(kind))
 		}
-		from := func() dy.Pager[dy.Video] { return oneShotLocalPager(a.localFilterVideos(kind)) }
 		p.restart = from
 		p.next = from()
 		if a.cur() == p {
 			a.refresh(p)
+		} else {
+			a.empty(p)
+			delete(a.stacks, p)
 		}
 	}
+}
+
+// openLocalMine refreshes and opens one of MyDyLocal's 喜欢 / 收藏 / 推荐 pages.
+func (a *app) openLocalMine(kind string) {
+	a.refreshLocalMine()
+	a.showMine(kind)
 }
 
 func (a *app) localSurfaceTitle() string {
@@ -534,7 +550,7 @@ func (a *app) localMinePage(kind string) *page {
 }
 
 func (a *app) localFollowPage() *page {
-	p := &page{title: "关注", grid: true, covers: portraitCovers,
+	p := &page{title: "关注", covers: portraitCovers,
 		local: &localPageState{kind: localPageFollow}}
 	p.restart = func() dy.Pager[dy.Video] { return oneShotLocalPager(a.localFollowVideos(p.local.creatorID)) }
 	p.next = p.restart()

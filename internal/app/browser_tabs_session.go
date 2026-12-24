@@ -102,7 +102,7 @@ func (a *app) browserTabHasSession(t *browserTab) bool {
 		return false
 	}
 	switch t.mode {
-	case modeBili:
+	case modeBili, modeBiLocal:
 		return t.bili != nil
 	case modeYouTube:
 		return t.yt != nil
@@ -118,7 +118,7 @@ func (a *app) browserTabHasSession(t *browserTab) bool {
 		return t.ml != nil
 	case modeXimalaya:
 		return t.xm != nil
-	case modeDouyin, modeTikTok:
+	case modeDouyin, modeTikTok, modeDyLocal:
 		return t.short != nil
 	default:
 		if t.mode.isPlugin() {
@@ -788,6 +788,10 @@ func (a *app) browserEnsureTabSession(t *browserTab) {
 	switch t.mode {
 	case modeBili:
 		t.bili = a.browserNewBiliInstance()
+	case modeBiLocal:
+		t.bili = newLocalBiliSession(a)
+	case modeDyLocal:
+		t.short = newLocalDySession(a)
 	case modeYouTube:
 		t.yt = a.browserNewYTInstance()
 	case modeHongguo:

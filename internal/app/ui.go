@@ -4795,7 +4795,13 @@ func (a *app) refreshFunc() func() {
 	case modeBili:
 		return a.biliRefreshKey
 	case modeBiLocal:
-		return func() { a.localState().biliTab = "home"; a.redraw() }
+		return func() {
+			u := a.localState()
+			u.biliTab = "home"
+			u.biliHomeOrder = nil
+			delete(u.biliGridCount, "local-home")
+			a.redraw()
+		}
 	case modeDouyin, modeTikTok, modeDyLocal:
 		return a.refreshKey
 	case modeYouTube:

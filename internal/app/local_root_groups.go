@@ -182,16 +182,34 @@ func (a *app) localRootSideDir(c *ui.Context, g localRootGroup, active bool) {
 func (a *app) showLocalRootInCurrentTab(key string) {
 	a.selectRootGroup(key)
 	if !a.browser.on {
+		if a.isLocalTabActive() && a.cur() != a.lv.page && a.lv.page != nil {
+			a.root(a.lv.page)
+		} else {
+			a.redraw()
+		}
 		return
 	}
 	// Reuse the existing 本地 home tab instead of rebuilding it in the new tab.
 	for _, t := range a.browser.tabs {
 		if t != nil && t.localHome && t.localSurface == a.localSurface {
-			a.activateBrowserTab(t.id)
+			if t.id == a.browser.activeID {
+				if a.cur() != a.lv.page && a.lv.page != nil {
+					a.root(a.lv.page)
+				} else {
+					a.redraw()
+				}
+			} else {
+				a.activateBrowserTab(t.id)
+			}
 			return
 		}
 	}
 	a.localRootTab()
+	if a.isLocalTabActive() && a.cur() != a.lv.page && a.lv.page != nil {
+		a.root(a.lv.page)
+	} else {
+		a.redraw()
+	}
 }
 
 func (a *app) browserLocalRootsVisible() bool {
@@ -232,7 +250,7 @@ func (a *app) browserLocalRootDirs(c *ui.Context) {
 							TextColor(onOff(active, pal.accent, pal.strong)).SingleLine().Grow(1).Shrink(1).MinWidth(0)
 					})
 					if row.Clicked() {
-						a.showMine(jump.key)
+						a.openLocalMine(jump.key)
 					}
 				}
 				ui.Box(c.Key("browser-local-mine-div")).Height(1).Background(pal.hairline).Margin(2, 4, 2, 4)

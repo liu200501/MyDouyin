@@ -89,7 +89,7 @@ func (a *app) biliLocalView(c *ui.Context, b *biliApp) {
 		ui.Box(c).FillWidth().Height(1).Background(pal.hairline)
 		switch u.biliTab {
 		case "home":
-			a.biliLocalGrid(c, b, "local-home", a.localShuffledVideos(), "暂无本地视频")
+			a.biliLocalGrid(c, b, "local-home", a.biliLocalHomeVideos(u), "暂无本地视频")
 			return
 		case "dynamic":
 			a.biliLocalDynamicBody(c, b)
@@ -114,6 +114,15 @@ func (a *app) biliLocalView(c *ui.Context, b *biliApp) {
 	})
 }
 
+// biliLocalHomeVideos keeps one shuffled order per local session so the 首页
+// grid does not reshuffle on every frame.
+func (a *app) biliLocalHomeVideos(u *localUIState) []dy.Video {
+	if len(u.biliHomeOrder) == 0 {
+		u.biliHomeOrder = a.localShuffledVideos()
+	}
+	return u.biliHomeOrder
+}
+
 // biliLocalCreatorPreview builds the right-hand preview strip of a 本地 row
 // from the creator's own works, so the preview never disappears because of a
 // filter or a browser tab's current list.
@@ -132,7 +141,7 @@ func (a *app) biliLocalCreatorPreview(cr localCreator) (*page, []int) {
 // biliLocalGrid renders local videos with MyBili's own video grid.
 func (a *app) biliLocalGrid(c *ui.Context, b *biliApp, key string, vs []dy.Video, empty string) {
 	u := a.localState()
-	const pageSize = 24
+	const pageSize = 24 // one page shown, the next page loads only near the end
 	shown := u.biliGridCount[key]
 	if shown < pageSize {
 		shown = pageSize
@@ -140,22 +149,37 @@ func (a *app) biliLocalGrid(c *ui.Context, b *biliApp, key string, vs []dy.Video
 	if shown > len(vs) {
 		shown = len(vs)
 	}
+	loading := u.biliGridLoading[key]
 	items := make([]bili.Video, 0, shown)
 	for _, v := range vs[:shown] {
 		items = append(items, a.biliLocalVideo(v))
 	}
-	list := &biliVideoList{items: items, loaded: true, hasMore: shown < len(vs)}
+	list := &biliVideoList{items: items, loaded: true, loading: loading, hasMore: shown < len(vs)}
 	list.onOpen = func(idx int, _ bili.Video) {
 		if idx >= 0 && idx < shown {
 			a.biliOpenLocalVideo(vs[idx])
 		}
 	}
 	a.biliVideoGrid(c, b, key, list, empty, func() {
-		next := min(shown+pageSize, len(vs))
-		if next > shown {
-			u.biliGridCount[key] = next
-			c.Invalidate()
+		if u.biliGridLoading[key] {
+			return
 		}
+		next := min(shown+pageSize, len(vs))
+		if next <= shown {
+			return
+		}
+		u.biliGridLoading[key] = true
+		time.AfterFunc(180*time.Millisecond, func() {
+			a.post(func() {
+				if u.biliGridLoading != nil {
+					delete(u.biliGridLoading, key)
+				}
+				if next > u.biliGridCount[key] {
+					u.biliGridCount[key] = next
+				}
+				a.redraw()
+			})
+		})
 	}, nil)
 }
 
@@ -467,7 +491,7 @@ func (a *app) biliLocalSpaceView(c *ui.Context, b *biliApp, sp *localBiliSpace) 
 
 func (a *app) biliLocalVideo(v dy.Video) bili.Video {
 	cover := v.Cover
-	if cover == "" && isLocalVideo(v) && !isOpenListLocal(v) {
+	if isLocalVideo(v) && !isOpenListLocal(v) {
 		cover = localThumbURL(localVideoPath(v))
 	}
 	st := a.localBiliStat(localVideoPath(v))

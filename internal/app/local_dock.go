@@ -17,9 +17,9 @@ func (a *app) localDyDock(c *ui.Context, h float32) {
 		{"local", "本地", iconFolder, a.localRootActive(), func() { a.root(a.lv.page) }},
 		{"feed", "推荐", iconSpark, a.localTitleActive("推荐"), func() { a.root(a.localFeedPage()) }},
 		{"follow", "关注", iconFollow, a.localTitleActive("关注"), func() { a.root(a.localFollowPage()) }},
-		{"likes", "我的喜欢", iconHeart, a.localMineActive("喜欢"), func() { a.showMine("喜欢") }},
-		{"saves", "我的收藏", iconStar, a.localMineActive("收藏"), func() { a.showMine("收藏") }},
-		{"recommends", "我的推荐", iconSpark, a.localMineActive("推荐"), func() { a.showMine("推荐") }},
+		{"likes", "我的喜欢", iconHeart, a.localMineActive("喜欢"), func() { a.openLocalMine("喜欢") }},
+		{"saves", "我的收藏", iconStar, a.localMineActive("收藏"), func() { a.openLocalMine("收藏") }},
+		{"recommends", "我的推荐", iconSpark, a.localMineActive("推荐"), func() { a.openLocalMine("推荐") }},
 	}
 	dock, look := a.dockFrame(c, "local-dy-dock", h, len(items)+1, 1)
 	dock.Children(func() {
@@ -45,7 +45,13 @@ func (a *app) localRootActive() bool {
 
 func (a *app) localTitleActive(title string) bool {
 	p := a.cur()
-	return p != nil && p.title == title && p.local == nil && p.localMine == ""
+	if p == nil {
+		return false
+	}
+	if title == "关注" {
+		return p.local != nil && p.local.kind == localPageFollow
+	}
+	return p.title == title && p.local == nil && p.localMine == ""
 }
 
 // localBiliDock is MyBiLocal's own sidebar, mirroring mybili's 动态 / 历史记录 /
@@ -58,7 +64,12 @@ func (a *app) localBiliDock(c *ui.Context, winH float32) {
 		onClick   func()
 	}{
 		{"local", "本地", iconFolder, func() { u.biliTab = "home"; a.biliStopPlayer() }},
-		{"home", "首页", iconCompass, func() { u.biliTab = "home"; a.biliStopPlayer() }},
+		{"home", "首页", iconCompass, func() {
+			u.biliTab = "home"
+			u.biliHomeOrder = nil
+			delete(u.biliGridCount, "local-home")
+			a.biliStopPlayer()
+		}},
 		{"dynamic", "动态", iconFollow, func() { u.biliTab = "dynamic"; a.biliStopPlayer() }},
 		{"hist", "历史记录", iconHistory, func() { u.biliTab = "history"; a.biliStopPlayer() }},
 		{"saves", "收藏夹", iconStar, func() { u.biliTab = "favorites"; a.biliStopPlayer() }},

@@ -8,6 +8,14 @@ import (
 // session, never calling MyBili's online view, auth sync or service calls.
 func (a *app) localBiliMain(c *ui.Context) {
 	b := a.ensureBili()
+	if b.svc != nil || b.img == nil {
+		// Never let MyBili's online session leak into MyBiLocal.
+		b = newLocalBiliSession(a)
+		if t := a.browserActiveTab(); t != nil && t.mode == modeBiLocal {
+			t.bili = b
+		}
+		a.bili = b
+	}
 	_, winH := a.roomSize(c)
 	root := ui.Box(c.Key("bili-local-root")).Fill()
 	root.Children(func() {
