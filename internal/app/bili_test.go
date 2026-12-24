@@ -689,6 +689,10 @@ func (s *stubBiliService) LiveRecommend(ctx context.Context, page int) ([]bili.L
 	return nil, false, nil
 }
 
+func (s *stubBiliService) LiveAreaRooms(context.Context, int64, int64, int) ([]bili.LiveRoom, bool, error) {
+	return nil, false, nil
+}
+
 func (s *stubBiliService) LiveFollowing(ctx context.Context, page int) ([]bili.LiveRoom, bool, error) {
 	s.mu.Lock()
 	fn := s.liveFollowingFn
