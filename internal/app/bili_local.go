@@ -738,7 +738,7 @@ func (a *app) biliLocalSwitchEpisode(v dy.Video) {
 	}
 	b.player = bp
 	a.biliOpenLocalStream(b, bp)
-	a.biliLocalInvalidateLists()
+	a.localBiliInvalidateLists()
 	a.redraw()
 }
 
