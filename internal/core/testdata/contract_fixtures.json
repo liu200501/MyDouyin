@@ -573,6 +573,33 @@
       }
     ]
   },
+  "douyinShareFriends": {
+    "friends": [
+      {
+        "id": "sec-alice",
+        "uid": "1001",
+        "name": "阿明",
+        "nickname": "小明同学",
+        "avatar": "http://127.0.0.1:43210/api/v1/image?source=douyin\u0026url=a"
+      },
+      {
+        "id": "558899",
+        "name": "家人群",
+        "avatar": "http://127.0.0.1:43210/api/v1/image?source=douyin\u0026url=g",
+        "group": true
+      }
+    ]
+  },
+  "douyinShareRequest": {
+    "videoId": "7345678901234567890",
+    "targetId": "sec-alice",
+    "name": "阿明",
+    "avatar": "https://p3.douyinpic.com/aweme-avatar/a1.jpg",
+    "note": "快看这个视频"
+  },
+  "douyinShareResult": {
+    "ok": true
+  },
   "downloadRequest": {
     "source": "bili",
     "id": "BV1xx411c7mD",
@@ -759,6 +786,20 @@
       "query": "三体"
     }
   },
+  "eventTVBoxQR": {
+    "type": "tvbox.qr",
+    "payload": {
+      "image": "data:image/png;base64,iVBORw0KGgo=",
+      "message": "网盘源需使用夸克APP扫码登录"
+    }
+  },
+  "fanqieRemoveRecent": {
+    "source": "fanqie",
+    "id": "7200000000000000001",
+    "authorId": "",
+    "action": "removeRecent",
+    "on": true
+  },
   "feedPage": {
     "hero": null,
     "shelves": [
@@ -785,7 +826,13 @@
       }
     ],
     "nextCursor": "",
-    "hasMore": false
+    "hasMore": false,
+    "prevCursor": "newer-posts:sec-1#a1",
+    "itemsError": {
+      "code": "need_login",
+      "message": "登录后可以看全部",
+      "action": "login"
+    }
   },
   "health": {
     "companionOnline": false,
@@ -981,6 +1028,8 @@
     "authorId": "12345",
     "authorAvatar": "http://127.0.0.1:43210/api/v1/image?url=https%3A%2F%2Fexample.com%2Fa.jpg\u0026source=bili",
     "cover": "http://127.0.0.1:43210/api/v1/image?url=https%3A%2F%2Fexample.com%2Fc.jpg\u0026source=bili",
+    "pubTime": "2026-12-13",
+    "ipLabel": "广东",
     "isLive": false,
     "isVertical": false,
     "aspectRatio": 1.7777,
@@ -1092,7 +1141,14 @@
       "seasonNumber": 2,
       "seasonCount": 3,
       "score": "9.1"
-    }
+    },
+    "photos": [
+      {
+        "url": "http://127.0.0.1:43210/api/v1/image?source=douyin\u0026url=p1",
+        "width": 1080,
+        "height": 1440
+      }
+    ]
   },
   "pluginMarketResponse": {
     "plugins": [
@@ -1402,6 +1458,7 @@
     "douyinLiveQuality": "",
     "hongguoResolution": 0,
     "youtubeQuality": 1440,
+    "youtubeSignedPlay": false,
     "biliAudioQuality": "flac",
     "hiddenModes": [
       "tiktok"
@@ -1427,6 +1484,21 @@
     "hiddenDouyinPickTabs": [
       0
     ],
+    "skipAds": true,
+    "douyinFilter": {
+      "skipCommerce": true,
+      "adsInPicks": true,
+      "blockedAuthors": [
+        {
+          "secUid": "sec-ad",
+          "uid": "9",
+          "name": "官方号"
+        }
+      ],
+      "keywords": [
+        "广告"
+      ]
+    },
     "hideDouyinHot": true,
     "hideTvboxDisk": true,
     "tapToPause": "single",
@@ -1434,6 +1506,7 @@
     "doubleTapSeek": false,
     "backgroundPlayback": true,
     "incognito": true,
+    "releaseSource": "wget.la",
     "refreshOnEnter": true,
     "biliSponsor": true,
     "biliSponsorServer": "https://bsb.example.com",
@@ -1446,6 +1519,10 @@
         "value": "100000",
         "label": "公开课"
       }
+    ],
+    "releaseSources": [
+      "github.com",
+      "wget.la"
     ]
   },
   "startCoreConfig": {
@@ -1455,7 +1532,9 @@
     "systemProxy": "",
     "enableRemoteWeb": true,
     "apiPort": 0,
-    "remotePort": 0
+    "remotePort": 0,
+    "noHevc": false,
+    "utcOffsetSec": 28800
   },
   "startCoreResult": {
     "apiBaseUrl": "http://127.0.0.1:43210",

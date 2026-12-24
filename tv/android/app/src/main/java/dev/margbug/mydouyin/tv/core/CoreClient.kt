@@ -84,6 +84,9 @@ class CoreClient(
     /** The quality cap [play] asks for when a request names no quality: 0 for none (#875). */
     @Volatile var playMaxHeight: () -> Int = { 0 }
 
+    /** Whether the screens show 图文 posts: the core lists and plays them only for a client that says so (#1388). */
+    @Volatile var showsPhotos: () -> Boolean = { false }
+
     /**
      * OkHttp client that signs every request to the core's own host:port. It only talks to the core on
      * loopback, so it skips the system proxy (a Wi-Fi or VPN proxy cannot reach this device's 127.0.0.1).
@@ -93,7 +96,11 @@ class CoreClient(
         .addInterceptor { chain ->
             val req = chain.request()
             if (isCoreUrl(req.url) && req.header("Authorization") == null) {
-                chain.proceed(req.newBuilder().header("Authorization", "Bearer ${endpoint.token}").build())
+                val signed = req.newBuilder().header("Authorization", "Bearer ${endpoint.token}")
+                if (showsPhotos()) signed.header("X-MyDouyin-Photos", "1")
+                // This app shows a netdisk's code while a play waits for the scan, and opens a site's folders (#1411).
+                signed.header("X-MyDouyin-TVBox", "1")
+                chain.proceed(signed.build())
             } else {
                 chain.proceed(req)
             }
@@ -122,6 +129,8 @@ class CoreClient(
     private val healthHttp by lazy { this.http.newBuilder().callTimeout(HEALTH_TIMEOUT_S, TimeUnit.SECONDS).build() }
     private val updateHttp by lazy { this.http.newBuilder().callTimeout(UPDATE_TIMEOUT_S, TimeUnit.SECONDS).build() }
     private val comicLongHttp by lazy { this.http.newBuilder().readTimeout(COMIC_INTERACTIVE_TIMEOUT_S, TimeUnit.SECONDS).build() }
+    /** A netdisk site holds the play request for some 40 s while its QR code waits to be scanned (#1411). */
+    private val tvboxPlayHttp by lazy { this.http.newBuilder().readTimeout(TVBOX_PLAY_TIMEOUT_S, TimeUnit.SECONDS).build() }
 
     /**
      * 重置内核连接: drops the calls still waiting for a slot and the idle sockets, so the next calls start on fresh
@@ -213,6 +222,14 @@ class CoreClient(
     suspend fun dmThread(id: String, refresh: Boolean): DmThread =
         get(v1("douyin", "dms", id).apply { if (refresh) addQueryParameter("refresh", "1") })
 
+    /** Friends and group chats Douyin's share panel offers (#1340). */
+    suspend fun douyinShareFriends(): List<DouyinShareFriend> =
+        get<DouyinShareFriends>(v1("douyin", "share", "friends")).friends
+
+    /** Sends a Douyin video or live room share card to a friend or group chat (#1340). */
+    suspend fun shareDouyinVideo(request: DouyinShareRequest): DouyinShareResult =
+        post(v1("douyin", "share"), request)
+
     suspend fun feed(mode: Mode, channel: String, cursor: String = "", filter: Map<String, String> = emptyMap()): FeedPage =
         get(
             v1("modes", mode.id, "feed")
@@ -221,12 +238,13 @@ class CoreClient(
                 .addQueryParameter("filter", encodeFilter(filter)),
         )
 
-    suspend fun detail(card: MediaCard): Detail =
+    suspend fun detail(card: MediaCard, refresh: Boolean = false): Detail =
         get(
             v1("modes", card.source.id, "detail")
                 .addQueryParameter("id", card.id)
                 .addQueryParameter("siteKey", card.extra["siteKey"]?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.content } ?: "")
-                .addQueryParameter("extra", if (card.extra.isEmpty()) "" else card.extra.toString()),
+                .addQueryParameter("extra", if (card.extra.isEmpty()) "" else card.extra.toString())
+                .apply { if (refresh) addQueryParameter("refresh", "1") },
         )
 
     /** With a [replyId], one page of the replies under that comment. */
@@ -301,7 +319,8 @@ class CoreClient(
         val body = if (capped.source == Mode.HONGGUO && legacyHevcDecoder) {
             capped.copy(extra = JsonObject(capped.extra + ("legacyHevc" to JsonPrimitive(true))))
         } else capped
-        val call = http.newCall(Request.Builder().url(v1("play").build()).post(json(body)).build())
+        val playHttp = if (body.source == Mode.TVBOX) tvboxPlayHttp else http
+        val call = playHttp.newCall(Request.Builder().url(v1("play").build()).post(json(body)).build())
         // Cancelling stops the core resolving. A session it already answered with is closed here when the
         // caller is gone: dropped, it held one of the core's few session slots open.
         return suspendCancellableCoroutine { cont ->
@@ -377,6 +396,14 @@ class CoreClient(
     fun downloadFileUrl(id: String): String =
         v1("downloads", id, "file").addQueryParameter("token", endpoint.token).build().toString()
 
+    suspend fun localBookmarks(): List<MediaCard> = get(v1("hub", "bookmarks"))
+
+    suspend fun setLocalBookmark(card: MediaCard, saved: Boolean) {
+        val url = v1("hub", "bookmarks")
+        if (saved) send<Unit>("PUT", url, json(card))
+        else send<Unit>("DELETE", url.addQueryParameter("source", card.source.id).addQueryParameter("id", card.id))
+    }
+
     // --- hub history ---
 
     /** The newest [limit] records, as many as the core's own default (#1116), of [mode] alone when given (#1117). */
@@ -409,8 +436,13 @@ class CoreClient(
 
     /** An empty [item] is where the book was left, else its first chapter. Literal
      * segments keep TestCoreRoutesCoverKotlinClientPaths able to see both families. */
-    suspend fun readChapter(book: String, item: String = "", source: Mode = Mode.FANQIE): ReadChapter =
-        get(v1("modes", source.id, "chapter").addQueryParameter("book", book).addQueryParameter("item", item))
+    suspend fun readChapter(book: String, item: String = "", source: Mode = Mode.FANQIE, refresh: Boolean = false): ReadChapter =
+        get(
+            v1("modes", source.id, "chapter")
+                .addQueryParameter("book", book)
+                .addQueryParameter("item", item)
+                .apply { if (refresh) addQueryParameter("refresh", "1") },
+        )
 
     suspend fun saveReadProgress(p: ReadProgress, source: Mode = Mode.FANQIE) {
         post<ReadProgress, Map<String, Boolean>>(v1("modes", source.id, "progress"), p)
@@ -540,6 +572,10 @@ class CoreClient(
         return decode(AuthModeStatus.serializer(), execute("POST", url, text.toRequestBody(TEXT), authImportHttp))
     }
 
+    /** Puts a .txt or .epub [file] on 番茄's shelf under its [name] (#1478); answers its card. */
+    suspend fun importBook(name: String, file: RequestBody): MediaCard =
+        send("POST", v1("fanqie", "books").addQueryParameter("name", name), file, comicLongHttp)
+
     suspend fun logout(mode: Mode) { post<Map<String, String>, Unit>(v1("auth", mode.id, "logout"), emptyMap()) }
 
     /** Tells the core the user passed the [VerifyChallenge] of a `need_verify` error. */
@@ -569,6 +605,17 @@ class CoreClient(
     suspend fun removeSavedCompanion(peerId: String) {
         send<Unit>("DELETE", v1("companion", "saved", peerId))
     }
+
+    suspend fun exportSettings(theme: String): String = post(v1("backup", "settings", "export"), mapOf("theme" to theme))
+    suspend fun importSettings(data: String): TvSettings = post(v1("backup", "settings", "import"), mapOf("data" to data))
+    suspend fun exportSessions(password: String): String = post(v1("backup", "sessions", "export"), mapOf("password" to password))
+    suspend fun importSessions(data: String, password: String): Int =
+        post(v1("backup", "sessions", "import"), mapOf("data" to data, "password" to password))
+
+    suspend fun uploadSettings(theme: String) {
+        post<Map<String, String>, Unit>(v1("webdav", "settings", "upload"), mapOf("theme" to theme))
+    }
+    suspend fun restoreSettings(): TvSettings = post(v1("webdav", "settings", "restore"), emptyMap<String, String>())
 
     // --- WebDAV logins (#779) ---
 
@@ -696,6 +743,7 @@ class CoreClient(
         private const val HEALTH_TIMEOUT_S = 6L
         private const val UPDATE_TIMEOUT_S = 40L
         private const val COMIC_INTERACTIVE_TIMEOUT_S = 125L
+        private const val TVBOX_PLAY_TIMEOUT_S = 100L
         private const val CLIENT_DIAG_MAX = 25
 
         private fun diagActionFor(method: String, path: String): String? = when {

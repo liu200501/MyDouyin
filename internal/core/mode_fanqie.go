@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -46,6 +48,10 @@ type fanqieMode struct {
 const (
 	fqCloudSyncCooldown = 60 * time.Second
 	fqCloudSyncTimeout  = 30 * time.Second
+	// fqDirectoryTTL keeps Core's disk directory cache aligned with adaptCacheTTL
+	// so serialized novels pick up new chapters within minutes rather than staying
+	// stuck for 24h (#1319).
+	fqDirectoryTTL = 5 * time.Minute
 )
 
 func newFanqieMode(e *env) (adapter, error) {
@@ -54,6 +60,8 @@ func newFanqieMode(e *env) (adapter, error) {
 		dir = filepath.Join(e.profileDir, "fanqie")
 	}
 	cfg := fq.DefaultConfig(dir)
+	cfg.DirectoryTTL = fqDirectoryTTL
+	cfg.Paused = func() bool { return e.hub.Paused() }
 	if dir != "" {
 		cfg.Secrets = fq.NewFileSecretStore(filepath.Join(dir, "fanqie-session.json"))
 	}
@@ -269,6 +277,9 @@ func (f *fanqieMode) Feed(ctx context.Context, q FeedQuery) (FeedPage, error) {
 			return FeedPage{Items: f.comicShelfCards(ctx), Filters: filters}, nil
 		}
 		f.syncCloudShelf(ctx, false)
+		checkCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		f.svc.CheckShelfUpdates(checkCtx)
+		cancel()
 		f.svc.EnrichShelfScores(ctx)
 		return FeedPage{Items: f.shelfCards(f.svc.ListShelf()), Filters: filters}, nil
 	case fqChRecent:
@@ -311,7 +322,7 @@ func (f *fanqieMode) Search(ctx context.Context, q, cursor string) (SearchSectio
 func (f *fanqieMode) bookCards(bs []fq.BookSummary) []MediaCard {
 	out := make([]MediaCard, 0, len(bs))
 	for _, b := range bs {
-		if b.BookID == "" || (b.SourceID != "" && b.SourceID != fq.BuiltinSourceID) {
+		if b.BookID == "" || !fqListed(b.SourceID) {
 			continue
 		}
 		status := fqStatus(b.CreationStatus, "")
@@ -338,7 +349,7 @@ func (f *fanqieMode) bookCards(bs []fq.BookSummary) []MediaCard {
 			cardExtra = extra
 		}
 		out = append(out, MediaCard{
-			Source: ModeFanqie, ID: b.BookID, Title: b.Title, Author: b.Author,
+			Source: ModeFanqie, ID: fq.BookRef(b.SourceID, b.BookID), Title: b.Title, Author: b.Author,
 			Subtitle: joinNonEmpty(" · ", b.Category, status), Score: fq.NormalizeBookScore(b.Score),
 			Cover: f.e.ImageURL(ModeFanqie, b.CoverURL), Aspect: Aspect3x4, Badge: badge,
 			TotalEpisodes: b.ChapterCount, Extra: cardExtra,
@@ -639,14 +650,17 @@ func fqBookTags(raw string) []string {
 func (f *fanqieMode) shelfCards(items []fq.ShelfItem) []MediaCard {
 	out := make([]MediaCard, 0, len(items))
 	for _, it := range items {
-		if !fqBuiltin(it.SourceID) {
+		if !fqListed(it.SourceID) {
 			continue
 		}
 		c := MediaCard{
-			Source: ModeFanqie, ID: it.BookID, Title: it.Title, Author: it.Author,
+			Source: ModeFanqie, ID: fq.BookRef(it.SourceID, it.BookID), Title: it.Title, Author: it.Author,
 			Score: fq.NormalizeBookScore(it.Score),
 			Cover: f.e.ImageURL(ModeFanqie, it.CoverURL), Aspect: Aspect3x4,
 			Episode: it.LastOrder, TotalEpisodes: it.ChapterTotal, Subtitle: "未开始",
+		}
+		if it.HasUpdate && it.InShelf {
+			c.Badge = "有更新"
 		}
 		if it.LastTitle != "" {
 			c.Subtitle = "读到 " + it.LastTitle
@@ -737,26 +751,56 @@ func (f *fanqieMode) comicShelfCards(ctx context.Context) []MediaCard {
 	return out
 }
 
-func fqBuiltin(sourceID string) bool { return sourceID == "" || sourceID == fq.BuiltinSourceID }
+// fqListed is whether books of the source show here: 番茄's own and those
+// imported from files. Their IDs are fq.BookRef's.
+func fqListed(sourceID string) bool {
+	return sourceID == "" || sourceID == fq.BuiltinSourceID || sourceID == fq.LocalSourceID
+}
 
-func (f *fanqieMode) book(ctx context.Context, id string) (fq.BookDetail, error) {
-	if b, ok := f.books.get(id); ok {
-		return b, nil
+func (f *fanqieMode) shelfItem(ref string) (fq.ShelfItem, bool) {
+	src, id := fq.ParseBookRef(ref)
+	return f.svc.GetShelfItem(src, id)
+}
+
+func (f *fanqieMode) book(ctx context.Context, id string, refresh bool) (fq.BookDetail, error) {
+	if !refresh {
+		if b, ok := f.books.get(id); ok {
+			return b, nil
+		}
 	}
-	b, err := f.svc.BookDetail(ctx, fq.BuiltinSourceID, id)
+	src, bookID := fq.ParseBookRef(id)
+	b, err := f.svc.BookDetail(ctx, src, bookID)
 	if err != nil {
+		if refresh {
+			if prev, ok := f.books.get(id); ok {
+				return prev, nil
+			}
+		}
 		return fq.BookDetail{}, err
 	}
 	f.books.put(id, *b)
 	return *b, nil
 }
 
-func (f *fanqieMode) directory(ctx context.Context, id string) (fq.Directory, error) {
-	if d, ok := f.dirs.get(id); ok {
-		return d, nil
+func (f *fanqieMode) directory(ctx context.Context, id string, refresh bool) (fq.Directory, error) {
+	if it, ok := f.shelfItem(id); ok && it.HasUpdate {
+		refresh = true
 	}
-	d, err := f.svc.Directory(ctx, fq.BuiltinSourceID, id, false)
+	if !refresh {
+		if d, ok := f.dirs.get(id); ok {
+			return d, nil
+		}
+	}
+	src, bookID := fq.ParseBookRef(id)
+	d, err := f.svc.Directory(ctx, src, bookID, refresh)
 	if err != nil {
+		if prev, ok := f.dirs.get(id); ok {
+			return prev, nil
+		}
+		if stale, ok := f.svc.StaleDirectory(src, bookID); ok {
+			f.dirs.put(id, *stale)
+			return *stale, nil
+		}
 		return fq.Directory{}, err
 	}
 	if len(d.Chapters) == 0 {
@@ -766,17 +810,51 @@ func (f *fanqieMode) directory(ctx context.Context, id string) (fq.Directory, er
 	return *d, nil
 }
 
+func fqDirectoryBehindBook(d fq.Directory, b fq.BookDetail) bool {
+	if b.ChapterCount > len(d.Chapters) || len(b.Chapters) > len(d.Chapters) {
+		return true
+	}
+	if b.LastChapterID != "" && chapterIndex(d, b.LastChapterID) < 0 {
+		return true
+	}
+	return false
+}
+
+func (f *fanqieMode) bookStatusFor(ctx context.Context, bookID string, d fq.Directory, fetchIfMissing, refreshBook bool) string {
+	if st := fqStatus(d.CreationStatus, ""); st != "" {
+		return st
+	}
+	if fetchIfMissing {
+		if b, err := f.book(ctx, bookID, refreshBook); err == nil {
+			if st := fqStatus(b.CreationStatus, b.Status); st != "" {
+				return st
+			}
+		}
+	}
+	if b, ok := f.books.get(bookID); ok {
+		if st := fqStatus(b.CreationStatus, b.Status); st != "" {
+			return st
+		}
+	}
+	return ""
+}
+
 // Detail is the book: its blurb, 加入书架, and its table of contents as the
 // one route's episodes. ResumeRouteID is set only when the book has been read,
 // and ResumeEpisodeIndex is then the chapter it was left on.
 func (f *fanqieMode) Detail(ctx context.Context, q DetailQuery) (Detail, error) {
-	b, err := f.book(ctx, q.ID)
+	b, err := f.book(ctx, q.ID, q.Refresh)
 	if err != nil {
 		return Detail{}, err
 	}
-	d, err := f.directory(ctx, q.ID)
+	d, err := f.directory(ctx, q.ID, q.Refresh)
 	if err != nil {
 		return Detail{}, err
+	}
+	if !q.Refresh && fqDirectoryBehindBook(d, b) {
+		if fresh, ferr := f.directory(ctx, q.ID, true); ferr == nil {
+			d = fresh
+		}
 	}
 	eps := make([]Episode, len(d.Chapters))
 	for i, ch := range d.Chapters {
@@ -796,8 +874,9 @@ func (f *fanqieMode) Detail(ctx context.Context, q DetailQuery) (Detail, error) 
 		Routes:     []Route{{ID: fqTOCRoute, Name: "目录", Episodes: eps}},
 		CanCollect: true,
 	}
-	if it, ok := f.svc.GetShelfItem(fq.BuiltinSourceID, q.ID); ok {
+	if it, ok := f.shelfItem(q.ID); ok {
 		det.Collected = it.InShelf
+		_ = f.svc.AcknowledgeBook(q.ID, fqStatus(b.CreationStatus, b.Status) == "已完结")
 		if det.Card.Score == "" && it.Score != "" {
 			det.Card.Score = fq.NormalizeBookScore(it.Score)
 		}
@@ -853,16 +932,23 @@ func chapterIndex(d fq.Directory, itemID string) int {
 
 // Interact's collect puts the book on the shelf or takes it off.
 func (f *fanqieMode) Interact(ctx context.Context, in Interaction) (PlayActions, error) {
+	src, bookID := fq.ParseBookRef(in.ID)
+	if in.Action == "removeRecent" {
+		if bookID == "" {
+			return PlayActions{}, errBadRequest("缺少 bookId")
+		}
+		return PlayActions{}, f.svc.RemoveRecent(src, bookID)
+	}
 	if in.Action != "collect" {
-		return PlayActions{}, ErrUnsupported("番茄小说只能加入书架")
+		return PlayActions{}, ErrUnsupported("番茄小说不支持此操作")
 	}
 	if !in.On {
-		if err := f.svc.RemoveFromShelf(fq.BuiltinSourceID, in.ID); err != nil {
+		if err := f.svc.RemoveFromShelf(src, bookID); err != nil {
 			return PlayActions{}, err
 		}
 		return PlayActions{CanCollect: true}, nil
 	}
-	b, err := f.book(ctx, in.ID)
+	b, err := f.book(ctx, in.ID, false)
 	if err != nil {
 		return PlayActions{}, err
 	}
@@ -874,12 +960,12 @@ func (f *fanqieMode) Interact(ctx context.Context, in Interaction) (PlayActions,
 
 func (f *fanqieMode) shelfMeta(b fq.BookDetail) fq.ShelfItem {
 	n := b.ChapterCount
-	if d, ok := f.dirs.get(b.BookID); ok {
+	if d, ok := f.dirs.get(fq.BookRef(b.SourceID, b.BookID)); ok {
 		n = len(d.Chapters)
 	}
 	return fq.ShelfItem{
-		BookID: b.BookID, SourceID: fq.BuiltinSourceID, Title: b.Title, Author: b.Author,
-		CoverURL: b.CoverURL, Category: b.Category, Score: fq.NormalizeBookScore(b.Score), ChapterTotal: n,
+		BookID: b.BookID, SourceID: b.SourceID, Title: b.Title, Author: b.Author,
+		CoverURL: b.CoverURL, Category: b.Category, Score: fq.NormalizeBookScore(b.Score), ChapterTotal: n, Finished: fqStatus(b.CreationStatus, b.Status) == "已完结",
 	}
 }
 
@@ -904,6 +990,9 @@ type ReadChapter struct {
 	// Images are the chapter's pictures, each in the empty paragraph at its
 	// Index (a reader plugin's illustrations and comic pages, #1104).
 	Images []ReadImage `json:"images,omitempty"`
+	// BookStatus is "已完结" or "连载中" when known so the reader only labels
+	// a genuinely completed book as "全书完" (#1319).
+	BookStatus string `json:"bookStatus,omitempty"`
 }
 
 // ReadImage is a picture of a chapter: Paragraphs[Index] is the empty
@@ -926,26 +1015,63 @@ type ReadProgress struct {
 // Chapter reads itemID of bookID; an empty itemID is where the book was
 // left, else its first chapter.
 func (f *fanqieMode) Chapter(ctx context.Context, bookID, itemID string) (ReadChapter, error) {
+	return f.ChapterWithRefresh(ctx, bookID, itemID, false)
+}
+
+// ChapterWithRefresh reads itemID of bookID, optionally bypassing cached
+// directories when refresh is true. When landing on the last cached chapter
+// of a non-completed book (or when itemID is absent from a cached TOC), it
+// refreshes the catalog from upstream so newly published chapters appear (#1319).
+func (f *fanqieMode) ChapterWithRefresh(ctx context.Context, bookID, itemID string, refresh bool) (ReadChapter, error) {
 	if bookID == "" {
 		return ReadChapter{}, errBadRequest("缺少 book")
 	}
-	d, err := f.directory(ctx, bookID)
+	refreshed := refresh
+	d, err := f.directory(ctx, bookID, refresh)
 	if err != nil {
 		return ReadChapter{}, err
 	}
 	resume := -1
-	if it, ok := f.svc.GetShelfItem(fq.BuiltinSourceID, bookID); ok && it.LastItemID != "" && (itemID == "" || itemID == it.LastItemID) {
+	if it, ok := f.shelfItem(bookID); ok && it.LastItemID != "" && (itemID == "" || itemID == it.LastItemID) {
 		itemID, resume = it.LastItemID, it.ParagraphIndex
 	}
 	i := chapterIndex(d, itemID)
 	if itemID == "" {
 		i = 0
 	}
+	if i < 0 && !refreshed {
+		if fresh, ferr := f.directory(ctx, bookID, true); ferr == nil {
+			d = fresh
+			refreshed = true
+			i = chapterIndex(d, itemID)
+		}
+	}
 	if i < 0 {
 		return ReadChapter{}, errNotFound("目录里没有这一章")
 	}
+	bookStatus := f.bookStatusFor(ctx, bookID, d, i+1 >= len(d.Chapters), false)
+	if i+1 >= len(d.Chapters) && !refreshed && bookStatus != "已完结" {
+		if fresh, ferr := f.directory(ctx, bookID, true); ferr == nil {
+			d = fresh
+			refreshed = true
+			if idx := chapterIndex(d, itemID); idx >= 0 {
+				i = idx
+			} else if itemID == "" && len(d.Chapters) > 0 {
+				i = 0
+			}
+			bookStatus = f.bookStatusFor(ctx, bookID, d, i+1 >= len(d.Chapters), true)
+		}
+	} else if refreshed {
+		if st := f.bookStatusFor(ctx, bookID, d, i+1 >= len(d.Chapters), true); st != "" {
+			bookStatus = st
+		}
+	}
 	meta := d.Chapters[i]
-	out := ReadChapter{BookID: bookID, ItemID: meta.ItemID, Title: meta.Title, Index: i, Total: len(d.Chapters), Paragraph: max(resume, 0)}
+	out := ReadChapter{
+		BookID: bookID, ItemID: meta.ItemID, Title: meta.Title,
+		Index: i, Total: len(d.Chapters), Paragraph: max(resume, 0),
+		BookStatus: bookStatus,
+	}
 	if b, ok := f.books.get(bookID); ok {
 		out.BookTitle = b.Title
 	}
@@ -955,10 +1081,12 @@ func (f *fanqieMode) Chapter(ctx context.Context, bookID, itemID string) (ReadCh
 	if i+1 < len(d.Chapters) {
 		out.NextID = d.Chapters[i+1].ItemID
 	}
-	ch, err := f.svc.Chapter(ctx, fq.BuiltinSourceID, bookID, meta.ItemID, false)
+	src, id := fq.ParseBookRef(bookID)
+	ch, err := f.svc.Chapter(ctx, src, id, meta.ItemID, false)
 	if err != nil {
 		return ReadChapter{}, err
 	}
+	_ = f.svc.AcknowledgeBook(bookID, bookStatus == "已完结")
 	out.Title = firstNonEmptyString(ch.Title, meta.Title)
 	switch {
 	case ch.Locked || len(ch.Paragraphs) == 0:
@@ -984,13 +1112,14 @@ func (f *fanqieMode) Chapter(ctx context.Context, bookID, itemID string) (ReadCh
 }
 
 // SaveProgress records the chapter and paragraph the reader is on, which
-// also puts the book in 最近在读.
+// also puts the book in 最近在读, but in 无痕模式.
 func (f *fanqieMode) SaveProgress(ctx context.Context, p ReadProgress) error {
 	if p.BookID == "" || p.ItemID == "" {
 		return errBadRequest("缺少 bookId 或 itemId")
 	}
-	item := fq.ShelfItem{BookID: p.BookID, SourceID: fq.BuiltinSourceID, ParagraphIndex: max(p.Paragraph, 0), LastItemID: p.ItemID}
-	if b, err := f.book(ctx, p.BookID); err == nil {
+	src, bookID := fq.ParseBookRef(p.BookID)
+	item := fq.ShelfItem{BookID: bookID, SourceID: src, ParagraphIndex: max(p.Paragraph, 0), LastItemID: p.ItemID}
+	if b, err := f.book(ctx, p.BookID, false); err == nil {
 		meta := f.shelfMeta(b)
 		item.Title, item.Author, item.CoverURL, item.Category, item.Score, item.ChapterTotal = meta.Title, meta.Author, meta.CoverURL, meta.Category, meta.Score, meta.ChapterTotal
 	}
@@ -1002,10 +1131,10 @@ func (f *fanqieMode) SaveProgress(ctx context.Context, p ReadProgress) error {
 	if _, err := f.svc.SetProgress(item); err != nil {
 		return err
 	}
-	if st := f.svc.AuthStatus(); st.Authenticated && !st.Expired {
+	if st := f.svc.AuthStatus(); src == fq.BuiltinSourceID && st.Authenticated && !st.Expired {
 		f.svc.UploadCloudProgressAsync(fq.CloudProgressUpload{
-			SourceID:       fq.BuiltinSourceID,
-			BookID:         p.BookID,
+			SourceID:       src,
+			BookID:         bookID,
 			BookTitle:      item.Title,
 			CoverURL:       item.CoverURL,
 			ItemID:         p.ItemID,
@@ -1023,6 +1152,51 @@ func (f *fanqieMode) SaveProgress(ctx context.Context, p ReadProgress) error {
 		Title: item.Title, Author: item.Author, Cover: item.CoverURL, WatchedAt: time.Now(),
 	})
 	return nil
+}
+
+// maxBookBytes bounds an imported book; an illustrated EPUB runs to hundreds of
+// megabytes.
+const maxBookBytes = 512 << 20
+
+// Image serves the covers of imported books.
+func (f *fanqieMode) Image(_ context.Context, raw string) ([]byte, string, bool, error) {
+	data, ok, err := f.svc.LocalCover(raw)
+	return data, "", ok, err
+}
+
+// fqImportBook is POST /api/v1/fanqie/books?name=<file name>: the body is a
+// .txt or .epub file, the answer its card on the shelf.
+func (c *Core) fqImportBook(r *http.Request) (any, error) {
+	// In the profile, for Android has no temporary directory to write.
+	if err := os.MkdirAll(c.env.profileDir, 0o700); err != nil {
+		return nil, err
+	}
+	tmp, err := os.CreateTemp(c.env.profileDir, "import-*.tmp")
+	if err != nil {
+		return nil, err
+	}
+	defer os.Remove(tmp.Name())
+	n, err := io.Copy(tmp, io.LimitReader(r.Body, maxBookBytes+1))
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return nil, errBadRequest("文件没有传完：" + err.Error())
+	}
+	if n > maxBookBytes {
+		return nil, errBadRequest("文件超过 512 MB")
+	}
+	c.profileMu.RLock()
+	defer c.profileMu.RUnlock()
+	f, err := c.fanqie()
+	if err != nil {
+		return nil, err
+	}
+	it, err := f.svc.ImportLocalBook(tmp.Name(), r.URL.Query().Get("name"))
+	if err != nil {
+		return nil, errBadRequest(err.Error())
+	}
+	return f.shelfCards([]fq.ShelfItem{it})[0], nil
 }
 
 func (c *Core) fanqie() (*fanqieMode, error) {
@@ -1043,7 +1217,8 @@ func (c *Core) fqChapter(r *http.Request) (any, error) {
 		return nil, err
 	}
 	q := r.URL.Query()
-	return f.Chapter(r.Context(), q.Get("book"), q.Get("item"))
+	refresh := q.Get("refresh") == "1" || q.Get("refresh") == "true"
+	return f.ChapterWithRefresh(r.Context(), q.Get("book"), q.Get("item"), refresh)
 }
 
 func (c *Core) fqProgress(r *http.Request) (any, error) {
@@ -1400,5 +1575,8 @@ func (c *Core) fqAudioStream(r *http.Request) (any, error) {
 	return res, nil
 }
 
-// chapterServer conformance (server.go generic chapter endpoints).
-var _ chapterServer = (*fanqieMode)(nil)
+// chapterServer & chapterRefresher conformance (server.go generic chapter endpoints).
+var (
+	_ chapterServer    = (*fanqieMode)(nil)
+	_ chapterRefresher = (*fanqieMode)(nil)
+)

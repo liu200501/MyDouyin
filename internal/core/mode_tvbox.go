@@ -32,6 +32,8 @@ const (
 	tvboxSearchSites       = 24
 	tvboxCacheTTL          = 15 * time.Minute
 	tvboxDetailCache       = 32
+	tvboxCodeWait          = 10 * time.Second // for a login list's code to come up
+	tvboxLineBudget        = 40 * time.Second // after which a play tries no further line
 
 	// Card ids are the desktop hub's siteKey::vodID. A site key with one of
 	// these prefixes is not a site: a netdisk library (the desktop's own
@@ -39,6 +41,9 @@ const (
 	tvboxRemotePrefix = "remote:"
 	tvboxLivePrefix   = "live:"
 	tvboxSearchPrefix = "search:"
+
+	// tvboxFolderPrefix and a folder card's id make the channel that lists it.
+	tvboxFolderPrefix = "folder:"
 
 	tvboxNeedCompanion = "该片源需要电脑端伴侣的安卓源引擎：在电脑上打开 MyDouyin 的客厅伴侣服务并与电视配对后再试"
 	// tvboxCompanionOffline is tvboxNeedCompanion once a desktop is paired:
@@ -48,6 +53,9 @@ const (
 	// engine could run, while the user has not turned it on.
 	codeNeedLocalT3 = "need_local_t3"
 )
+
+// tvboxScanPoll is how often a site is asked whether its code was scanned.
+var tvboxScanPoll = 3 * time.Second
 
 type tvboxMode struct {
 	base
@@ -70,6 +78,7 @@ type tvboxMode struct {
 	details  map[string]tvboxDetail
 	liveData map[string]tvboxLiveData
 	disc     map[string]tvboxDisc
+	titles   map[string]tvboxTitle   // by normalized title
 	sessions map[string]tvboxSession // by play session id, for Report
 	lives    []tvboxLive             // live playlists added on the TV
 }
@@ -117,6 +126,7 @@ func newTVBoxMode(e *env) (adapter, error) {
 		details:     map[string]tvboxDetail{},
 		liveData:    map[string]tvboxLiveData{},
 		disc:        map[string]tvboxDisc{},
+		titles:      map[string]tvboxTitle{},
 		sessions:    map[string]tvboxSession{},
 		lives:       readTVBoxLives(filepath.Join(dir, tvboxLivesFile)),
 	}
@@ -160,6 +170,7 @@ func (t *tvboxMode) Trim() {
 	t.cfg, t.cfgKey = nil, ""
 	t.homes = map[string]tvboxHome{}
 	t.details = map[string]tvboxDetail{}
+	t.titles = map[string]tvboxTitle{}
 	t.liveData = map[string]tvboxLiveData{}
 	t.disc = map[string]tvboxDisc{}
 	t.mu.Unlock()
@@ -242,6 +253,7 @@ func (t *tvboxMode) setConfig(key string, cfg *tvbox.LoadedConfig) {
 	t.cfg, t.cfgKey = cfg, key
 	t.homes = map[string]tvboxHome{}
 	t.details = map[string]tvboxDetail{}
+	t.titles = map[string]tvboxTitle{}
 	t.liveData = map[string]tvboxLiveData{}
 	t.mu.Unlock()
 }
@@ -482,13 +494,17 @@ func (t *tvboxMode) siteErr(site tvbox.Site, err error) error {
 // tvboxErr is the client's known errors in the TV's words.
 func tvboxErr(err error) error {
 	switch {
+	case unscanned(err):
+		return &Error{Status: http.StatusBadGateway, Code: "upstream", Action: ActionRetry,
+			Message: "片源要先扫码登录网盘或完成网页验证。重试时留意屏幕上弹出的二维码，在 30 秒内用对应的网盘 App 扫码；" +
+				"没有弹出二维码时，请在电脑端 MyDouyin 打开 MyTV 完成后再回来重试"}
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
 		return err
 	case errors.Is(err, tvbox.ErrUnsupportedType3):
 		return ErrNeedCompanion(tvboxNeedCompanion)
-	case errors.Is(err, tvbox.ErrNeedInteraction):
+	case errors.Is(err, tvbox.ErrSiteEmpty):
 		return &Error{Status: http.StatusBadGateway, Code: "upstream", Action: ActionRetry,
-			Message: "片源要先扫码登录网盘或完成网页验证，这台设备上暂时做不了：请在电脑端 MyDouyin 打开 MyTV，二维码会在电脑上弹出，扫码授权后回来重试"}
+			Message: "这个站点没有返回影片内容：可能已下架，或站点暂时打不开、改版了。换一个站点的同名影片试试"}
 	case errors.Is(err, tvbox.ErrNeedWebSniff):
 		return ErrUnsupported("这条线路要网页嗅探才能播放，电视端暂不支持，请换一条线路")
 	case errors.Is(err, tvbox.ErrNoPlayableURL):
@@ -540,7 +556,7 @@ func tvJoin(vals ...string) string {
 // recommendation wall's) opens by searching its title.
 func (t *tvboxMode) vodCard(v tvbox.Vod) MediaCard {
 	id := tvboxID(v.SiteKey, v.ID)
-	if v.ID == "" || v.ID == "msearchdetail" || v.ID == "no_data" {
+	if v.SearchOnly() {
 		id = tvboxID(tvboxSearchPrefix+"site", v.Title)
 	}
 	c := MediaCard{
@@ -550,7 +566,7 @@ func (t *tvboxMode) vodCard(v tvbox.Vod) MediaCard {
 		Extra: map[string]any{"siteKey": v.SiteKey, "vodId": v.ID},
 	}
 	if v.Folder {
-		c.Extra["folder"] = true
+		c.Extra["folder"], c.Badge = true, tvFirst(c.Badge, "文件夹")
 	}
 	return c
 }
@@ -613,6 +629,13 @@ func (t *tvboxMode) Channels(context.Context) ([]ChannelTab, error) {
 func (t *tvboxMode) Feed(ctx context.Context, q FeedQuery) (FeedPage, error) {
 	var p FeedPage
 	var err error
+	if id, ok := strings.CutPrefix(q.Channel, tvboxFolderPrefix); ok {
+		p, err = t.folderFeed(ctx, id, q.Cursor)
+		if err != nil {
+			return FeedPage{}, err
+		}
+		return filledPage(p), nil
+	}
 	switch q.Channel {
 	case "", "discover":
 		if q.Cursor != "" {
@@ -828,11 +851,34 @@ func (t *tvboxMode) libraryFeed(ctx context.Context, q FeedQuery) (FeedPage, err
 			}
 		}
 	}
+	err = t.listCategory(ctx, site, tid, pg, filters, &page)
+	return page, err
+}
+
+// folderFeed lists the folder card id (site::vodId) of any site, leaving 片库
+// on the one it is on.
+func (t *tvboxMode) folderFeed(ctx context.Context, id, cursor string) (FeedPage, error) {
+	siteKey, folder, err := splitTVBoxID(id, "")
+	if err != nil {
+		return FeedPage{}, err
+	}
+	site, err := t.site(ctx, siteKey)
+	if err != nil {
+		return FeedPage{}, err
+	}
+	pg, _ := strconv.Atoi(cursor)
+	var page FeedPage
+	err = t.listCategory(ctx, site, folder, max(pg, 1), nil, &page)
+	return page, err
+}
+
+// listCategory puts page pg of site's category or folder tid into page.
+func (t *tvboxMode) listCategory(ctx context.Context, site tvbox.Site, tid string, pg int, filters map[string]string, page *FeedPage) error {
 	ctx, cancel := context.WithTimeout(ctx, siteTimeout(site))
 	defer cancel()
 	res, err := t.svc.Category(ctx, site, tid, pg, filters)
 	if err != nil {
-		return FeedPage{}, t.siteErr(site, err)
+		return t.siteErr(site, err)
 	}
 	if res == nil {
 		res = &tvbox.PageResult{}
@@ -841,7 +887,7 @@ func (t *tvboxMode) libraryFeed(ctx context.Context, q FeedQuery) (FeedPage, err
 	if len(res.Items) > 0 && (res.HasMore || (res.PageCount > 0 && pg < res.PageCount)) {
 		page.HasMore, page.NextCursor = true, strconv.Itoa(pg+1)
 	}
-	return page, nil
+	return nil
 }
 
 func libraryFilters(sites []tvbox.Site, site tvbox.Site, home *tvbox.HomeResult, cat tvbox.Category) []FilterGroup {
@@ -1082,7 +1128,8 @@ func (t *tvboxMode) SearchFiltered(ctx context.Context, q, cursor string, filter
 		}
 		site := tvbox.Site{Key: h.SiteKey, Name: h.SiteName}
 		for _, c := range t.vodCards(h.Items, site) {
-			if !strings.HasPrefix(c.ID, tvboxSearchPrefix) && c.Extra["folder"] == nil {
+			if !strings.HasPrefix(c.ID, tvboxSearchPrefix) && (c.Extra["folder"] == nil || fullTVBoxClient(ctx)) {
+				c.Subtitle = tvJoin(c.Author, c.Subtitle) // which site it is from, on phones' posters too (#1411)
 				out.Items = append(out.Items, c)
 			}
 		}

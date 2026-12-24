@@ -35,6 +35,7 @@ class ContractJsonTest {
         val cfg = fixture("startCoreConfig", CoreStartConfig.serializer())
         assertEquals("android-tv-uuid", cfg.deviceId)
         assertTrue(cfg.enableRemoteWeb)
+        assertEquals(8 * 3600, cfg.utcOffsetSec)
         val reencoded = CoreJson.parseToJsonElement(CoreJson.encodeToString(CoreStartConfig.serializer(), cfg)) as JsonObject
         assertEquals(fixtures["startCoreConfig"]!!.jsonObject.keys, reencoded.keys)
 
@@ -90,6 +91,11 @@ class ContractJsonTest {
         assertNull(feed.hero)
         assertEquals(Aspect.POSTER, feed.shelves.single().aspect)
         assertEquals("全部", feed.filters.single().options.single().label)
+        assertEquals("newer-posts:sec-1#a1", feed.prevCursor)
+        assertEquals("登录后可以看全部", feed.itemsError?.message)
+        assertEquals(ErrorAction.LOGIN, feed.itemsError?.action)
+        val photo = fixture("playSession", PlaySession.serializer()).photos.single()
+        assertEquals(1080 to 1440, photo.width to photo.height)
 
         val detail = fixture("detail", Detail.serializer())
         assertEquals("BV1xx411c7mD", detail.card!!.id)
@@ -114,6 +120,7 @@ class ContractJsonTest {
         assertEquals("30280", req.audioQuality)
         val session = fixture("playSession", PlaySession.serializer())
         assertEquals("12345", session.authorId)
+        assertEquals("2026-12-13" to "广东", session.pubTime to session.ipLabel)
         assertEquals(req.audioQuality, session.audioQualities.single { it.active }.id)
         assertEquals(req.audioTrack, session.audioTracks.single { it.active }.id)
         assertEquals(listOf("ja.3", "en.4"), session.audioTracks.map { it.id })
@@ -144,6 +151,8 @@ class ContractJsonTest {
         val interact = fixture("interaction", InteractRequest.serializer())
         assertEquals(InteractAction.LIKE, interact.action)
         assertTrue(interact.on)
+        val remove = fixture("fanqieRemoveRecent", InteractRequest.serializer())
+        assertEquals(InteractRequest(Mode.FANQIE, "7200000000000000001", InteractAction.REMOVE_RECENT), remove)
 
         val comments = fixture("commentPage", CommentPage.serializer())
         val comment: Comment = comments.items.single()
@@ -369,6 +378,10 @@ class ContractJsonTest {
     @Test
     fun eventsAndBridgeFrames() {
         assertEquals(CoreEvent.RemoteSearch("三体", "all"), CoreEvent.parse(raw("eventRemoteSearch")))
+        assertEquals(
+            CoreEvent.TvboxQr("data:image/png;base64,iVBORw0KGgo=", "网盘源需使用夸克APP扫码登录"),
+            CoreEvent.parse(raw("eventTVBoxQR")),
+        )
         val req = fixture("bridgeRequest", BridgeRequest.serializer())
         assertEquals("webview.eval", req.method)
         val evalParams = CoreJson.decodeFromJsonElement(WebEvalParams.serializer(), req.params)
@@ -449,12 +462,20 @@ class ContractJsonTest {
         assertEquals(0, CoreJson.decodeFromString(TvSettings.serializer(), "{}").danmakuLines)
         assertEquals(listOf("picks"), s.hiddenDouyinChannels)
         assertEquals(listOf(0), s.hiddenDouyinPickTabs)
+        assertEquals(listOf(BlockedAuthor("sec-ad", "9", "官方号")), s.douyinFilter.blockedAuthors)
+        assertTrue(s.skipAds && s.douyinFilter.skipCommerce && s.douyinFilter.adsInPicks)
+        assertEquals(listOf("广告"), s.douyinFilter.keywords)
+        assertFalse(CoreJson.decodeFromString(TvSettings.serializer(), "{}").skipAds)
         assertEquals(listOf(0, 100000), s.douyinPickTabs.map { it.pickId })
+        assertEquals("wget.la", s.releaseSource)
+        assertEquals(listOf("github.com", "wget.la"), s.releaseSources)
         assertTrue(s.hideDouyinHot)
         assertTrue(s.hideTvboxDisk)
         assertEquals("1080P", s.preferredQuality)
         assertEquals("flac", s.biliAudioQuality)
         assertEquals(1440, s.youtubeQuality)
+        assertFalse(s.youtubeSignedPlay)
+        assertTrue(CoreJson.decodeFromString(TvSettings.serializer(), "{}").youtubeSignedPlay)
         assertEquals(2.5f, s.defaultSpeed)
         assertEquals(listOf(Mode.TIKTOK), s.hiddenModes)
         assertTrue(s.newModesDisabled)
@@ -1052,5 +1073,37 @@ class ContractJsonTest {
 
         val ev = CoreEvent.parse("""{"type":"plugin.settings_updated","payload":{"mode":"emby","reload":true}}""")
         assertEquals(CoreEvent.PluginSettingsUpdated(Mode.of("emby"), reload = true), ev)
+    }
+
+    @Test
+    fun douyinShareContract() {
+        val friendsResp: DouyinShareFriends = fixture("douyinShareFriends", DouyinShareFriends.serializer())
+        assertEquals(2, friendsResp.friends.size)
+        val friend: DouyinShareFriend = friendsResp.friends[0]
+        assertEquals("sec-alice", friend.id)
+        assertEquals("1001", friend.uid)
+        assertEquals("阿明", friend.name)
+        assertEquals("小明同学", friend.nickname)
+        assertFalse(friend.group)
+        assertEquals("u|sec-alice", friend.cacheKey)
+        val group: DouyinShareFriend = friendsResp.friends[1]
+        assertEquals("558899", group.id)
+        assertEquals("家人群", group.name)
+        assertTrue(group.group)
+        assertEquals("g|558899", group.cacheKey)
+
+        val shareReq: DouyinShareRequest = fixture("douyinShareRequest", DouyinShareRequest.serializer())
+        assertEquals("7345678901234567890", shareReq.videoId)
+        assertEquals("sec-alice", shareReq.targetId)
+        assertEquals("阿明", shareReq.name)
+        assertEquals("https://p3.douyinpic.com/aweme-avatar/a1.jpg", shareReq.avatar)
+        assertEquals("快看这个视频", shareReq.note)
+        assertFalse(shareReq.group)
+
+        val shareRes: DouyinShareResult = fixture("douyinShareResult", DouyinShareResult.serializer())
+        assertTrue(shareRes.ok)
+        assertFalse(shareRes.unconfirmed)
+        assertEquals("", shareRes.noteError)
+        assertEquals("", shareRes.message)
     }
 }

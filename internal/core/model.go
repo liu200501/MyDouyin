@@ -132,6 +132,12 @@ type FeedPage struct {
 	Filters    []FilterGroup `json:"filters"`
 	NextCursor string        `json:"nextCursor"`
 	HasMore    bool          `json:"hasMore"`
+	// PrevCursor reads the items before Items, in a list opened part way down:
+	// 抖音's author:<id> with the filter at=<video id> (#1390). "" at the top.
+	PrevCursor string `json:"prevCursor,omitempty"`
+	// ItemsError is why Items did not come when the Hero did: 抖音's author:<id>.
+	// Empty Items without it are all there are.
+	ItemsError *Error `json:"itemsError,omitempty"`
 }
 
 type Episode struct {
@@ -142,7 +148,7 @@ type Episode struct {
 	DurationSec int            `json:"durationSec"`
 	URL         string         `json:"url"`
 	Extra       map[string]any `json:"extra"`
-	// Watched marks an episode played through (#773); only 红果 sets it.
+	// Watched marks an episode played through (#773): 红果's and a plugin's (#1432).
 	Watched bool `json:"watched,omitempty"`
 }
 
@@ -169,6 +175,18 @@ type Detail struct {
 	Collected          bool           `json:"collected"`
 	CanFollow          bool           `json:"canFollow"`
 	Followed           bool           `json:"followed"`
+	// Sources are the sites that have the title, when a card names a title
+	// several of MyTV's sites have (#1411); Notice says why none of them opened.
+	Sources []MediaSource `json:"sources,omitempty"`
+	Notice  string        `json:"notice,omitempty"`
+}
+
+// MediaSource is a title on one site. Its ID is a card id: Detail opens it.
+type MediaSource struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Note   string `json:"note,omitempty"`
+	Active bool   `json:"active"`
 }
 
 type Comment struct {
@@ -341,9 +359,12 @@ type PlaySession struct {
 	Subtitle            string            `json:"subtitle"`
 	Author              string            `json:"author"`
 	AuthorID            string            `json:"authorId,omitempty"`
+	AuthorToken         string            `json:"authorToken,omitempty"` // a plugin's site asks for it to open the author's page
 	AuthorAvatar        string            `json:"authorAvatar,omitempty"`
 	Cover               string            `json:"cover"`
 	Description         string            `json:"description,omitempty"` // the uploader's description (Bili videos)
+	PubTime             string            `json:"pubTime,omitempty"`     // the day a short video was posted, as 2026-12-13
+	IPLabel             string            `json:"ipLabel,omitempty"`     // the region it was posted from, as 广东, where the site names one
 	IsLive              bool              `json:"isLive"`
 	IsVertical          bool              `json:"isVertical"`
 	AspectRatio         float64           `json:"aspectRatio"`
@@ -379,6 +400,16 @@ type PlaySession struct {
 	// season of how many, and its score; its 追剧 count and state are
 	// Actions.FavoriteCount and Actions.Collected (#1122).
 	Drama *DramaInfo `json:"drama,omitempty"`
+	// Photos are a 图文 post's pictures, for a client that shows them
+	// (photosHeader); StreamURL is then the music under them (#1388).
+	Photos []SessionPhoto `json:"photos,omitempty"`
+}
+
+// SessionPhoto is one picture of a 图文 post, its size 0 where unknown.
+type SessionPhoto struct {
+	URL    string `json:"url"`
+	Width  int    `json:"width"`
+	Height int    `json:"height"`
 }
 
 // DramaInfo is a drama's place among its seasons, SeasonCount 0 for one of

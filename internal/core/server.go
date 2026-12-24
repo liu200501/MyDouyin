@@ -22,6 +22,7 @@ import (
 	"douyin/internal/hub"
 	"douyin/internal/netproxy"
 	"douyin/internal/plugin"
+	"douyin/internal/yt"
 )
 
 const version = "tvcore-1"
@@ -90,6 +91,7 @@ func (c *Core) routes() http.Handler {
 	mode("GET /api/v1/danmaku", c.danmaku)
 	mode("GET /api/v1/seek-preview", c.seekPreview)
 	mux.HandleFunc("GET /api/v1/subtitle", c.subtitle)
+	mux.HandleFunc("GET /api/v1/silence", serveSilence)
 	mux.HandleFunc("GET /api/v1/danmaku/ws", c.liveDanmaku)
 	mode("POST /api/v1/live/comment", c.liveComment)
 	mode("POST /api/v1/live/follows", c.liveFollow)
@@ -102,6 +104,9 @@ func (c *Core) routes() http.Handler {
 	h("DELETE /api/v1/downloads/{jobId}", c.deleteDownload)
 	mux.HandleFunc("GET /api/v1/downloads/{jobId}/file", c.downloadFile)
 	mux.HandleFunc("GET /api/v1/downloads/{jobId}/hls/{path...}", c.downloadHLS)
+	mode("GET /api/v1/hub/bookmarks", c.bookmarks)
+	mode("PUT /api/v1/hub/bookmarks", c.bookmarks)
+	mode("DELETE /api/v1/hub/bookmarks", c.bookmarks)
 	mode("GET /api/v1/hub/history", c.history)
 	mode("DELETE /api/v1/hub/history", c.deleteHistory)
 	mode("GET /api/v1/tvbox/sources", c.tvSources)
@@ -136,6 +141,7 @@ func (c *Core) routes() http.Handler {
 	mode("GET /api/v1/modes/{mode}/comic/prompts", c.comicPrompts)
 	mode("POST /api/v1/modes/{mode}/comic/prompts/{id}", c.comicRespondPrompt)
 	mode("POST /api/v1/fanqie/progress", c.fqProgress)
+	h("POST /api/v1/fanqie/books", c.fqImportBook) // takes the lock itself, once the file is in
 	mode("GET /api/v1/fanqie/audio/tones", c.fqAudioTones)
 	mode("GET /api/v1/fanqie/audio/play", c.fqAudioPlay)
 	mode("POST /api/v1/fanqie/audio/stream", c.fqAudioStream)
@@ -145,6 +151,11 @@ func (c *Core) routes() http.Handler {
 	mode("POST /api/v1/hongguo/backup", c.hgImportBackup)
 	mode("GET /api/v1/douyin/dms", c.dyDMInbox)
 	mode("GET /api/v1/douyin/dms/{id}", c.dyDMThread)
+	mode("POST /api/v1/douyin/dms/{id}", c.dyDMSend)
+	mode("GET /api/v1/douyin/share/friends", c.dyShareFriends)
+	mode("POST /api/v1/douyin/share", c.dyShareToFriend)
+	mux.HandleFunc("GET /api/v1/douyin/dms/video/{id}", c.dyDMVideo)
+	mux.HandleFunc("GET /api/v1/douyin/dms/picture/{id}", c.dyDMPicture)
 	mode("GET /api/v1/auth/status", c.authStatus)
 	mode("POST /api/v1/auth/{mode}/qr/start", c.qrStart)
 	mode("GET /api/v1/auth/{mode}/qr/poll", c.qrPoll)
@@ -164,6 +175,12 @@ func (c *Core) routes() http.Handler {
 	h("POST /api/v1/companion/sync", c.compSync)
 	h("POST /api/v1/companion/activate", c.compActivate)
 	h("DELETE /api/v1/companion/saved/{id}", c.compRemoveSaved)
+	mode("POST /api/v1/backup/settings/export", c.exportSettings)
+	mode("POST /api/v1/backup/settings/import", c.importSettings)
+	mode("POST /api/v1/backup/sessions/export", c.exportSessions)
+	h("POST /api/v1/backup/sessions/import", c.importSessions)
+	h("POST /api/v1/webdav/settings/upload", c.webdavSettingsUpload)
+	h("POST /api/v1/webdav/settings/restore", c.webdavSettingsRestore)
 	h("GET /api/v1/webdav", c.getWebDAV)
 	h("PUT /api/v1/webdav", c.putWebDAV)
 	h("POST /api/v1/webdav/test", c.webdavTest)
@@ -184,9 +201,24 @@ func (c *Core) auth(next http.Handler) http.Handler {
 	})
 }
 
+// photosHeader, sent as "1", says that the client shows 图文 posts: lists then
+// carry them and a play gives their pictures. A TV, the web client and apps
+// older than this send none, and get neither (#1388).
+const photosHeader = "X-MyDouyin-Photos"
+
+type photosKey struct{}
+
+func showsPhotos(ctx context.Context) bool { return ctx.Value(photosKey{}) != nil }
+
 // handle adapts a handler that returns a value or an error.
 func (c *Core) handle(fn endpoint) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get(photosHeader) == "1" {
+			r = r.WithContext(context.WithValue(r.Context(), photosKey{}, true))
+		}
+		if r.Header.Get(tvboxHeader) == "1" {
+			r = r.WithContext(context.WithValue(r.Context(), tvboxClientKey{}, true))
+		}
 		v, err := fn(r)
 		if err != nil {
 			e := asError(err)
@@ -298,14 +330,48 @@ func (c *Core) channels(r *http.Request) (any, error) {
 }
 
 func (c *Core) feed(r *http.Request) (any, error) {
-	_, a, err := c.pathMode(r)
+	m, a, err := c.pathMode(r)
 	if err != nil {
 		return nil, err
 	}
 	q := r.URL.Query()
 	filter, _ := url.ParseQuery(q.Get("filter"))
-	return a.Feed(r.Context(), FeedQuery{Channel: q.Get("channel"), Cursor: q.Get("cursor"), Filter: filter})
+	fq := FeedQuery{Channel: q.Get("channel"), Cursor: q.Get("cursor"), Filter: filter}
+	incognito := c.env.hub.Paused()
+	isHistory := historyChannels[string(m)+"/"+fq.Channel] || m == ModeHongguo && fq.Channel == "track" && filter.Get("track") == "recent"
+	if incognito && isHistory {
+		return FeedPage{Items: []MediaCard{}}, nil
+	}
+	p, err := a.Feed(r.Context(), fq)
+	account := ""
+	if ho, ok := a.(historyOwner); ok {
+		account = ho.HistoryAccount()
+	}
+	if isHistory {
+		p.Items = c.hidden.visibleCards(p.Items, c.env.hub, account)
+	}
+	if len(p.Shelves) > 0 {
+		var shown []Shelf
+		for _, sh := range p.Shelves {
+			if historyShelves[sh.ID] {
+				if incognito {
+					continue
+				}
+				sh.Items = c.hidden.visibleCards(sh.Items, c.env.hub, account)
+			}
+			shown = append(shown, sh)
+		}
+		p.Shelves = shown
+	}
+	return p, err
 }
+
+// historyChannels and historyShelves list what was watched, by the sites' and
+// the modes' own records. 无痕模式 hides them with the hub's (#1151).
+var (
+	historyChannels = map[string]bool{"douyin/history": true, "fanqie/" + fqChRecent: true}
+	historyShelves  = map[string]bool{"history": true, yt.BrowseHistory: true, "resume": true} // resume is Emby's 继续观看
+)
 
 func (c *Core) detail(r *http.Request) (any, error) {
 	m, a, err := c.pathMode(r)
@@ -313,7 +379,12 @@ func (c *Core) detail(r *http.Request) (any, error) {
 		return nil, err
 	}
 	q := r.URL.Query()
-	dq := DetailQuery{ID: q.Get("id"), SiteKey: q.Get("siteKey"), EpisodesOnly: q.Get("episodesOnly") == "1"}
+	dq := DetailQuery{
+		ID:           q.Get("id"),
+		SiteKey:      q.Get("siteKey"),
+		EpisodesOnly: q.Get("episodesOnly") == "1",
+		Refresh:      q.Get("refresh") == "1" || q.Get("refresh") == "true",
+	}
 	if dq.ID == "" {
 		return nil, errBadRequest("缺少 id")
 	}
@@ -335,6 +406,12 @@ func (c *Core) detail(r *http.Request) (any, error) {
 type chapterServer interface {
 	Chapter(ctx context.Context, bookID, itemID string) (ReadChapter, error)
 	SaveProgress(ctx context.Context, p ReadProgress) error
+}
+
+// chapterRefresher is optionally implemented by chapterServer adapters that
+// support forcing a live catalog refresh on chapter reads (?refresh=1).
+type chapterRefresher interface {
+	ChapterWithRefresh(ctx context.Context, bookID, itemID string, refresh bool) (ReadChapter, error)
 }
 
 // legacyWeReadChapter serves the pre-plugin /api/v1/weread/chapter route by
@@ -364,6 +441,11 @@ func (c *Core) modeChapter(r *http.Request) (any, error) {
 		return nil, ErrUnsupported("该模式不支持章节阅读")
 	}
 	q := r.URL.Query()
+	if q.Get("refresh") == "1" || q.Get("refresh") == "true" {
+		if cr, ok := a.(chapterRefresher); ok {
+			return cr.ChapterWithRefresh(r.Context(), q.Get("book"), q.Get("item"), true)
+		}
+	}
 	return cs.Chapter(r.Context(), q.Get("book"), q.Get("item"))
 }
 
@@ -799,19 +881,41 @@ func (c *Core) progress(r *http.Request) (any, error) {
 		it.TotalEpisodes = p.Card.TotalEpisodes
 		loadedAdapter = nil // Already recorded locally and queued for upload.
 	}
-	c.env.hub.Record(it)
+	// The hub's history is shared with TVs and older apps, which could not open a 图文 post.
+	if d, ok := loadedAdapter.(*dyMode); !ok || !d.isPhotos(p.ID) {
+		c.env.hub.Record(it)
+	}
 	if loadedAdapter != nil {
-		go func(a adapter) {
-			defer c.profileMu.RUnlock()
-			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-			defer cancel()
-			_ = a.Report(ctx, p)
-		}(loadedAdapter)
+		c.reportInOrder(loadedAdapter, p)
 	} else {
 		c.profileMu.RUnlock()
 	}
 	c.comp.historyChanged()
 	return map[string]bool{"ok": true}, nil
+}
+
+// reportInOrder hands p to a in the background, after the mode's reports
+// before it. It releases the profileMu read lock the caller holds. The 15 s
+// count from now, so a stuck site holds the lock no longer than one report's.
+func (c *Core) reportInOrder(a adapter, p ProgressReport) {
+	done := make(chan struct{})
+	c.reportMu.Lock()
+	prev := c.reportTail[p.Source]
+	if c.reportTail == nil {
+		c.reportTail = map[Mode]<-chan struct{}{}
+	}
+	c.reportTail[p.Source] = done
+	c.reportMu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	go func() {
+		defer c.profileMu.RUnlock()
+		defer close(done)
+		defer cancel()
+		if prev != nil {
+			<-prev
+		}
+		_ = a.Report(ctx, p)
+	}()
 }
 
 // rawCover undoes ImageURL, so the hub keeps the site's own address.
@@ -1058,6 +1162,10 @@ func (c *Core) itemCard(it hub.Item) MediaCard {
 		if it.Episode > 0 {
 			card.Subtitle = "读到第 " + strconv.Itoa(it.Episode) + " 章"
 		}
+	case "radio":
+		card.IsLive, card.Aspect = true, Aspect1x1
+		card.Extra["contentKind"] = "radio"
+		card.Episode, card.ProgressSec, card.DurationSec = 0, 0, 0
 	case ModeXimalaya:
 		card.Aspect = Aspect3x4
 		if it.Episode > 0 {
@@ -1070,7 +1178,10 @@ func (c *Core) itemCard(it hub.Item) MediaCard {
 			} else {
 				card.Aspect = Aspect2x3
 			}
-			if it.Episode > 0 {
+			if e, ok := plugin.ParseEpisodeRef(it.EpisodeTitle); ok && e.Season != plugin.NoSeason {
+				card.Subtitle = "看到" + e.String()
+				card.Extra["episodeLabel"] = e.Unnamed()
+			} else if it.Episode > 0 && it.ContentKind != "movie" {
 				card.Subtitle = "看到第 " + strconv.Itoa(it.Episode) + " 集"
 			}
 		}
@@ -1095,7 +1206,8 @@ func (c *Core) deleteHistory(r *http.Request) (any, error) {
 		}
 		c.env.hub.Clear(hubSource(m))
 	default:
-		c.hidden.hide(hub.Item{Source: hub.Source(src), ID: id}.Key())
+		key := hub.Item{Source: hub.Source(src), ID: id}.Key()
+		c.hidden.hide(key)
 		if m, ok := c.parseMode(src); ok {
 			var a adapter
 			if l := c.lazyModeOf(m); l != nil {
@@ -1103,6 +1215,11 @@ func (c *Core) deleteHistory(r *http.Request) (any, error) {
 			}
 			if a == nil && m == ModeHongguo {
 				a, _ = c.modeLocked(m)
+			}
+			if ho, ok := a.(historyOwner); ok {
+				if account := ho.HistoryAccount(); account != "" {
+					c.hidden.hide(accountKey(key, account))
+				}
 			}
 			if hr, ok := a.(historyRemover); ok {
 				_ = hr.RemoveHistory(id)
@@ -1277,10 +1394,15 @@ func (c *Core) changeAccount(r *http.Request, change func(accountSwitcher, conte
 type settingsResponse struct {
 	Settings
 	DouyinPickTabs []FilterOption `json:"douyinPickTabs"`
+	ReleaseSources []string       `json:"releaseSources"`
+}
+
+func newSettingsResponse(s Settings) settingsResponse {
+	return settingsResponse{s, dyPicksFilter(dy.Tabs).Options, netproxy.ReleaseSources()}
 }
 
 func (c *Core) getSettings(*http.Request) (any, error) {
-	return settingsResponse{c.env.settings.Get(), dyPicksFilter(dy.Tabs).Options}, nil
+	return newSettingsResponse(c.env.settings.Get()), nil
 }
 
 func (c *Core) putSettings(r *http.Request) (any, error) {
@@ -1289,7 +1411,7 @@ func (c *Core) putSettings(r *http.Request) (any, error) {
 		return nil, err
 	}
 	s, err := c.applySettings(raw)
-	return settingsResponse{s, dyPicksFilter(dy.Tabs).Options}, err
+	return newSettingsResponse(s), err
 }
 
 // applySettings patches the settings and hands a changed proxy to the
@@ -1309,6 +1431,7 @@ func (c *Core) applySettings(patch []byte) (Settings, error) {
 		return cur, err
 	}
 	c.env.hub.SetPaused(cur.Incognito)
+	netproxy.SetReleaseSource(cur.ReleaseSource)
 	if old.ProxyURL != cur.ProxyURL {
 		c.syncWebProxy(cur.ProxyURL, true, true)
 		if c.plugins != nil {
@@ -1352,5 +1475,6 @@ func (c *Core) nativeProxy(r *http.Request) (any, error) {
 	if err := netproxy.SetRuntimeSystemProxy(body.ProxyURL); err != nil {
 		return nil, errBadRequest(err.Error())
 	}
+	c.plugins.NetworkChanged()
 	return map[string]bool{"ok": true}, nil
 }

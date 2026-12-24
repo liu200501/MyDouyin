@@ -5,6 +5,7 @@ import android.app.PendingIntent
 import android.content.ActivityNotFoundException
 import android.content.BroadcastReceiver
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInstaller
@@ -112,17 +113,24 @@ internal fun validateApkArchive(
     else -> null
 }
 
-internal fun installEventFromStatus(status: Int, statusMessage: String?): ApkInstallEvent = when (status) {
-    PackageInstaller.STATUS_PENDING_USER_ACTION -> ApkInstallEvent.PendingUserAction
-    PackageInstaller.STATUS_SUCCESS -> ApkInstallEvent.Succeeded
-    PackageInstaller.STATUS_FAILURE_ABORTED -> ApkInstallEvent.Aborted
-    PackageInstaller.STATUS_FAILURE_STORAGE -> ApkInstallEvent.Failed("存储空间不足，无法安装更新")
-    PackageInstaller.STATUS_FAILURE_INCOMPATIBLE -> ApkInstallEvent.Failed("安装包与当前设备不兼容")
-    PackageInstaller.STATUS_FAILURE_CONFLICT -> ApkInstallEvent.Failed("与已安装应用签名冲突，请卸载后手动安装")
-    PackageInstaller.STATUS_FAILURE_INVALID -> ApkInstallEvent.Failed(withDetail("安装包无效或解析失败", statusMessage))
-    PackageInstaller.STATUS_FAILURE_BLOCKED -> ApkInstallEvent.Failed(withDetail("系统禁止安装此更新", statusMessage))
-    else -> ApkInstallEvent.Failed(withDetail("安装失败", statusMessage))
+internal fun installEventFromStatus(status: Int, statusMessage: String?): ApkInstallEvent {
+    val reason = when (status) {
+        PackageInstaller.STATUS_PENDING_USER_ACTION -> return ApkInstallEvent.PendingUserAction
+        PackageInstaller.STATUS_SUCCESS -> return ApkInstallEvent.Succeeded
+        PackageInstaller.STATUS_FAILURE_ABORTED -> return ApkInstallEvent.Aborted
+        PackageInstaller.STATUS_FAILURE_STORAGE -> "存储空间不足，无法安装更新"
+        PackageInstaller.STATUS_FAILURE_INCOMPATIBLE -> "安装包与当前设备不兼容"
+        PackageInstaller.STATUS_FAILURE_CONFLICT -> "与已安装应用签名冲突，请卸载后手动安装"
+        PackageInstaller.STATUS_FAILURE_INVALID -> "安装包无效或解析失败"
+        PackageInstaller.STATUS_FAILURE_BLOCKED -> "系统禁止安装此更新"
+        else -> "安装失败"
+    }
+    return ApkInstallEvent.Failed(withDetail(reason, statusDetail(status, statusMessage)))
 }
+
+/** What the system answered, as in STATUS=7 · INSTALL_FAILED_NO_MATCHING_ABIS (#1200). */
+private fun statusDetail(status: Int, statusMessage: String?): String =
+    listOfNotNull("STATUS=$status", statusMessage?.trim()?.ifEmpty { null }).joinToString(" · ")
 
 internal fun isUnpromptedSessionRejection(status: Int, sessionConfirmed: Boolean): Boolean =
     !sessionConfirmed && (
@@ -138,9 +146,12 @@ internal fun applyInstallEvent(current: UpdateUi, event: ApkInstallEvent): Pair<
         ApkInstallEvent.PendingUserAction -> current.copy(installing = false) to null
         ApkInstallEvent.Succeeded -> current.copy(installing = false) to "更新安装完成"
         ApkInstallEvent.Aborted -> current.copy(installing = false) to "已取消安装"
-        is ApkInstallEvent.Failed -> UpdateUi.Failed(event.message, current.update) to null
+        is ApkInstallEvent.Failed -> installFailed(current.update, event.message) to null
     }
 }
+
+/** Every failed install names its APK: a report has to tell which one the system refused (#1200). */
+internal fun installFailed(update: TvUpdate, message: String) = UpdateUi.Failed("${update.asset}：$message", update)
 
 private fun withDetail(prefix: String, detail: String?): String {
     val clean = detail?.trim().orEmpty()
@@ -171,9 +182,15 @@ internal fun readableByOthers(cacheDir: File, apk: File) {
  * creation or commit throws, or if the committed session never answers (#975).
  */
 object ApkInstall {
-    private const val TAG = "ApkInstall"
+    internal const val TAG = "ApkInstall"
+    internal const val APK_MIME_TYPE = "application/vnd.android.package-archive"
     internal const val ACTION_INSTALL_RESULT = "dev.margbug.mydouyin.tv.action.INSTALL_RESULT"
     internal const val EXTRA_APK_PATH = "apk_path"
+    private val MIUI_INSTALLER_PACKAGES = setOf(
+        "com.miui.packageinstaller",
+        "com.miui.global.packageinstaller",
+    )
+    private val XIAOMI_BRANDS = setOf("xiaomi", "redmi", "poco")
 
     /**
      * How long a committed session may stay silent before ACTION_VIEW takes over. VIDDA's Android 11
@@ -250,7 +267,10 @@ object ApkInstall {
         foregroundActivity = (activity as? Activity)?.let(::WeakReference)
         val intent = deferredLaunch ?: return
         deferredLaunch = null
-        runCatching { activity.startActivity(intent) }.onFailure { Log.w(TAG, "deferred installer screen failed", it) }
+        runCatching { activity.startActivity(intent) }.onFailure {
+            Log.w(TAG, "deferred installer screen failed", it)
+            emitEvent(ApkInstallEvent.Failed(launchErrorMessage(it)))
+        }
     }
 
     private fun launchContext(fallback: Context): Context {
@@ -276,6 +296,90 @@ object ApkInstall {
         launchContext(context).startActivity(intent)
     }
 
+    private fun readSystemProperty(key: String): String = runCatching {
+        val cls = Class.forName("android.os.SystemProperties")
+        val getter = cls.getMethod("get", String::class.java, String::class.java)
+        (getter.invoke(null, key, "") as? String).orEmpty().trim()
+    }.getOrDefault("")
+
+    private fun isMiuiOrHyperOs(): Boolean =
+        readSystemProperty("ro.miui.ui.version.name").isNotEmpty() ||
+            readSystemProperty("ro.miui.ui.version.code").isNotEmpty() ||
+            readSystemProperty("ro.mi.os.version.name").isNotEmpty()
+
+    private fun isXiaomiDevice(manufacturer: String, brand: String): Boolean =
+        manufacturer.trim().lowercase() in XIAOMI_BRANDS ||
+            brand.trim().lowercase() in XIAOMI_BRANDS
+
+    private fun isPackageInstalledAndEnabled(context: Context, packageName: String): Boolean = runCatching {
+        val pm = context.packageManager
+        val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(0))
+        } else {
+            @Suppress("DEPRECATION")
+            pm.getPackageInfo(packageName, 0)
+        }
+        info.applicationInfo?.enabled != false
+    }.getOrDefault(false)
+
+    private fun queryActivityPackages(context: Context, intent: Intent, flags: Int): List<String> = runCatching {
+        val pm = context.packageManager
+        val resolved = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.queryIntentActivities(intent, PackageManager.ResolveInfoFlags.of(flags.toLong()))
+        } else {
+            @Suppress("DEPRECATION")
+            pm.queryIntentActivities(intent, flags)
+        }
+        resolved.mapNotNull { it.activityInfo?.packageName }.distinct()
+    }.getOrDefault(emptyList())
+
+    private fun resolveInstallerPackages(context: Context, intent: Intent): List<String> {
+        val packages = LinkedHashSet<String>()
+        packages += queryActivityPackages(context, intent, PackageManager.MATCH_DEFAULT_ONLY)
+        if (packages.isEmpty()) {
+            packages += queryActivityPackages(context, intent, 0)
+        }
+        if (packages.isEmpty()) {
+            val mimeOnly = Intent(Intent.ACTION_VIEW).setType(APK_MIME_TYPE)
+            packages += queryActivityPackages(context, mimeOnly, PackageManager.MATCH_DEFAULT_ONLY)
+        }
+        for (miuiPkg in MIUI_INSTALLER_PACKAGES) {
+            if (isPackageInstalledAndEnabled(context, miuiPkg)) {
+                packages += miuiPkg
+            }
+        }
+        return packages.toList()
+    }
+
+    private fun hasMiuiPackageInstaller(context: Context): Boolean {
+        val probe = Intent(Intent.ACTION_VIEW).setDataAndType(
+            Uri.parse("content://${context.packageName}.update/probe.apk"),
+            APK_MIME_TYPE,
+        )
+        return resolveInstallerPackages(context, probe).any { it in MIUI_INSTALLER_PACKAGES }
+    }
+
+    /**
+     * Xiaomi MIUI / HyperOS's customized `com.miui.packageinstaller` breaks third-party
+     * `PackageInstaller.Session` confirmation intents (`CONFIRM_INSTALL`) when MIUI optimization
+     * is enabled: its confirmation trampoline flashes briefly and exits silently without installing
+     * or emitting a retryable error (#1320). On Android 7+ (API 24+, where FileProvider content://
+     * URIs work), launch MIUI/HyperOS directly through ACTION_VIEW + FileProvider + ClipData +
+     * explicit URI read grants instead of committing a session first; API 22/23 legacy builds and
+     * non-MIUI devices keep the PackageInstaller.Session primary path (#410).
+     */
+    internal fun prefersActionViewInstall(
+        context: Context,
+        sdkInt: Int = Build.VERSION.SDK_INT,
+        manufacturer: String = Build.MANUFACTURER.orEmpty(),
+        brand: String = Build.BRAND.orEmpty(),
+    ): Boolean {
+        if (sdkInt < Build.VERSION_CODES.N) return false
+        if (hasMiuiPackageInstaller(context)) return true
+        if (isMiuiOrHyperOs()) return true
+        return sdkInt >= Build.VERSION_CODES.Q && isXiaomiDevice(manufacturer, brand)
+    }
+
     fun start(context: Context, apk: File): ApkInstallResult {
         val archiveErr = validateApkArchive(
             fileExists = apk.isFile,
@@ -285,6 +389,21 @@ object ApkInstall {
         )
         if (archiveErr != null) {
             return ApkInstallResult.Failed(archiveErr)
+        }
+        if (prefersActionViewInstall(context)) {
+            val viewResult = startViaActionView(context, apk)
+            if (viewResult !is ApkInstallResult.Failed) {
+                return viewResult
+            }
+            Log.w(TAG, "ACTION_VIEW install failed on MIUI/Xiaomi (${viewResult.message}), falling back to PackageInstaller.Session")
+            return try {
+                val sessionId = installViaSession(context, apk)
+                main.postDelayed({ fallBackIfUnanswered(context, sessionId, apk) }, COMMIT_ANSWER_TIMEOUT_MS)
+                ApkInstallResult.SessionCommitted
+            } catch (t: Throwable) {
+                Log.w(TAG, "PackageInstaller.Session fallback also failed", t)
+                viewResult
+            }
         }
         return try {
             val sessionId = installViaSession(context, apk)
@@ -431,56 +550,59 @@ object ApkInstall {
     }
 
     private fun grantReadPermissionToInstallers(context: Context, intent: Intent, uri: Uri) {
-        val pm = context.packageManager
-        val resolved = runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                pm.queryIntentActivities(
-                    intent,
-                    PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY.toLong()),
-                )
-            } else {
-                @Suppress("DEPRECATION")
-                pm.queryIntentActivities(intent, PackageManager.MATCH_DEFAULT_ONLY)
+        resolveInstallerPackages(context, intent).forEach { pkg ->
+            runCatching {
+                context.grantUriPermission(pkg, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }.onFailure {
+                Log.w(TAG, "grantUriPermission($pkg) failed", it)
             }
-        }.getOrDefault(emptyList())
-        resolved.mapNotNull { it.activityInfo?.packageName }
-            .distinct()
-            .forEach { pkg ->
-                runCatching {
-                    context.grantUriPermission(pkg, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                }.onFailure {
-                    Log.w(TAG, "grantUriPermission($pkg) failed", it)
-                }
-            }
+        }
+    }
+
+    private fun launchErrorMessage(t: Throwable): String = when (t) {
+        is ActivityNotFoundException -> "这台设备没有系统安装器，打不开安装包"
+        is SecurityException -> "系统拒绝打开安装包"
+        else -> withDetail("无法打开系统安装器", t.message)
+    }
+
+    internal fun buildActionViewIntent(
+        context: Context,
+        apk: File,
+        sdkInt: Int = Build.VERSION.SDK_INT,
+    ): Intent {
+        val useContentUri = sdkInt >= Build.VERSION_CODES.N
+        val uri = if (useContentUri) {
+            fileProviderUri(context, apk)
+        } else {
+            // Before Android 7 the installer reads file:// URIs directly as another UID.
+            readableByOthers(context.cacheDir, apk)
+            Uri.fromFile(apk)
+        }
+        val intent = Intent(Intent.ACTION_VIEW)
+            .setDataAndType(uri, APK_MIME_TYPE)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        if (useContentUri) {
+            // Attach ClipData and explicit package grants so HyperOS / MIUI installer
+            // trampolines preserve read access across forwarded internal activities (#1260, #1320).
+            intent.clipData = ClipData(
+                ClipDescription("update.apk", arrayOf(APK_MIME_TYPE)),
+                ClipData.Item(uri),
+            )
+            grantReadPermissionToInstallers(context, intent, uri)
+        }
+        return intent
     }
 
     internal fun startViaActionView(context: Context, apk: File): ApkInstallResult {
+        if (!apk.isFile || apk.length() <= 0L) {
+            return ApkInstallResult.Failed("安装包文件不存在或为空，请重新下载")
+        }
         return try {
-            val useContentUri = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N
-            val uri = if (useContentUri) {
-                fileProviderUri(context, apk)
-            } else {
-                // Before Android 7 the installer reads file:// URIs directly as another UID.
-                readableByOthers(context.cacheDir, apk)
-                Uri.fromFile(apk)
-            }
-            val intent = Intent(Intent.ACTION_VIEW)
-                .setDataAndType(uri, "application/vnd.android.package-archive")
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            if (useContentUri) {
-                // Attach ClipData and explicit package grants so HyperOS 2 / MIUI installer
-                // trampolines preserve read access across forwarded internal activities (#1260).
-                intent.clipData = ClipData.newRawUri("", uri)
-                grantReadPermissionToInstallers(context, intent, uri)
-            }
+            val intent = buildActionViewIntent(context, apk)
             launch(context, intent)
             ApkInstallResult.StartedFallback
-        } catch (_: ActivityNotFoundException) {
-            ApkInstallResult.Failed("这台设备没有系统安装器，打不开安装包")
-        } catch (_: SecurityException) {
-            ApkInstallResult.Failed("系统拒绝打开安装包")
         } catch (t: Throwable) {
-            ApkInstallResult.Failed(withDetail("无法打开系统安装器", t.message))
+            ApkInstallResult.Failed(launchErrorMessage(t))
         }
     }
 
@@ -540,23 +662,29 @@ class ApkInstallReceiver : BroadcastReceiver() {
             ApkInstall.emitEvent(ApkInstallEvent.Failed(err))
             return
         }
+        val detail = statusDetail(status, message)
+        if (status != PackageInstaller.STATUS_SUCCESS) {
+            val asset = intent.getStringExtra(ApkInstall.EXTRA_APK_PATH)?.substringAfterLast('/')
+            Log.w(ApkInstall.TAG, "session $sessionId did not install $asset: $detail")
+        }
         if (isUnpromptedSessionRejection(status, ApkInstall.wasSessionConfirmed(sessionId)) &&
             apk != null &&
-            fallbackToActionView(context, apk)
+            fallbackToActionView(context, apk, detail)
         ) {
             return
         }
         ApkInstall.emitEvent(installEventFromStatus(status, message))
     }
 
-    private fun fallbackToActionView(context: Context, apk: File): Boolean =
+    /** [refusal]: why the session was refused, shown when this installer fails too. */
+    private fun fallbackToActionView(context: Context, apk: File, refusal: String? = null): Boolean =
         when (val fb = ApkInstall.startViaActionView(context, apk)) {
             ApkInstallResult.StartedFallback -> {
                 ApkInstall.emitEvent(ApkInstallEvent.PendingUserAction)
                 true
             }
             is ApkInstallResult.Failed -> {
-                ApkInstall.emitEvent(ApkInstallEvent.Failed(fb.message))
+                ApkInstall.emitEvent(ApkInstallEvent.Failed(withDetail(fb.message, refusal)))
                 true
             }
             ApkInstallResult.SessionCommitted -> false
