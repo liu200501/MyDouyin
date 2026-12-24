@@ -982,7 +982,43 @@ func (a *app) localCaption(c *ui.Context, s *slot, stageH, alpha float32, active
 				}
 			})
 		}
-		a.captionDesc(c, a.cur(), s, s.v.Desc, true, stageH, &hovered)
+		if canRenameLocalVideo(s.v) {
+			u := a.localState()
+			key := localVideoPath(s.v)
+			fileBase := filepath.Base(key)
+			if u.renameKey == key {
+				ui.Row(c.Key("local-caption-rename-row")).Gap(6).AlignItems(ui.Center).Children(func() {
+					in := ui.TextInputBase(c.Key("local-caption-rename"), &u.renameDraft).Bind(&u.renameBox).AutoFocus().
+						Grow(1).Height(32).PaddingX(8).Radius(6).Background(ui.RGBA(0, 0, 0, 0.55)).
+						TextColor(white).Label(tl("文件名")).Placeholder(tl("新的文件名"))
+					if in.Submitted() {
+						a.commitLocalCaptionRename(s)
+					}
+					if ui.Button(c.Key("local-caption-rename-save"), tl("保存")).Clicked() {
+						a.commitLocalCaptionRename(s)
+					}
+					if ui.Button(c.Key("local-caption-rename-cancel"), tl("取消")).Clicked() {
+						u.renameKey, u.renameDraft = "", ""
+					}
+				})
+			} else {
+				nb := ui.ButtonBase(c.Key("local-caption-filename")).Row().Gap(6).AlignItems(ui.Center).
+					FocusRing(false).Cursor(ui.CursorPointer).Label(tl(fileBase)).Tooltip(tl("点击重命名文件"))
+				nb.Children(func() {
+					t := ui.Text(c, tl(fileBase)).FontSize(14).TextColor(ui.RGBA(255, 255, 255, 0.88)).
+						TextShadow(0, 1, 2, shadow).SingleLine().Shrink(1).MinWidth(0)
+					if nb.Hovered() {
+						t.Underline()
+					}
+				})
+				if nb.Clicked() {
+					u.renameKey, u.renameDraft = key, fileBase
+					u.renameBox = ui.Handle{}
+				}
+			}
+		} else {
+			a.captionDesc(c, a.cur(), s, s.v.Desc, true, stageH, &hovered)
+		}
 	})
 	return hovered || col.Hovered()
 }

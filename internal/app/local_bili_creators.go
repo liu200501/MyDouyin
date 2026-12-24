@@ -48,6 +48,9 @@ func (a *app) localBiliSyncCreators(creators []localCreator) []localCreator {
 		}
 	}
 	changed := !existed
+	if cfg.Creators == nil {
+		cfg.Creators = []localBiliCreatorEntry{}
+	}
 	byID := make(map[string]int, len(cfg.Creators))
 	for i, e := range cfg.Creators {
 		if e.ID != "" {
@@ -97,4 +100,23 @@ func (a *app) localBiliSyncCreators(creators []localCreator) []localCreator {
 		}
 	}
 	return creators
+}
+
+// localBiliEnsureCreatorsConfig writes/refreshes the shared local creators
+// config with every known local creator and returns its path.
+func (a *app) localBiliEnsureCreatorsConfig() string {
+	path := a.localBiliCreatorsPath()
+	if path == "" {
+		return ""
+	}
+	a.lv.following.creators = a.localBiliSyncCreators(a.lv.following.creators)
+	return path
+}
+
+func (a *app) localBiliReloadCreatorsConfig() {
+	a.lv.following.creators = a.localBiliSyncCreators(a.lv.following.creators)
+	if a.lv.following.loaded {
+		a.saveLocalFollowing(a.lv.following)
+	}
+	a.redraw()
 }

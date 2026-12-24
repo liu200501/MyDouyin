@@ -33,6 +33,7 @@ const (
 	biliDrawerTabDetail   = 4 // 详情, the immersive side panel's alone (#295)
 	biliDrawerTabPlaylist = 5 // 播放列表, Watch Later / Fav folder queue (#397)
 	biliDrawerTabSummary  = 6 // 总结, AI video summary + chapter/subtitle outline (#1297)
+	biliDrawerTabVideoInfo = 7 // 视频信息, MyBiLocal local video file info
 )
 
 // biliDASHAttemptTimeout gives low-bandwidth links enough headroom to fetch
@@ -3512,6 +3513,11 @@ func (a *app) biliDrawer(c *ui.Context, b *biliApp, bp *biliPlayer, sideW float3
 			} else if bp.drawerTab == biliDrawerTabParts {
 				bp.drawerTab = biliDrawerTabComments
 			}
+			if bp.localMedia {
+				tabs = append(tabs, tabSpec{idx: biliDrawerTabVideoInfo, key: "vinfo", label: "视频信息"})
+			} else if bp.drawerTab == biliDrawerTabVideoInfo {
+				bp.drawerTab = biliDrawerTabComments
+			}
 			cmLabel := "评论"
 			if bp.comments != nil && bp.comments.total > 0 {
 				cmLabel = "评论 " + biliCount(bp.comments.total)
@@ -3600,6 +3606,8 @@ func (a *app) biliDrawer(c *ui.Context, b *biliApp, bp *biliPlayer, sideW float3
 				} else {
 					a.biliPartsDrawerBody(c, b, bp)
 				}
+			case biliDrawerTabVideoInfo:
+				a.biliLocalVideoInfoDrawerBody(c, b, bp)
 			case biliDrawerTabRelated:
 				a.biliRelatedDrawerBody(c, b, bp)
 			case biliDrawerTabDanmaku:

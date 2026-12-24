@@ -441,6 +441,32 @@ func launchLocalExternalPlayer(pl tvbox.ExternalPlayer, filePath string, extraAr
 	return nil
 }
 
+// localFallbackExternal opens a local file in an external player when Windows
+// Media Foundation rejects the codec (e.g. HEVC without the Store extension).
+func (a *app) localFallbackExternal(s *slot) {
+	if s == nil || !isLocalVideo(s.v) {
+		return
+	}
+	if isOpenListLocal(s.v) {
+		a.toast = "内置解码不支持该视频，请安装系统的 HEVC 解码扩展"
+		return
+	}
+	pl, ok := a.extPlayer()
+	if !ok {
+		a.toast = "内置解码不支持该视频，请在设置中选择 mpv 等外部播放器，或安装 HEVC 视频扩展"
+		return
+	}
+	path := localVideoPath(s.v)
+	if err := launchLocalExternalPlayer(pl, path, slices.Clone(pl.Args)); err != nil {
+		a.toast = "外部播放器打开失败：" + err.Error()
+		return
+	}
+	s.err = nil
+	s.localExtMessage = "已用 " + pl.Name + " 打开"
+	a.toast = s.localExtMessage
+	a.redraw()
+}
+
 // playLocalOrExternal starts playing p.list[i] from 本地: when the user
 // enabled "本地视频默认使用外部播放器打开" (#1311), it launches the
 // configured external player directly with the native file path (falling back

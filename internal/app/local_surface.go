@@ -57,7 +57,14 @@ type localUIState struct {
 	biliFavDraft        string
 	biliFavChoices      []localFavChoice
 	biliSpace           *localBiliSpace // MyBiLocal UP space
-}
+	biliInfoKey         string
+	biliInfoDraft       string
+	biliInfoBox         ui.Handle
+	videoInfos          map[string]*localVideoInfo
+	renameKey           string
+	renameDraft         string
+	renameBox           ui.Handle
+	}
 
 func newLocalUIState() *localUIState {
 	return &localUIState{
@@ -66,6 +73,7 @@ func newLocalUIState() *localUIState {
 		biliGridCount: make(map[string]int),
 		biliGridLoading: make(map[string]bool),
 		biliLists: make(map[string]*biliVideoList),
+		videoInfos: make(map[string]*localVideoInfo),
 		biliTab:     "home",
 		biliDynAll:  true,
 	}

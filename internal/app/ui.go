@@ -1764,9 +1764,12 @@ func (a *app) topBar(c *ui.Context, p *page) {
 			mine := a.isMine(p) && p == a.pages[0] && a.mineFrom != nil && !(p.grid && p.playing) // a video of it plays: back to its covers first
 			if mine || len(a.pages) > 1 || p.grid && p.playing {
 				if iconButton(c.Key("back"), iconBack, 18, pal.muted, "返回").Clicked() {
-					if mine {
+					switch {
+					case mine:
 						a.backMine()
-					} else {
+					case a.mode == modeDyLocal:
+						a.back()
+					default:
 						a.navigationGoBack()
 					}
 				}
@@ -2973,6 +2976,12 @@ func (a *app) drawSeekBuffering(c *ui.Context, s *slot, at time.Duration) {
 }
 
 func (a *app) playbackStatus(c *ui.Context, s *slot) {
+	if s.localExtMessage != "" {
+		ui.Column(c.Key("playback-status")).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().Gap(12).PassThrough().Children(func() {
+			ui.Text(c, tl(s.localExtMessage)).FontSize(14).TextColor(white).PassThrough()
+		})
+		return
+	}
 	err := s.err
 	if s.vp != nil && s.vp.Err() != nil {
 		err = s.vp.Err()
@@ -2982,6 +2991,14 @@ func (a *app) playbackStatus(c *ui.Context, s *slot) {
 		return
 	}
 	s.logShown(a.mode.String(), s.v.ID, err.Error())
+	if isLocalVideo(s.v) && !s.localExtTried && strings.Contains(strings.ToLower(err.Error()), "media foundation") {
+		s.localExtTried = true
+		a.post(func() {
+			if p := a.cur(); p != nil && p.idx >= 0 && p.idx < len(p.list) && p.list[p.idx] == s {
+				a.localFallbackExternal(s)
+			}
+		})
+	}
 	msg := "视频暂时无法播放"
 	switch {
 	case errors.Is(err, dy.ErrLiveEnded):

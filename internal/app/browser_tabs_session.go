@@ -2049,6 +2049,103 @@ func (a *app) browserTabTitle(t *browserTab) string {
 			}
 		}
 
+	case modeDyLocal:
+		var pages []*page
+		if active {
+			pages = a.pages
+		} else if t.short != nil {
+			pages = t.short.pages
+		}
+		if len(pages) > 0 {
+			cur := pages[len(pages)-1]
+			if cur != nil {
+				if (!cur.grid || cur.playing) && cur.idx >= 0 && cur.idx < len(cur.list) && cur.list[cur.idx] != nil {
+					v := cur.list[cur.idx].v
+					if isLocalVideo(v) {
+						if base := filepath.Base(localVideoPath(v)); base != "" {
+							return browserTabSnippet(base, 28)
+						}
+					}
+					if desc := browserTabSnippet(v.Desc, 28); desc != "" {
+						return desc
+					}
+				}
+				switch cur.localMine {
+				case "喜欢":
+					return tl("我的喜欢")
+				case "收藏":
+					return tl("我的收藏")
+				case "推荐":
+					return tl("我的推荐")
+				}
+				if title := strings.TrimSpace(cur.title); title != "" {
+					return browserTabSnippet(tl(title), 28)
+				}
+			}
+		}
+		return tl("MyDyLocal")
+
+	case modeBiLocal:
+		b := t.bili
+		if active && a.bili != nil {
+			b = a.bili
+		}
+		if b != nil {
+			if top := b.top(); top != nil {
+				switch top.kind {
+				case biliPagePlayer:
+					if b.player != nil {
+						if b.player.localMedia {
+							if isLocalVideo(b.player.localVideo) {
+								if base := filepath.Base(localVideoPath(b.player.localVideo)); base != "" {
+									return browserTabSnippet(base, 28)
+								}
+							}
+							if title := browserTabSnippet(b.player.video.Title, 28); title != "" {
+								return title
+							}
+						}
+						if title := browserTabSnippet(browserFirstNonEmpty(b.player.detail.Title, b.player.video.Title, top.video.Title, top.title), 28); title != "" {
+							return title
+						}
+					}
+					if title := browserTabSnippet(browserFirstNonEmpty(top.video.Title, top.title), 28); title != "" {
+						return title
+					}
+				case biliPageSpace:
+					if top.localSpace != nil && strings.TrimSpace(top.localSpace.creator.Name) != "" {
+						return browserTabSnippet(top.localSpace.creator.Name, 28)
+					}
+					if title := browserTabSnippet(top.title, 28); title != "" {
+						return title
+					}
+				default:
+					if title := browserTabSnippet(top.title, 28); title != "" {
+						return title
+					}
+				}
+			}
+		}
+		u := t.localUI
+		if active {
+			u = a.localUI
+		}
+		tab := "home"
+		if u != nil && u.biliTab != "" {
+			tab = u.biliTab
+		}
+		switch tab {
+		case "dynamic":
+			return tl("动态")
+		case "history":
+			return tl("历史记录")
+		case "favorites":
+			return tl("收藏夹")
+		case "likes":
+			return tl("我的喜欢")
+		}
+		return tl("本地")
+
 	case modeHongguo:
 		h := t.hg
 		if active && a.hg != nil {
