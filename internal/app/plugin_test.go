@@ -438,10 +438,10 @@ func (f *fakeDPPlugin) ResolvePlayable(_ context.Context, episodeToken, preferre
 	}, nil
 }
 
-func (f *fakeDPPlugin) Danmaku(_ context.Context, episodeID string) ([]plugin.DanmakuItem, error) {
+func (f *fakeDPPlugin) Danmaku(_ context.Context, req plugin.DanmakuRequest) ([]plugin.DanmakuItem, error) {
 	f.mu.Lock()
 	f.calls++
-	f.danmakuCalls = append(f.danmakuCalls, episodeID)
+	f.danmakuCalls = append(f.danmakuCalls, req.EpisodeID)
 	f.mu.Unlock()
 	return []plugin.DanmakuItem{
 		{TimeMs: 1200, Text: "韩天尊名场面来了", Color: 0xFFFFFF, Mode: 1},
