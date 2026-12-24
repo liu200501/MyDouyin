@@ -150,6 +150,7 @@ func (a *app) enterLocalSurfaceInCurrentTab(k localSurfaceKind) {
 		return
 	}
 	if t := a.browserActiveTab(); t != nil {
+		t.mode = m
 		t.localSurface = k
 		t.localOrigin, t.localHome = true, true
 		t.localUI = newLocalUIState()

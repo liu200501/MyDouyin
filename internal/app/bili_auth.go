@@ -243,6 +243,9 @@ func (a *app) restoreBiliProfile() {
 			continue
 		}
 		b := a.ensureBili()
+		if b == nil || b.svc == nil {
+			return
+		}
 		b.signedIn, b.account = b.svc.LoggedIn(), b.svc.CurrentAccount()
 		if !b.signedIn {
 			raw, err := os.ReadFile(filepath.Join(dir, name))

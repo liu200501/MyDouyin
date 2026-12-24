@@ -1538,6 +1538,10 @@ func (a *app) enterMode(m appMode) {
 		a.ensureHG()
 		a.hgEnsureActiveLoaded()
 	case modeBili:
+		if a.bili != nil && a.bili.svc == nil {
+			// A MyBiLocal session never stands in for the online MyBili client.
+			a.bili = nil
+		}
 		a.ensureBili()
 		a.biliEnsureActiveLoaded()
 		if lp := a.bili.live; a.biliLivePlaying() && lp != nil && lp.pl.vp == nil && !lp.loading {

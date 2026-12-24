@@ -925,7 +925,7 @@ func biliWideRow(c *ui.Context, inset float32, cols int, spec biliGridSpec, row,
 
 func (b *biliApp) gridCover(url string) *ui.Bitmap {
 	u := url
-	if !strings.HasPrefix(u, localThumbScheme) {
+	if !strings.HasPrefix(u, localThumbScheme) && (strings.Contains(u, "hdslb.com/") || strings.HasPrefix(u, "//")) {
 		u = bili.ResizeImageURL(u, 672, 378)
 	}
 	return b.img.getSized(u, coverEdge)

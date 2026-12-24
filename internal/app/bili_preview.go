@@ -26,6 +26,9 @@ func (b *biliApp) stopPreview() {
 }
 
 func (a *app) biliCardPreview(c *ui.Context, b *biliApp, cover ui.Element, v bili.Video) {
+	if b == nil || b.svc == nil {
+		return // local-only sessions have no online preview service
+	}
 	pv := b.preview
 	if a.settingsSave.biliNoHoverPreview || v.BVID == "" || v.Invalid || v.Link != "" || !cover.Hovered() {
 		if pv != nil && pv.cover == cover.ID() {
@@ -72,6 +75,9 @@ func (a *app) biliCardPreview(c *ui.Context, b *biliApp, cover ui.Element, v bil
 }
 
 func (a *app) biliLoadPreview(svc bili.Service, bp *biliPlayer) {
+	if svc == nil || bp == nil {
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), biliRequestTimeout)
 	bp.cancel = cancel
 	v := bp.video
