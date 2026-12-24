@@ -54,7 +54,7 @@ import kotlinx.serialization.json.longOrNull
 /**
  * Playable local library (the Android counterpart of desktop MyDyLocal / MyBiLocal).
  * Roots are directories the core can read; browsing, playback, likes, saves, follows
- * and history use the core's /api/v1/local/* endpoints and stay isolated per [mode].
+ * and history use the core's local endpoints and stay isolated per [mode].
  */
 @Composable
 internal fun LocalLibraryScreen(
