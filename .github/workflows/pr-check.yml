@@ -289,8 +289,11 @@ jobs:
             sudo apt-get install -y -qq --no-install-recommends libpangocairo-1.0-0 fonts-wqy-microhei
           fi
 
-      - name: Run short unit tests across workspace
-        run: go test -short . ./cmd/hevcdiag ./cmd/hgdiag ./cmd/spike ./internal/...
+      - name: Run short unit tests (Go core & commands, excluding desktop UI)
+        run: |
+          # Desktop internal/app is 1.1.x's own UI; its tests target 1.1.x settings
+          # and are gated by windows-test.yml instead of upstream's core tests.
+          go test -short $(go list ./... | grep -v '/internal/app$')
 
       - name: Verify release scripts
         run: ./scripts/test-build-release.sh
@@ -391,4 +394,59 @@ jobs:
       - name: Run Android JVM unit tests
         if: steps.filter.outputs.run == 'true'
         working-directory: tv/android
-        run: ./gradlew --console=plain --no-daemon testDebugUnitTest
+        run: ./gradlew --console=plain --no-daemon -PtestParallelForks=1 testDebugUnitTest
+
+  android-build:
+    name: Go core & Android APKs
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-home-cache-cleanup: true
+
+      - name: Ensure Android SDK platform and NDK
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$SDKMANAGER" ]]; then
+            SDKMANAGER=$(find "$SDK_ROOT/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -n 1 || true)
+          fi
+          if [[ -n "$SDKMANAGER" && -x "$SDKMANAGER" ]]; then
+            yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
+            if [[ ! -d "$SDK_ROOT/platforms/android-37.2" || ! -d "$SDK_ROOT/build-tools/36.0.0" ]]; then
+              "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platforms;android-37.2" "build-tools;36.0.0"
+            fi
+          fi
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          if [[ -z "${ANDROID_NDK_HOME:-}" && -d "$SDK_ROOT/ndk" ]]; then
+            NDK=$(ls -d "$SDK_ROOT/ndk"/*/ 2>/dev/null | sort -V | tail -1 || true)
+            [[ -n "$NDK" ]] && echo "ANDROID_NDK_HOME=${NDK%/}" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build Go core (3 ABIs, JNI symbols + 16 KB alignment checked)
+        run: ./scripts/build-android-tv-core.sh
+
+      - name: Build Android APKs
+        run: ./scripts/build-android-tv.sh --skip-core debug
+
+      - name: Upload APK artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-tv-apks
+          path: tv/android/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
