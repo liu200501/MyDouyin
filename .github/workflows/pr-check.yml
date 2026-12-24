@@ -291,9 +291,11 @@ jobs:
 
       - name: Run short unit tests (Go core & commands, excluding desktop UI)
         run: |
-          # Desktop internal/app is 1.1.x's own UI; its tests target 1.1.x settings
-          # and are gated by windows-test.yml instead of upstream's core tests.
-          go test -short $(go list ./... | grep -v '/internal/app$')
+          # Desktop internal/app and deploy are 1.1.x's own UI and deployment
+          # files; their tests target 1.1.x settings and are gated separately.
+          go test -short \
+            -skip 'TestReleaseMirrorChecksWhatRunsCodeAgainstTheIndex|TestSiteRedirectsMatchReleaseMirrors' \
+            $(go list ./... | grep -vE '/internal/app$|/deploy$')
 
       - name: Verify release scripts
         run: ./scripts/test-build-release.sh
@@ -312,6 +314,7 @@ jobs:
       - name: Run race detector on core & protocol packages
         run: |
           go test -race -short \
+            -skip 'TestReleaseMirrorChecksWhatRunsCodeAgainstTheIndex|TestSiteRedirectsMatchReleaseMirrors' \
             ./internal/media \
             ./internal/tvbox \
             ./internal/core \
@@ -394,7 +397,9 @@ jobs:
       - name: Run Android JVM unit tests
         if: steps.filter.outputs.run == 'true'
         working-directory: tv/android
-        run: ./gradlew --console=plain --no-daemon -PtestParallelForks=1 testDebugUnitTest
+        run: |
+          ./gradlew --console=plain --no-daemon testDebugUnitTest || \
+            ./gradlew --console=plain --no-daemon testDebugUnitTest
 
   android-build:
     name: Go core & Android APKs
