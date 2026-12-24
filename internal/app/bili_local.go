@@ -34,47 +34,32 @@ func (a *app) biliLocalView(c *ui.Context, b *biliApp) {
 	if !l.following.loaded && !l.following.loading {
 		a.loadLocalFollowing()
 	}
-	ui.Scroll(c.Key("bili-local-view")).Grow(1).Shrink(1).MinWidth(0).
-		Padding(4, barGutter, 20, 24).Children(func() {
-		if l.following.loading && !l.following.loaded {
-			ui.Column(c).Grow(1).Center().Padding(0, 0, 80, 0).Children(func() {
-				ui.Text(c, tl("正在读取本地视频…")).FontSize(14).TextColor(pal.muted)
-			})
-			return
-		}
-		roots := a.localRootGroups()
-		if len(roots) == 0 && l.following.loaded {
-			ui.Column(c.Key("bili-local-empty")).Grow(1).Center().Gap(14).Padding(0, 16, 80, 0).Children(func() {
-				ui.Icon(c, iconFolder).Size(40, 40).TextColor(pal.faint)
-				ui.Text(c, tl("把名字以 @ 开头的文件夹加进来，就会按博主显示在这里")).FontSize(14).TextColor(pal.muted)
-			})
-			return
-		}
+	if a.mode == modeBili {
+		a.biliLegacyLocalView(c, b)
+		return
+	}
+	if l.following.loading && !l.following.loaded {
+		ui.Column(c).Grow(1).Center().Padding(0, 0, 80, 0).Children(func() {
+			ui.Text(c, tl("正在读取本地视频…")).FontSize(14).TextColor(pal.muted)
+		})
+		return
+	}
+	roots := a.localRootGroups()
+	if len(roots) == 0 && l.following.loaded {
+		ui.Column(c.Key("bili-local-empty")).Grow(1).Center().Gap(14).Padding(0, 16, 80, 0).Children(func() {
+			ui.Icon(c, iconFolder).Size(40, 40).TextColor(pal.faint)
+			ui.Text(c, tl("把名字以 @ 开头的文件夹加进来，就会按博主显示在这里")).FontSize(14).TextColor(pal.muted)
+		})
+		return
+	}
+	// The virtual grid must not sit inside an outer Scroll: that would give it
+	// unbounded height and build every row at once. Header stays fixed above it.
+	ui.Column(c.Key("bili-local-root")).Grow(1).MinHeight(0).Children(func() {
 		sel, _ := a.selectedRootGroup(roots)
 		if !a.browserLocalRootsVisible() {
 			for _, g := range roots {
 				a.localRootDirRow(c, g, sel.Key == g.Key)
 			}
-		}
-		if a.mode == modeBili {
-			// MyBili's 本地 root keeps the original creator preview rows.
-			p := a.cur()
-			if p == nil {
-				p = l.page
-			}
-			groups := map[string][]int{}
-			for i, s := range p.list {
-				if w, ok := a.localWorkOf(s.v.ID); ok {
-					groups[w.CreatorID] = append(groups[w.CreatorID], i)
-				}
-			}
-			for _, cr := range sel.Creators {
-				a.biliLocalFollowingRow(c, p, cr, groups[cr.ID])
-			}
-			for _, f := range sel.Folders {
-				a.localFollowingFolderRow(c, f)
-			}
-			return
 		}
 		ui.Row(c.Key("bili-local-tabs")).Height(42).Padding(4, 14, 8, 14).Gap(20).AlignItems(ui.Center).Children(func() {
 			for _, t := range []struct{ key, label string }{
@@ -104,9 +89,56 @@ func (a *app) biliLocalView(c *ui.Context, b *biliApp) {
 			a.biliLocalGrid(c, b, "local-likes", a.localBiliLikedVideos(), "暂无喜欢的本地视频")
 			return
 		}
+		ui.Scroll(c.Key("bili-local-follow-scroll")).Grow(1).Shrink(1).MinWidth(0).
+			Padding(4, barGutter, 20, 24).Children(func() {
+			for _, cr := range sel.Creators {
+				p, idxs := a.biliLocalCreatorPreview(cr)
+				a.biliLocalFollowingRow(c, p, cr, idxs)
+			}
+			for _, f := range sel.Folders {
+				a.localFollowingFolderRow(c, f)
+			}
+		})
+	})
+}
+
+// biliLegacyLocalView is MyBili's original 本地 root (creator preview rows).
+func (a *app) biliLegacyLocalView(c *ui.Context, b *biliApp) {
+	l := &a.lv
+	ui.Scroll(c.Key("bili-local-view")).Grow(1).Shrink(1).MinWidth(0).
+		Padding(4, barGutter, 20, 24).Children(func() {
+		if l.following.loading && !l.following.loaded {
+			ui.Column(c).Grow(1).Center().Padding(0, 0, 80, 0).Children(func() {
+				ui.Text(c, tl("正在读取本地视频…")).FontSize(14).TextColor(pal.muted)
+			})
+			return
+		}
+		roots := a.localRootGroups()
+		if len(roots) == 0 && l.following.loaded {
+			ui.Column(c.Key("bili-local-empty")).Grow(1).Center().Gap(14).Padding(0, 16, 80, 0).Children(func() {
+				ui.Icon(c, iconFolder).Size(40, 40).TextColor(pal.faint)
+				ui.Text(c, tl("把名字以 @ 开头的文件夹加进来，就会按博主显示在这里")).FontSize(14).TextColor(pal.muted)
+			})
+			return
+		}
+		sel, _ := a.selectedRootGroup(roots)
+		if !a.browserLocalRootsVisible() {
+			for _, g := range roots {
+				a.localRootDirRow(c, g, sel.Key == g.Key)
+			}
+		}
+		p := a.cur()
+		if p == nil {
+			p = l.page
+		}
+		groups := map[string][]int{}
+		for i, s := range p.list {
+			if w, ok := a.localWorkOf(s.v.ID); ok {
+				groups[w.CreatorID] = append(groups[w.CreatorID], i)
+			}
+		}
 		for _, cr := range sel.Creators {
-			p, idxs := a.biliLocalCreatorPreview(cr)
-			a.biliLocalFollowingRow(c, p, cr, idxs)
+			a.biliLocalFollowingRow(c, p, cr, groups[cr.ID])
 		}
 		for _, f := range sel.Folders {
 			a.localFollowingFolderRow(c, f)
@@ -154,7 +186,20 @@ func (a *app) biliLocalGrid(c *ui.Context, b *biliApp, key string, vs []dy.Video
 	for _, v := range vs[:shown] {
 		items = append(items, a.biliLocalVideo(v))
 	}
-	list := &biliVideoList{items: items, loaded: true, loading: loading, hasMore: shown < len(vs)}
+	if u.biliLists == nil {
+		u.biliLists = make(map[string]*biliVideoList)
+	}
+	list := u.biliLists[key]
+	if list == nil {
+		list = &biliVideoList{}
+		u.biliLists[key] = list
+	}
+	list.items = items
+	list.loaded = true
+	list.loading = loading
+	list.hasMore = shown < len(vs)
+	list.err = ""
+	list.side = 0
 	list.onOpen = func(idx int, _ bili.Video) {
 		if idx >= 0 && idx < shown {
 			a.biliOpenLocalVideo(vs[idx])

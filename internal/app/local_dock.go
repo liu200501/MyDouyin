@@ -68,6 +68,8 @@ func (a *app) localBiliDock(c *ui.Context, winH float32) {
 			u.biliTab = "home"
 			u.biliHomeOrder = nil
 			delete(u.biliGridCount, "local-home")
+			delete(u.biliGridLoading, "local-home")
+			delete(u.biliLists, "local-home")
 			a.biliStopPlayer()
 		}},
 		{"dynamic", "动态", iconFollow, func() { u.biliTab = "dynamic"; a.biliStopPlayer() }},

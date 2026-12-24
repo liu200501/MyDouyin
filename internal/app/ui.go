@@ -4800,6 +4800,8 @@ func (a *app) refreshFunc() func() {
 			u.biliTab = "home"
 			u.biliHomeOrder = nil
 			delete(u.biliGridCount, "local-home")
+			delete(u.biliGridLoading, "local-home")
+			delete(u.biliLists, "local-home")
 			a.redraw()
 		}
 	case modeDouyin, modeTikTok, modeDyLocal:

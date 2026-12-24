@@ -47,6 +47,7 @@ type localUIState struct {
 	biliDynAll          bool            // MyBiLocal 动态 综合/视频
 	biliGridCount       map[string]int  // MyBiLocal per-page preload count
 	biliGridLoading     map[string]bool // guard so pages load one at a time
+	biliLists           map[string]*biliVideoList // persistent grid scroll state per page
 	biliHomeOrder       []dy.Video      // shuffled 首页 order for this session
 	biliFavFolder       string          // MyBiLocal 收藏夹 selection
 	biliSpace           *localBiliSpace // MyBiLocal UP space
@@ -58,6 +59,7 @@ func newLocalUIState() *localUIState {
 		recommender: "我",
 		biliGridCount: make(map[string]int),
 		biliGridLoading: make(map[string]bool),
+		biliLists: make(map[string]*biliVideoList),
 		biliTab:     "home",
 		biliDynAll:  true,
 	}
