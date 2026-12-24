@@ -1,0 +1,182 @@
+package core
+
+import (
+	"encoding/binary"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func localTestCore(t *testing.T) (*Core, string) {
+	t.Helper()
+	dir := t.TempDir()
+	return &Core{localStore: newLocalStore(filepath.Join(dir, "core"))}, dir
+}
+
+func localPutRoot(t *testing.T, c *Core, path string) string {
+	t.Helper()
+	body, _ := json.Marshal(map[string]any{"add": map[string]string{"name": "测试盘", "path": path}})
+	r := httptest.NewRequest(http.MethodPut, "/api/v1/local/roots", strings.NewReader(string(body)))
+	res, err := c.localRoots(r)
+	if err != nil {
+		t.Fatalf("localRoots add: %v", err)
+	}
+	m := res.(map[string]any)
+	roots := m["roots"].([]localRoot)
+	if len(roots) != 1 {
+		t.Fatalf("roots = %v, want 1", roots)
+	}
+	return roots[0].ID
+}
+
+func TestLocalRootsListAndRangePlay(t *testing.T) {
+	c, dir := localTestCore(t)
+	root := filepath.Join(dir, "videos")
+	if err := os.MkdirAll(filepath.Join(root, "剧集"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	payload := make([]byte, 1024)
+	for i := range payload {
+		payload[i] = byte(i)
+	}
+	if err := os.WriteFile(filepath.Join(root, "a-第一集.mp4"), payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "readme.txt"), []byte("ignore"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	id := localPutRoot(t, c, root)
+
+	res, err := c.localList(httptest.NewRequest(http.MethodGet, "/api/v1/local/list?root="+id, nil))
+	if err != nil {
+		t.Fatalf("localList: %v", err)
+	}
+	entries := res.(map[string]any)["entries"].([]localEntry)
+	if len(entries) != 2 || !entries[0].IsDir || entries[1].Name != "a-第一集.mp4" || !entries[1].IsVideo {
+		t.Fatalf("entries = %+v", entries)
+	}
+	if entries[1].Key == "" || entries[1].Author != "a" {
+		t.Fatalf("video entry = %+v", entries[1])
+	}
+
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/local/play?root="+id+"&path=a-第一集.mp4", nil)
+	req.Header.Set("Range", "bytes=0-15")
+	c.localPlay(w, req)
+	if w.Code != http.StatusPartialContent {
+		t.Fatalf("Range play status = %d, body = %q", w.Code, w.Body.String())
+	}
+	if !strings.HasPrefix(w.Body.String(), string(payload[:16])) {
+		t.Fatalf("Range play bytes = %q", w.Body.String())
+	}
+}
+
+func TestLocalInteractIsolationAndRename(t *testing.T) {
+	c, dir := localTestCore(t)
+	root := filepath.Join(dir, "videos")
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(root, "UP主-作品.mp4")
+	if err := os.WriteFile(file, []byte("video"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	id := localPutRoot(t, c, root)
+	key := localKey(id, "UP主-作品.mp4")
+
+	interact := func(mode, action string) {
+		t.Helper()
+		body, _ := json.Marshal(map[string]any{"mode": mode, "key": key, "action": action})
+		r := httptest.NewRequest(http.MethodPost, "/api/v1/local/interact", strings.NewReader(string(body)))
+		if _, err := c.localInteract(r); err != nil {
+			t.Fatalf("interact %s/%s: %v", mode, action, err)
+		}
+	}
+	interact("dyLocal", "like")
+	interact("dyLocal", "follow")
+	interact("dyLocal", "watch")
+	if !c.localStore.st.Dy[key].Liked || c.localStore.st.Bi[key].Liked {
+		t.Fatal("like leaked between local modes")
+	}
+	if c.localStore.st.Dy[key].Watched != 1 {
+		t.Fatalf("watched = %d", c.localStore.st.Dy[key].Watched)
+	}
+
+	body, _ := json.Marshal(map[string]any{"root": id, "path": "UP主-作品.mp4", "name": "新名字"})
+	r := httptest.NewRequest(http.MethodPost, "/api/v1/local/rename", strings.NewReader(string(body)))
+	res, err := c.localRename(r)
+	if err != nil {
+		t.Fatalf("localRename: %v", err)
+	}
+	m := res.(map[string]any)
+	if m["name"] != "新名字.mp4" || m["key"] != localKey(id, "新名字.mp4") {
+		t.Fatalf("rename result = %v", m)
+	}
+	if _, err := os.Stat(filepath.Join(root, "新名字.mp4")); err != nil {
+		t.Fatalf("renamed file missing: %v", err)
+	}
+	if _, ok := c.localStore.st.Dy[m["key"].(string)]; !ok {
+		t.Fatal("renamed item state lost")
+	}
+
+	// Path traversal outside the root is refused.
+	bad := httptest.NewRequest(http.MethodGet, "/api/v1/local/list?root="+id+"&path=../../etc", nil)
+	if _, err := c.localList(bad); err == nil {
+		t.Fatal("path traversal accepted")
+	}
+}
+
+func TestMP4Meta(t *testing.T) {
+	var b []byte
+	box := func(typ string, payload []byte) {
+		h := make([]byte, 8)
+		binary.BigEndian.PutUint32(h[:4], uint32(8+len(payload)))
+		copy(h[4:8], typ)
+		b = append(b, h...)
+		b = append(b, payload...)
+	}
+	mvhd := make([]byte, 108)
+	mvhd[0] = 1
+	binary.BigEndian.PutUint64(mvhd[20:28], 125_000)
+	binary.BigEndian.PutUint32(mvhd[28:32], 500_000)
+	tkhd := make([]byte, 84)
+	binary.BigEndian.PutUint32(tkhd[76:80], 1920<<16)
+	binary.BigEndian.PutUint32(tkhd[80:84], 1080<<16)
+	stsd := make([]byte, 32)
+	copy(stsd[12:16], "hvc1")
+	box("moov", nil)
+	// Rebuild moov size after children are appended.
+	children := len(b)
+	box("mvhd", mvhd)
+	box("trak", nil)
+	trakChildren := len(b)
+	box("tkhd", tkhd)
+	box("mdia", nil)
+	mdiaChildren := len(b)
+	box("minf", nil)
+	minfChildren := len(b)
+	box("stbl", nil)
+	stblChildren := len(b)
+	box("stsd", stsd)
+	for _, p := range []struct{ at, size int }{
+		{stblChildren, len(b) - stblChildren},
+		{minfChildren, len(b) - minfChildren},
+		{mdiaChildren, len(b) - mdiaChildren},
+		{trakChildren, len(b) - trakChildren},
+		{children, len(b) - children},
+	} {
+		binary.BigEndian.PutUint32(b[p.at:p.at+4], uint32(p.size))
+	}
+	path := filepath.Join(t.TempDir(), "clip.mp4")
+	if err := os.WriteFile(path, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := mp4Meta(path)
+	if got.width != 1920 || got.height != 1080 || got.durationSec != 125 || got.codec != "hvc1" {
+		t.Fatalf("mp4Meta = %+v", got)
+	}
+}

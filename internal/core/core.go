@@ -83,6 +83,7 @@ type Core struct {
 
 	api      *http.Server
 	apiLn    net.Listener
+	localStore *localStore
 	apiConns sync.WaitGroup
 	remote   *http.Server
 	// remotePort is the phone remote's port on every interface.
@@ -217,6 +218,7 @@ func Start(dataDir, cacheDir string, cfg Config) (*Core, error) {
 	c.env.settings.updateAllModes(c.allModes())
 	registerEnvCore(c.env, c)
 	c.downloads = openDownloads(c)
+	c.localStore = newLocalStore(dataDir)
 	if err := c.listen(); err != nil {
 		c.Stop()
 		return nil, err

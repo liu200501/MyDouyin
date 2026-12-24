@@ -115,6 +115,16 @@ func (c *Core) routes() http.Handler {
 	mode("POST /api/v1/tvbox/sources/{id}/activate", c.tvActivate)
 	mode("GET /api/v1/tvbox/disk/list", c.tvDiskList)
 	mode("GET /api/v1/tvbox/live/groups", c.tvLiveGroups)
+	// Local library (MyDyLocal / MyBiLocal): disk roots, browsing, metadata,
+	// per-mode interactions, feed and Range playback.
+	h("GET /api/v1/local/roots", c.localRoots)
+	h("PUT /api/v1/local/roots", c.localRoots)
+	mode("GET /api/v1/local/list", c.localList)
+	mode("GET /api/v1/local/feed", c.localFeed)
+	mode("POST /api/v1/local/interact", c.localInteract)
+	mode("POST /api/v1/local/rename", c.localRename)
+	mode("GET /api/v1/local/info", c.localInfo)
+	mux.HandleFunc("GET /api/v1/local/play", c.localPlay)
 	mode("GET /api/v1/fanqie/chapter", c.fqChapter)
 	// Legacy pre-plugin weread routes: forward to the generic chapter endpoints
 	// so older TV clients keep working once the weread plugin is installed.
