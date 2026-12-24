@@ -25,10 +25,12 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import kotlinx.serialization.serializer
 import okhttp3.Call
 import okhttp3.Callback
@@ -770,7 +772,7 @@ class CoreClient(
         action: String,
         value: Boolean? = null,
         folder: String = "",
-    ): JsonObject = post(v1("local", "interact"), buildJsonObject {
+    ): JsonObject = post<JsonObject, JsonObject>(v1("local", "interact"), buildJsonObject {
         put("mode", mode)
         put("key", key)
         put("action", action)
@@ -779,7 +781,7 @@ class CoreClient(
     })
 
     suspend fun localRename(root: String, path: String, name: String): JsonObject =
-        post(v1("local", "rename"), buildJsonObject {
+        post<JsonObject, JsonObject>(v1("local", "rename"), buildJsonObject {
             put("root", root); put("path", path); put("name", name)
         })
 

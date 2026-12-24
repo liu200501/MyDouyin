@@ -73,6 +73,7 @@
                 <data android:host="library" />
                 <data android:host="settings" />
                 <data android:host="pair" />
+                <data android:host="local" />
             </intent-filter>
         </activity>
 

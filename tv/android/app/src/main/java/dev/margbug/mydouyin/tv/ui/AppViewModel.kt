@@ -1230,6 +1230,12 @@ class AppViewModel internal constructor(
         private set
     var client: CoreClient? = null
         private set
+    /** Local library surface (MyDyLocal / MyBiLocal), null while the normal app is showing. */
+    var localLibraryMode by mutableStateOf<String?>(null)
+        private set
+    fun closeLocalLibrary() {
+        localLibraryMode = null
+    }
     /**
      * True while [AppRoot] composes a touch layout: card taps follow iOS tap-to-play
      * ([openCardForPhone]) and detail/creator pages stack in [phoneNav]. TV keeps [openActionFor].
@@ -3151,6 +3157,7 @@ class AppViewModel internal constructor(
     fun openDeepLink(link: DeepLink) {
         leaveOverlays()
         when (link) {
+            is DeepLink.Local -> localLibraryMode = link.mode
             is DeepLink.ModeTab -> {
                 chooseMode(link.mode)
                 showPage(Page.FEED)

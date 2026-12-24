@@ -161,7 +161,15 @@ fun AppRoot(vm: AppViewModel, onExit: () -> Unit = vm::exitForSleep) {
                     )
                     is CoreUi.Failed -> CoreProblem("内核启动失败", core.message, vm::startCore)
                     is CoreUi.Crashed -> CoreProblem("内核上次启动时崩溃了", core.report, vm::startCore, log = true)
-                    CoreUi.Ready -> ReadyRoot(vm)
+                    CoreUi.Ready -> {
+                        val localMode = vm.localLibraryMode
+                        val localClient = vm.client
+                        if (localMode != null && localClient != null) {
+                            LocalLibraryScreen(localClient, localMode, vm::closeLocalLibrary)
+                        } else {
+                            ReadyRoot(vm)
+                        }
+                    }
                 }
                 vm.tvboxQr?.let { TvboxQrOverlay(it, Modifier.align(Alignment.Center)) }
                 val overDock = compactTouch && vm.remote is RemoteState.Browse && !(vm.immersiveBrowseChrome && vm.page == Page.FEED)

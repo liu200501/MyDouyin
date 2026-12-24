@@ -457,16 +457,18 @@ internal fun shouldHideTouchStatusBar(isTv: Boolean, statusBarHidden: Boolean, f
 /** Where a `mydouyin://` link opens. */
 sealed interface DeepLink {
     data class ModeTab(val mode: Mode) : DeepLink
+    data class Local(val mode: String) : DeepLink
     data object Search : DeepLink
     data object Library : DeepLink
     data object Settings : DeepLink
 }
 
-/** `mydouyin://mode/<id>`, `mydouyin://search`, `mydouyin://library`, `mydouyin://settings`; anything else is null. */
+/** `mydouyin://mode/<id>`, `mydouyin://local?mode=dyLocal|biLocal`, `mydouyin://search`, `mydouyin://library`, `mydouyin://settings`; anything else is null. */
 internal fun parseDeepLink(uri: Uri?): DeepLink? {
     if (uri == null || !uri.scheme.equals("mydouyin", ignoreCase = true)) return null
     return when (uri.host?.lowercase()) {
         "mode" -> uri.pathSegments.firstOrNull()?.let { Mode.fromId(it) }?.let(DeepLink::ModeTab)
+        "local" -> DeepLink.Local(if (uri.getQueryParameter("mode") == "biLocal") "biLocal" else "dyLocal")
         "search" -> DeepLink.Search
         "library" -> DeepLink.Library
         "settings" -> DeepLink.Settings
