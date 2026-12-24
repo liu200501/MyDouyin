@@ -89,7 +89,7 @@ func (a *app) localFollowSplitView(c *ui.Context, p *page) {
 	if p.local == nil {
 		p.local = &localPageState{kind: localPageFollow}
 	}
-	ui.Row(c.Key("local-follow-split")).Grow(1).MinHeight(0).Children(func() {
+	ui.Row(c.Key("local-follow-split")).Grow(1).MinHeight(0).MinWidth(0).AlignItems(ui.Stretch).Children(func() {
 		ui.Column(c.Key("local-follow-ups")).Width(220).Shrink(0).Margin(0, 0, 16, 12).Radius(10).Clip().
 			Background(pal.raised).Border(1, pal.cardBorder).Children(func() {
 			ui.Scroll(c.Key("local-follow-ups-scroll")).Grow(1).MinHeight(0).FillWidth().Padding(6).Gap(2).Children(func() {
@@ -123,7 +123,7 @@ func (a *app) localFollowSplitView(c *ui.Context, p *page) {
 				}
 			})
 		})
-		ui.Column(c.Key("local-follow-stage-col")).Grow(1).Basis(0).MinWidth(0).MinHeight(0).Children(func() {
+		ui.Column(c.Key("local-follow-stage-col")).Grow(1).Basis(0).MinWidth(0).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
 			if len(p.list) == 0 && !p.fetching {
 				ui.Column(c).Grow(1).Center().Children(func() {
 					ui.Text(c, tl("这些文件夹里没有视频")).FontSize(14).TextColor(pal.muted)

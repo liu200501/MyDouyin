@@ -3321,7 +3321,7 @@ func (a *app) biliClassicDrawerHead(c *ui.Context, b *biliApp, bp *biliPlayer) {
 				a.biliOpenSpace(bp.video.Owner.MID, bp.video.Owner.Name, bp.video.Owner.Avatar)
 			}
 		}
-		a.biliFollowButton(c, bp)
+		a.biliPlayerFollowButton(c, bp)
 		if iconButton(c.Key("bili-drawer-close"), iconClose, 14, pal.muted, "收起侧栏").Clicked() {
 			bp.drawerOpen = false
 		}
@@ -3424,7 +3424,7 @@ func (a *app) biliDetailDrawerBody(c *ui.Context, b *biliApp, bp *biliPlayer, ow
 						a.biliOpenSpace(bp.video.Owner.MID, bp.video.Owner.Name, bp.video.Owner.Avatar)
 					}
 				}
-				a.biliFollowButton(c, bp)
+				a.biliPlayerFollowButton(c, bp)
 			})
 		}
 

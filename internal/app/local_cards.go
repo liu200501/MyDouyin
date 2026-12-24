@@ -149,7 +149,7 @@ func (a *app) drawLocalMediaCard(c *ui.Context, p *page, i int, s *slot, info lo
 		if info.folder {
 			a.openLocalEntry(s.v.ID)
 		} else {
-			a.playLocalOrExternal(p, i)
+			a.localPlayVideo(p, i)
 		}
 	}
 	return b

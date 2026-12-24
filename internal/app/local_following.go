@@ -263,6 +263,7 @@ func (a *app) loadLocalFollowingCache() bool {
 	for i := range f.creators {
 		f.creators[i].PlayCount = plays[f.creators[i].ID]
 	}
+	f.creators = a.localBiliSyncCreators(f.creators)
 	l.following = f
 	return true
 }
@@ -527,6 +528,7 @@ func (a *app) buildLocalFollowing() localFollowing {
 			addCreator(c, ws)
 		})
 	}
+	out.creators = a.localBiliSyncCreators(out.creators)
 	return out
 }
 

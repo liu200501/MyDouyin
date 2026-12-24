@@ -173,7 +173,7 @@ func (a *app) localWorkCell(c *ui.Context, p *page, i int, s *slot, width float3
 		}
 	})
 	if b.Clicked() {
-		a.playLocalOrExternal(p, i)
+		a.localPlayVideo(p, i)
 	}
 	return b
 }

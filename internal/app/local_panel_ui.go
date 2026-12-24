@@ -161,7 +161,7 @@ func (a *app) localPanelCell(c *ui.Context, v dy.Video, width float32, playing b
 func (a *app) playLocalPanelVideo(p *page, v dy.Video) {
 	for i, s := range p.list {
 		if s.v.ID == v.ID {
-			a.playLocalOrExternal(p, i)
+			a.localPlayVideo(p, i)
 			return
 		}
 	}
@@ -170,5 +170,5 @@ func (a *app) playLocalPanelVideo(p *page, v dy.Video) {
 		s.resolve = a.resolveOpenListVideo
 	}
 	p.list = append(p.list, s)
-	a.playLocalOrExternal(p, len(p.list)-1)
+	a.localPlayVideo(p, len(p.list)-1)
 }

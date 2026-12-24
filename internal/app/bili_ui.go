@@ -1446,6 +1446,11 @@ func (a *app) biliVideoCardWithOpen(c *ui.Context, b *biliApp, v bili.Video, spe
 	wrap.Children(func() {
 		displayTitle := biliFirstNonEmpty(v.Title, onOff(v.Invalid, "已失效视频", ""))
 		textPost := v.Dynamic != nil && v.Cover == "" && v.BVID == "" && v.EPID == 0
+		isLocal := a.mode == modeBiLocal
+		coverFit := ui.Cover
+		if isLocal {
+			coverFit = ui.Contain // local covers keep their own aspect and fit the height
+		}
 		coverWrap := ui.Box(c.Key("cover")).AspectRatio(16.0 / 9.0).Radius(spec.coverRadius).Clip().Background(pal.well)
 		if spec.batchMode && spec.selected {
 			coverWrap.Border(2, pal.accent)
@@ -1467,7 +1472,7 @@ func (a *app) biliVideoCardWithOpen(c *ui.Context, b *biliApp, v bili.Video, spe
 					return
 				}
 				if bmp := b.gridCover(v.Cover); bmp != nil {
-					ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover).Transition(coverFadeFor(bmp))
+					ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(coverFit).Transition(coverFadeFor(bmp))
 				}
 				if v.Invalid {
 					ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Background(ui.RGBA(0, 0, 0, 0.38)).PassThrough()
@@ -1579,6 +1584,7 @@ func (a *app) biliVideoCardWithOpen(c *ui.Context, b *biliApp, v bili.Video, spe
 		// Two-line UP avatar + author/date/tag footer (clicking jumps to UP Space),
 		// paired with the card's subtle ⋯ dislike / block menu on homepage feeds (#428).
 		cardKey := biliFirstNonEmpty(v.BVID, v.Title)
+		localOwner, localOwn := a.biliLocalCreatorForVideo(v)
 		menuOpen := spec.canDislike && b != nil && b.cardMenuKey != "" && b.cardMenuKey == cardKey
 		ui.Row(c.Key("foot")).Gap(4).AlignItems(ui.Center).Children(func() {
 			upRow := ui.ButtonBase(c.Key("up")).Row().Grow(1).Shrink(1).MinWidth(0).Gap(10).AlignItems(ui.Center).Justify(ui.Start).FocusRing(false).Label(tl(biliFirstNonEmpty(v.Owner.Name, "UP主")))
@@ -1621,12 +1627,18 @@ func (a *app) biliVideoCardWithOpen(c *ui.Context, b *biliApp, v bili.Video, spe
 					}
 				})
 			})
-			if upRow.Clicked() && !a.browserHandleCardClick(upRow, openSpaceInTab) {
-				if spec.batchMode {
+			if upRow.Clicked() {
+				switch {
+				case spec.batchMode:
 					open()
-				} else if v.Owner.MID > 0 {
+				case localOwn:
+					a.biliOpenLocalCreator(localOwner)
+				case !a.browserHandleCardClick(upRow, openSpaceInTab) && v.Owner.MID > 0:
 					a.biliOpenSpace(v.Owner.MID, v.Owner.Name, v.Owner.Avatar)
 				}
+			}
+			if localOwn {
+				a.biliLocalFollowPill(c, localOwner)
 			}
 
 			if spec.canDislike && v.BVID != "" && (cardHov || menuOpen) {

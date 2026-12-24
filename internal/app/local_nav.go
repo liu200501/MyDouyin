@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"douyin/internal/dy"
+	"github.com/egoist/mygo/ui"
 )
 
 func (a *app) openLocalFolderPath(dir string) {
@@ -99,6 +100,51 @@ func (a *app) localPageCopy() *page {
 		q.list[i] = &cp
 	}
 	return q
+}
+
+// localPageCopyOf makes an independent copy of p (and its slots) for playing
+// a video in a new browser tab.
+func localPageCopyOf(src *page) *page {
+	if src == nil {
+		return nil
+	}
+	q := *src
+	q.gridList = ui.ListState{}
+	q.list = make([]*slot, len(src.list))
+	for i, s := range src.list {
+		cp := *s
+		q.list[i] = &cp
+	}
+	if src.local != nil {
+		ls := *src.local
+		q.local = &ls
+	}
+	return &q
+}
+
+// localPlayVideo plays a local video from p: in browser tab mode it opens in a
+// new tab, leaving the list page where it was.
+func (a *app) localPlayVideo(p *page, i int) {
+	if p == nil || i < 0 || i >= len(p.list) {
+		return
+	}
+	if !a.browser.on {
+		a.playLocalOrExternal(p, i)
+		return
+	}
+	id := p.list[i].v.ID
+	a.openLocalInNewTab(modeDyLocal, func() {
+		q := localPageCopyOf(p)
+		a.root(q)
+		idx := 0
+		for j, s := range q.list {
+			if s.v.ID == id {
+				idx = j
+				break
+			}
+		}
+		a.playLocalOrExternal(q, idx)
+	})
 }
 
 // openLocalCreatorWorks opens the compact TA的作品 view an avatar press shows.

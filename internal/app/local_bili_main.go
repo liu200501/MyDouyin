@@ -63,5 +63,15 @@ func (a *app) localBiliTopBar(c *ui.Context, b *biliApp) {
 				a.brandSwitcher(c)
 			}
 		})
+		if b.top() == nil {
+			if sel, ok := a.selectedRootGroup(a.localRootGroups()); ok && sel.Key != "" {
+				ui.Row(c.Key("local-bili-selected-group")).Height(28).PaddingX(10).Radius(8).
+					AlignItems(ui.Center).Gap(5).Background(pal.accent.Alpha(0.16)).Border(1, pal.accent.Alpha(0.38)).
+					Label(tl("当前分组：" + sel.Short)).Children(func() {
+					ui.Icon(c, iconFolder).Size(13, 13).TextColor(pal.accent)
+					ui.Text(c, tl(sel.Short)).FontSize(12.5).FontWeight(700).TextColor(pal.accent).SingleLine()
+				})
+			}
+		}
 	})
 }

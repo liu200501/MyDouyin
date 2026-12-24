@@ -932,7 +932,7 @@ func (a *app) localCard(c *ui.Context, p *page, i int, s *slot) ui.Element {
 		ui.Text(c, tl(dir)).FontSize(12).TextColor(pal.faint).SingleLine()
 	})
 	if b.Clicked() {
-		a.playLocalOrExternal(p, i)
+		a.localPlayVideo(p, i)
 	}
 	return b
 }

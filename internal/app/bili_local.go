@@ -227,7 +227,12 @@ func (a *app) biliLocalGrid(c *ui.Context, b *biliApp, key string, vs []dy.Video
 	list.side = 0
 	list.onOpen = func(idx int, _ bili.Video) {
 		if idx >= 0 && idx < shown {
-			a.biliOpenLocalVideo(vs[idx])
+			v := vs[idx]
+			if a.browser.on {
+				a.openLocalInNewTab(modeBiLocal, func() { a.biliOpenLocalVideo(v) })
+				return
+			}
+			a.biliOpenLocalVideo(v)
 		}
 	}
 	a.biliVideoGrid(c, b, key, list, empty, func() {
@@ -375,7 +380,7 @@ func (a *app) biliLocalFavoritesBody(c *ui.Context, b *biliApp) {
 // biliLocalFollowingRow matches Douyin's 本地 row: creator info on the left,
 // a preview strip of their works on the right, opening B站's local UP space.
 func (a *app) biliLocalFollowingRow(c *ui.Context, p *page, cr localCreator, idxs []int) {
-	const leftW float32 = 236
+	const leftW float32 = 300
 	const rowPad, rowGap float32 = 14, 14
 	w, _ := a.roomSize(c)
 	inner := w - a.pageLeft() - 24 - barGutter - 16
@@ -414,6 +419,7 @@ func (a *app) biliLocalFollowingRow(c *ui.Context, p *page, cr localCreator, idx
 			if nb.Clicked() {
 				open()
 			}
+			a.biliLocalFollowPill(c, cr)
 		})
 		ui.Row(c.Key("bili-local-row-preview:" + cr.ID)).Grow(1).Shrink(1).MinWidth(0).Gap(12).
 			AlignItems(ui.Start).Children(func() {
@@ -464,24 +470,75 @@ func (a *app) biliOpenLocalPlayerOwner(bp *biliPlayer) bool {
 	if bp == nil || !bp.localMedia {
 		return false
 	}
+	if cr, ok := a.biliLocalPlayerCreator(bp); ok {
+		a.biliHidePlayer()
+		a.biliOpenLocalCreator(cr)
+		return true
+	}
+	return true
+}
+
+func (a *app) biliLocalPlayerCreator(bp *biliPlayer) (localCreator, bool) {
+	if bp == nil || !bp.localMedia {
+		return localCreator{}, false
+	}
 	if w, ok := a.localWorkOf(bp.localVideo.ID); ok {
 		if cr, ok := a.localCreatorByID(w.CreatorID); ok {
-			a.biliHidePlayer()
-			a.biliOpenLocalCreator(cr)
-			return true
+			return cr, true
 		}
 	}
 	name := bp.video.Owner.Name
 	if name != "" {
 		for _, cr := range a.localDisplayCreators() {
 			if cr.Name == name {
-				a.biliHidePlayer()
-				a.biliOpenLocalCreator(cr)
-				return true
+				return cr, true
 			}
 		}
 	}
-	return true
+	return localCreator{}, false
+}
+
+// biliLocalCreatorForVideo resolves the local creator behind a MyBiLocal card.
+func (a *app) biliLocalCreatorForVideo(v bili.Video) (localCreator, bool) {
+	if a.mode != modeBiLocal {
+		return localCreator{}, false
+	}
+	if w, ok := a.localWorkOf(v.BVID); ok {
+		if cr, ok := a.localCreatorByID(w.CreatorID); ok {
+			return cr, true
+		}
+	}
+	if v.Owner.Name != "" {
+		for _, cr := range a.localDisplayCreators() {
+			if cr.Name == v.Owner.Name {
+				return cr, true
+			}
+		}
+	}
+	return localCreator{}, false
+}
+
+// biliLocalFollowPill draws the 关注/已关注 button for a local creator.
+func (a *app) biliLocalFollowPill(c *ui.Context, cr localCreator) {
+	if cr.ID == "" {
+		return
+	}
+	followed := a.localIsFollowed(cr.ID)
+	if followPill(c, "bili-local-follow", onOff(followed, "已关注", "+ 关注"), followed, false) {
+		followed = a.localToggleFollow(cr.ID)
+		a.toast = onOff(followed, "已关注", "已取消关注")
+		a.redraw()
+	}
+}
+
+func (a *app) biliPlayerFollowButton(c *ui.Context, bp *biliPlayer) {
+	if bp != nil && bp.localMedia {
+		if cr, ok := a.biliLocalPlayerCreator(bp); ok {
+			a.biliLocalFollowPill(c, cr)
+		}
+		return
+	}
+	a.biliFollowButton(c, bp)
 }
 
 func (a *app) biliLocalSpaceRefresh(sp *localBiliSpace) {
