@@ -43,6 +43,8 @@ func init() {
 	enText["修改时间：%s"] = "Modified: %s"
 	enText["具体路径：%s"] = "Path: %s"
 	enText["中文路径：%s"] = "Decoded path: %s"
+	enText["找不到 OpenList 连接"] = "OpenList connection not found"
+	enText["当前 OpenList 不支持重命名"] = "This OpenList connection does not support renaming"
 	enText["网盘视频不支持重命名"] = "Cloud videos cannot be renamed"
 	enText["已用 %s 打开"] = "Opened with %s"
 	enText["内置解码不支持该视频，请安装系统的 HEVC 解码扩展"] = "Built-in decoder does not support this video; install the HEVC video extension"
