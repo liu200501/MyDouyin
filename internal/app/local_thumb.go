@@ -19,11 +19,8 @@ func localThumbURL(path string) string {
 }
 
 func localThumbCacheFile(a *app, path string) string {
-	if a.cacheDir == "" {
-		return ""
-	}
 	sum := sha256.Sum256([]byte(path))
-	dir := filepath.Join(a.cacheDir, "local-thumbs")
+	dir := programTempThumbDir()
 	_ = os.MkdirAll(dir, 0o755)
 	return filepath.Join(dir, hex.EncodeToString(sum[:16])+".jpg")
 }
@@ -65,11 +62,15 @@ func makeLocalThumbnail(path string, size int) ([]byte, error) {
 		defer cancel()
 		args := []string{"-nostdin", "-v", "error", "-ss", "1", "-i", path, "-frames:v", "1",
 			"-vf", "scale=320:-2:force_original_aspect_ratio=decrease", "-q:v", "5", "-f", "image2pipe", "-vcodec", "mjpeg", "pipe:1"}
-		if out, err := exec.CommandContext(ctx, ffmpeg, args...).Output(); err == nil && len(out) > 0 {
+		cmd1 := exec.CommandContext(ctx, ffmpeg, args...)
+		hideExecWindow(cmd1)
+		if out, err := cmd1.Output(); err == nil && len(out) > 0 {
 			return out, nil
 		}
 		args[4] = "0"
-		if out, err := exec.CommandContext(ctx, ffmpeg, args...).Output(); err == nil && len(out) > 0 {
+		cmd2 := exec.CommandContext(ctx, ffmpeg, args...)
+		hideExecWindow(cmd2)
+		if out, err := cmd2.Output(); err == nil && len(out) > 0 {
 			return out, nil
 		}
 	}

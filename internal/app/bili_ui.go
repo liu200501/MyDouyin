@@ -923,10 +923,13 @@ func biliWideRow(c *ui.Context, inset float32, cols int, spec biliGridSpec, row,
 	})
 }
 
-func (b *biliApp) gridCover(url string) *ui.Bitmap {
+func (b *biliApp) gridCover(url, key string) *ui.Bitmap {
 	u := url
 	if !strings.HasPrefix(u, localThumbScheme) && (strings.Contains(u, "hdslb.com/") || strings.HasPrefix(u, "//")) {
 		u = bili.ResizeImageURL(u, 672, 378)
+	}
+	if b != nil && b.svc == nil && key != "" {
+		return b.img.getKeyed(key, u, coverEdge)
 	}
 	return b.img.getSized(u, coverEdge)
 }
@@ -976,7 +979,7 @@ func (a *app) biliWideCardView(c *ui.Context, b *biliApp, wc biliWideCard) bool 
 				FocusRing(false).Label(tl(wc.video.Title))
 			a.browserCardInput(coverBtn, openInTab)
 			coverBtn.Children(func() {
-				if bmp := b.gridCover(wc.video.Cover); bmp != nil {
+				if bmp := b.gridCover(wc.video.Cover, wc.video.BVID); bmp != nil {
 					ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover).Transition(coverFadeFor(bmp))
 				}
 				if hov {
@@ -1471,7 +1474,7 @@ func (a *app) biliVideoCardWithOpen(c *ui.Context, b *biliApp, v bili.Video, spe
 					})
 					return
 				}
-				if bmp := b.gridCover(v.Cover); bmp != nil {
+				if bmp := b.gridCover(v.Cover, v.BVID); bmp != nil {
 					ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(coverFit).Transition(coverFadeFor(bmp))
 				}
 				if v.Invalid {

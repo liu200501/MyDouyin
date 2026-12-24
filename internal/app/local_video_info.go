@@ -2,10 +2,14 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -26,12 +30,83 @@ type localVideoInfo struct {
 	mod      time.Time
 }
 
+type localVideoInfoCache struct {
+	Width    int           `json:"width"`
+	Height   int           `json:"height"`
+	Bitrate  int64         `json:"bitrate"`
+	Codec    string        `json:"codec"`
+	Duration time.Duration `json:"duration"`
+	URL      string        `json:"url,omitempty"`
+	Mod      time.Time     `json:"mod,omitempty"`
+	Updated  time.Time     `json:"updated"`
+}
+
+func localVideoInfoCacheFile(key string) string {
+	if key == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(key))
+	return filepath.Join(programVideoInfoDir(), hex.EncodeToString(sum[:16])+".json")
+}
+
+func loadLocalVideoInfoCache(v dy.Video, key string) *localVideoInfo {
+	path := localVideoInfoCacheFile(key)
+	if path == "" {
+		return nil
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil || len(raw) == 0 {
+		return nil
+	}
+	var c localVideoInfoCache
+	if err := json.Unmarshal(raw, &c); err != nil || c.Updated.IsZero() {
+		return nil
+	}
+	if !isOpenListLocal(v) {
+		if fi, err := os.Stat(localVideoPath(v)); err == nil {
+			if !c.Mod.Equal(fi.ModTime()) {
+				return nil
+			}
+		}
+	}
+	return &localVideoInfo{
+		width: c.Width, height: c.Height, bitrate: c.Bitrate,
+		codec: c.Codec, duration: c.Duration, url: c.URL, mod: c.Mod,
+	}
+}
+
+func saveLocalVideoInfoCache(key string, info *localVideoInfo) {
+	path := localVideoInfoCacheFile(key)
+	if path == "" || info == nil || info.err != "" {
+		return
+	}
+	c := localVideoInfoCache{
+		Width: info.width, Height: info.height, Bitrate: info.bitrate,
+		Codec: info.codec, Duration: info.duration, URL: info.url,
+		Mod: info.mod, Updated: time.Now(),
+	}
+	raw, err := json.MarshalIndent(c, "", "  ")
+	if err != nil {
+		return
+	}
+	dir := programVideoInfoDir()
+	_ = os.MkdirAll(dir, 0o755)
+	_ = writeFileAtomic(dir, path, append(raw, '\n'))
+}
+
 func (a *app) localVideoInfoFor(v dy.Video, key, resolvedURL string) *localVideoInfo {
 	u := a.localState()
 	if u.videoInfos == nil {
 		u.videoInfos = make(map[string]*localVideoInfo)
 	}
 	if info, ok := u.videoInfos[key]; ok {
+		return info
+	}
+	if info := loadLocalVideoInfoCache(v, key); info != nil {
+		if info.url == "" {
+			info.url = resolvedURL
+		}
+		u.videoInfos[key] = info
 		return info
 	}
 	info := &localVideoInfo{loading: true, url: resolvedURL}
@@ -63,9 +138,7 @@ func (a *app) localVideoInfoFor(v dy.Video, key, resolvedURL string) *localVideo
 		} else {
 			probed := probeVideoInfo(key, nil)
 			res.width, res.height, res.bitrate, res.codec, res.duration, res.err = probed.width, probed.height, probed.bitrate, probed.codec, probed.duration, probed.err
-			if a.lv.files.httpPlayURL(key) != "" {
-				res.url = a.lv.files.httpPlayURL(key)
-			}
+			res.url = a.lv.files.httpPlayURL(key)
 			if fi, err := os.Stat(key); err == nil {
 				res.mod = fi.ModTime()
 			}
@@ -73,6 +146,9 @@ func (a *app) localVideoInfoFor(v dy.Video, key, resolvedURL string) *localVideo
 		a.post(func() {
 			if cur := u.videoInfos[key]; cur == info {
 				*cur = res
+			}
+			if res.err == "" {
+				saveLocalVideoInfoCache(key, &res)
 			}
 			a.redraw()
 		})
@@ -97,7 +173,9 @@ func probeVideoInfo(raw string, headers map[string]string) localVideoInfo {
 		args = append(args, "-headers", h.String())
 	}
 	args = append(args, raw)
-	out, err := exec.CommandContext(ctx, "ffprobe", args...).Output()
+	cmd := exec.CommandContext(ctx, "ffprobe", args...)
+	hideExecWindow(cmd)
+	out, err := cmd.Output()
 	if err != nil {
 		msg := err.Error()
 		if ctx.Err() != nil {
@@ -139,6 +217,24 @@ func probeVideoInfo(raw string, headers map[string]string) localVideoInfo {
 		info.duration = time.Duration(secs * float64(time.Second))
 	}
 	return info
+}
+
+func localDecodedPath(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	if strings.HasPrefix(raw, localIDPrefix+openListLocalName) {
+		if _, remotePath, ok := parseOpenListVideoID(raw); ok {
+			return remotePath
+		}
+	}
+	if u, err := url.Parse(raw); err == nil && u.Scheme != "" {
+		return u.Scheme + "://" + u.Host + u.Path
+	}
+	if s, err := url.PathUnescape(raw); err == nil {
+		return s
+	}
+	return raw
 }
 
 func localCodecLabel(codec string) string {
@@ -185,6 +281,67 @@ func localDurationLabel(d time.Duration) string {
 	return fmt.Sprintf("%02d:%02d", m, s)
 }
 
+// localVideoInfoBody renders the shared B站-style video info form used by
+// both MyDyLocal's comment area and MyBiLocal's 视频信息 drawer.
+func (a *app) localVideoInfoBody(c *ui.Context, v dy.Video, key, resolvedURL string, commit func(string)) {
+	u := a.localState()
+	renamable := canRenameLocalVideo(v) || canRenameOpenListVideo(v)
+	name := localVideoFileName(v)
+	if name == "" {
+		name = localVideoNameFromKey(key)
+	}
+	if u.biliInfoKey != key {
+		u.biliInfoKey = key
+		u.biliInfoDraft = name
+		u.biliInfoBox = ui.Handle{}
+	}
+	info := a.localVideoInfoFor(v, key, resolvedURL)
+	ui.Row(c.Key("local-vinfo-name-row")).Gap(8).AlignItems(ui.Center).Children(func() {
+		if renamable {
+			in := ui.TextInputBase(c.Key("local-vinfo-name"), &u.biliInfoDraft).Bind(&u.biliInfoBox).
+				Grow(1).Height(34).PaddingX(8).Radius(7).Background(pal.pillBg).Border(1, pal.hairline).
+				TextColor(pal.text).Label(tl("文件名")).Placeholder(tl("文件名"))
+			if in.Submitted() {
+				commit(u.biliInfoDraft)
+			}
+			if ui.Button(c.Key("local-vinfo-rename"), tl("保存")).Clicked() {
+				commit(u.biliInfoDraft)
+			}
+		} else {
+			ui.Text(c, tl(name)).FontSize(13.5).FontWeight(600).TextColor(pal.strong).Grow(1).Shrink(1).MinWidth(0).Selectable()
+		}
+	})
+	ui.Box(c).FillWidth().Height(1).Background(pal.hairline)
+
+	switch {
+	case info == nil || info.loading:
+		ui.Text(c, tl("正在读取视频信息…")).FontSize(12.5).TextColor(pal.muted)
+	case info.err != "":
+		ui.Text(c, tl(fmt.Sprintf("视频信息读取失败：%s", info.err))).FontSize(12).TextColor(pal.muted).MaxLines(3).Selectable()
+	default:
+		ui.Text(c, tl(fmt.Sprintf("分辨率：%d × %d", info.width, info.height))).FontSize(12.5).TextColor(pal.text).Selectable()
+		ui.Text(c, tl("码率："+localBitrateLabel(info.bitrate))).FontSize(12.5).TextColor(pal.text).Selectable()
+		ui.Text(c, tl("编码格式："+localCodecLabel(info.codec))).FontSize(12.5).TextColor(pal.text).Selectable()
+		ui.Text(c, tl("时长："+localDurationLabel(info.duration))).FontSize(12.5).TextColor(pal.text).Selectable()
+	}
+	if !info.mod.IsZero() {
+		ui.Text(c, tl("修改时间："+info.mod.Format("2006-01-02 15:04:05"))).FontSize(12.5).TextColor(pal.text).Selectable()
+	}
+	pathText := info.url
+	if pathText == "" && resolvedURL != "" {
+		pathText = resolvedURL
+	}
+	if pathText == "" && canRenameLocalVideo(v) {
+		pathText = a.lv.files.httpPlayURL(key)
+	}
+	if pathText != "" {
+		ui.Text(c, tl("具体路径："+pathText)).FontSize(12.5).TextColor(pal.text).Selectable()
+		if decoded := localDecodedPath(pathText); decoded != "" && decoded != pathText {
+			ui.Text(c, tl("中文路径："+decoded)).FontSize(12.5).TextColor(pal.text).Selectable()
+		}
+	}
+}
+
 func (a *app) biliLocalCommitRename(bp *biliPlayer, name string) {
 	if bp == nil || bp.localKey == "" {
 		return
@@ -192,10 +349,13 @@ func (a *app) biliLocalCommitRename(bp *biliPlayer, name string) {
 	b := a.ensureBili()
 	old := bp.localVideo
 	oldKey := bp.localKey
-	newV, err := a.renameLocalVideo(old, name)
-	if err != nil && bp.localMedia {
+	if canRenameOpenListVideo(old) {
 		a.biliHidePlayer()
-		newV, err = a.renameLocalVideo(old, name)
+	}
+	newV, err := a.renameAnyLocalVideo(old, name)
+	if err != nil && canRenameLocalVideo(old) {
+		a.biliHidePlayer()
+		newV, err = a.renameAnyLocalVideo(old, name)
 	}
 	if err != nil {
 		a.toast = "重命名失败：" + err.Error()
@@ -239,58 +399,57 @@ func (a *app) biliLocalVideoInfoDrawerBody(c *ui.Context, b *biliApp, bp *biliPl
 	if key == "" {
 		key = localVideoPath(bp.localVideo)
 	}
-	u := a.localState()
-	renamable := canRenameLocalVideo(bp.localVideo)
-	name := localVideoFileName(bp.localVideo)
-	if name == "" {
-		name = localVideoNameFromKey(key)
-	}
-	if u.biliInfoKey != key {
-		u.biliInfoKey = key
-		u.biliInfoDraft = name
-		u.biliInfoBox = ui.Handle{}
-	}
-	info := a.localVideoInfoFor(bp.localVideo, key, bp.localURL)
 	ui.Scroll(c.Key("bili-local-vinfo")).Grow(1).MinHeight(0).FillWidth().
 		AlignItems(ui.Stretch).Padding(12, 14, 16, 14).Gap(10).Children(func() {
-		// First row: file name, editable for local disk files.
-		ui.Row(c.Key("bili-local-vinfo-name-row")).Gap(8).AlignItems(ui.Center).Children(func() {
-			if renamable {
-				in := ui.TextInputBase(c.Key("bili-local-vinfo-name"), &u.biliInfoDraft).Bind(&u.biliInfoBox).
-					Grow(1).Height(34).PaddingX(8).Radius(7).Background(pal.pillBg).Border(1, pal.hairline).
-					TextColor(pal.text).Label(tl("文件名")).Placeholder(tl("文件名"))
-				if in.Submitted() {
-					a.biliLocalCommitRename(bp, u.biliInfoDraft)
-				}
-				if ui.Button(c.Key("bili-local-vinfo-rename"), tl("保存")).Clicked() {
-					a.biliLocalCommitRename(bp, u.biliInfoDraft)
-				}
-			} else {
-				ui.Text(c, tl(name)).FontSize(13.5).FontWeight(600).TextColor(pal.strong).Grow(1).Shrink(1).MinWidth(0).Selectable()
+		a.localVideoInfoBody(c, bp.localVideo, key, bp.localURL, func(name string) {
+			a.biliLocalCommitRename(bp, name)
+		})
+	})
+}
+
+func (a *app) localDyVideoInfoPanel(c *ui.Context, p *page, panelW float32) {
+	if p == nil || p.idx < 0 || p.idx >= len(p.list) {
+		return
+	}
+	s := p.list[p.idx]
+	v := s.v
+	key := localVideoPath(v)
+	panel := a.panelWidth(ui.Column(c.Key("local-dy-vinfo")).Radius(12).Clip().
+		Background(pal.raised), panelW)
+	panel.Border(1, pal.cardBorder)
+	panel.Children(func() {
+		ui.Row(c.Key("local-dy-vinfo-head")).Padding(10, 8, 6, 14).Gap(16).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, tl("视频信息")).FontSize(13.5).FontWeight(700).TextColor(pal.strong)
+			ui.Box(c).Grow(1)
+			if iconButton(c.Key("local-dy-vinfo-close"), iconClose, 15, pal.muted, "关闭").Clicked() {
+				a.localState().localInfoOpen = false
 			}
 		})
-		ui.Box(c).FillWidth().Height(1).Background(pal.hairline)
-
-		switch {
-		case info == nil || info.loading:
-			ui.Text(c, tl("正在读取视频信息…")).FontSize(12.5).TextColor(pal.muted)
-		case info.err != "":
-			ui.Text(c, tl(fmt.Sprintf("视频信息读取失败：%s", info.err))).FontSize(12).TextColor(pal.muted).MaxLines(3).Selectable()
-		default:
-			ui.Text(c, tl(fmt.Sprintf("分辨率：%d × %d", info.width, info.height))).FontSize(12.5).TextColor(pal.text).Selectable()
-			ui.Text(c, tl("码率："+localBitrateLabel(info.bitrate))).FontSize(12.5).TextColor(pal.text).Selectable()
-			ui.Text(c, tl("编码格式："+localCodecLabel(info.codec))).FontSize(12.5).TextColor(pal.text).Selectable()
-			ui.Text(c, tl("时长："+localDurationLabel(info.duration))).FontSize(12.5).TextColor(pal.text).Selectable()
-		}
-		if !info.mod.IsZero() {
-			ui.Text(c, tl("修改时间："+info.mod.Format("2006-01-02 15:04:05"))).FontSize(12.5).TextColor(pal.text).Selectable()
-		}
-		pathText := info.url
-		if pathText == "" && renamable {
-			pathText = a.lv.files.httpPlayURL(key)
-		}
-		if pathText != "" {
-			ui.Text(c, tl("具体路径："+pathText)).FontSize(12.5).TextColor(pal.text).Selectable()
-		}
+		ui.Scroll(c.Key("local-dy-vinfo-scroll")).Grow(1).MinHeight(0).FillWidth().
+			AlignItems(ui.Stretch).Padding(12, 14, 16, 14).Gap(10).Children(func() {
+			a.localVideoInfoBody(c, v, key, "", func(name string) {
+				newV, err := a.renameAnyLocalVideo(v, name)
+				if err != nil && canRenameLocalVideo(v) && s.opened() {
+					old := v
+					a.release(s)
+					newV, err = a.renameAnyLocalVideo(old, name)
+					if err == nil {
+						s.v = newV
+						a.prepare(s)
+					}
+				}
+				if err != nil {
+					a.toast = "重命名失败：" + err.Error()
+					return
+				}
+				s.v = newV
+				u := a.localState()
+				u.biliInfoKey = localVideoPath(newV)
+				u.biliInfoDraft = localVideoFileName(newV)
+				a.localBiliInvalidateLists()
+				a.toast = "已重命名"
+				a.redraw()
+			})
+		})
 	})
 }

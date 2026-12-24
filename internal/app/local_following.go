@@ -633,7 +633,39 @@ func (a *app) loadLocalFollowing() { a.startLocalFollowing(false) }
 func (a *app) refreshLocalFollowing() {
 	a.startLocalFollowing(true)
 	a.img.retryFailed()
+	a.rebuildModifiedLocalThumbs()
 	a.refreshLocalFollowingPages()
+}
+
+// rebuildModifiedLocalThumbs invalidates only cache entries whose source file
+// changed since the thumbnail/video-info cache was written.
+func (a *app) rebuildModifiedLocalThumbs() {
+	if a.localImg != nil {
+		a.localImg.retryFailed()
+	}
+	if a.bili != nil && a.bili.svc == nil && a.bili.img != nil {
+		a.bili.img.retryFailed()
+	}
+	for _, w := range a.lv.following.works {
+		if !isLocalVideo(w.Video) || isOpenListLocal(w.Video) {
+			continue
+		}
+		path := localVideoPath(w.Video)
+		fi, err := os.Stat(path)
+		if err != nil {
+			continue
+		}
+		if thumb := localThumbCacheFile(a, path); thumb != "" {
+			if ci, err := os.Stat(thumb); err == nil && ci.ModTime().Before(fi.ModTime()) {
+				_ = os.Remove(thumb)
+			}
+		}
+		if info := localVideoInfoCacheFile(path); info != "" {
+			if ci, err := os.Stat(info); err == nil && ci.ModTime().Before(fi.ModTime()) {
+				_ = os.Remove(info)
+			}
+		}
+	}
 }
 
 func (a *app) resetLocalFollowing() {

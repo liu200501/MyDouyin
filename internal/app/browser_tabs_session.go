@@ -806,7 +806,7 @@ func (a *app) browserEnsureTabSession(t *browserTab) {
 		t.ml = a.browserNewLiveInstance()
 	case modeXimalaya:
 		t.xm = a.browserNewXMInstance()
-	case modeDouyin, modeTikTok:
+	case modeDouyin, modeTikTok, modeDyLocal:
 		t.short = a.browserNewShortSession(t.mode)
 	default:
 		if t.mode.isPlugin() {
@@ -938,11 +938,11 @@ func (a *app) browserDetachTabVisuals(t *browserTab) {
 		return
 	}
 	switch t.mode {
-	case modeDouyin, modeTikTok:
+	case modeDouyin, modeTikTok, modeDyLocal:
 		if s := t.short; s != nil && len(s.pages) > 0 && s.pages[len(s.pages)-1] != nil {
 			s.pages[len(s.pages)-1].paused = s.paused
 		}
-	case modeBili:
+	case modeBili, modeBiLocal:
 		if b := t.bili; b != nil {
 			b.stopPreview()
 			if a.bili == b {
@@ -1073,7 +1073,7 @@ func (a *app) browserSuspendTabMedia(t *browserTab, backgroundOnly bool) {
 				releasePage(p)
 			}
 		}
-		if !a.browserHasOtherShortTab(t.id) {
+		if t.mode != modeDyLocal && !a.browserHasOtherShortTab(t.id) {
 			a.img.clear()
 			a.photos.clear()
 		}
@@ -1081,7 +1081,7 @@ func (a *app) browserSuspendTabMedia(t *browserTab, backgroundOnly bool) {
 			a.mainVideo.hide()
 			a.mainVideo.player = nil
 		}
-	case modeBili:
+	case modeBili, modeBiLocal:
 		b := t.bili
 		if b == nil {
 			return

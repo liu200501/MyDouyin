@@ -249,6 +249,13 @@ func (a *app) loadLocalVideos() {
 	l := &a.lv
 	l.owner = a
 	a.initLocalBiliStore()
+	if a.localImg == nil {
+		a.localImg = newImages(a.fetchImage, a.post)
+		a.localImg.failed = a.imageFailed
+		a.localImg.cacheDir = programTempThumbDir()
+		a.localImg.keep, a.localImg.budget = 96, 56<<20
+		a.localImg.releasePixels = a.win != nil
+	}
 	if a.settingsFile != "" {
 		l.file = filepath.Join(filepath.Dir(a.settingsFile), "local-videos.json")
 		l.openFile = filepath.Join(filepath.Dir(a.settingsFile), "local-openlist.json")
@@ -1055,11 +1062,7 @@ func (a *app) localRail(c *ui.Context, s *slot, icon, gap, alpha float32, active
 					Label(tl("TA的作品")).Radius(999).Border(2, white)
 				ab.Children(func() { a.avatar(c, vid, cr.Avatar, cr.Name, avatarSize) })
 				if ab.Clicked() {
-					if a.isLocalTabActive() {
-						a.openLocalInNewTab(a.mode, func() { a.openLocalCreator(cr.ID) })
-					} else {
-						a.toggleLocalWorksPanel(cr.ID)
-					}
+					a.toggleLocalWorksPanel(cr.ID)
 				}
 			}
 			if !canFollow || a.localIsFollowed(w.CreatorID) {
@@ -1082,7 +1085,11 @@ func (a *app) localRail(c *ui.Context, s *slot, icon, gap, alpha float32, active
 			a.like(s)
 		}
 		if action("comments", iconComment, "评论", count(s.v.Comments), white).Clicked() {
-			a.toast = "本地视频没有评论"
+			u.localInfoOpen = !u.localInfoOpen
+			if u.localInfoOpen {
+				a.lv.panel.open = false
+				u.biliInfoKey = ""
+			}
 		}
 		collectBtn := action("collects", iconStar, onOff(s.v.Saved, "取消收藏", "收藏"), count(s.v.Collects), onOff(s.v.Saved, starColor, white))
 		if collectBtn.Clicked() {

@@ -477,6 +477,7 @@ type app struct {
 	buttonsHide  bool                     // the window's buttons hide until hovered, as last set (syncWindowButtons)
 	titleBarH    int                      // the window's buttons' height in DIPs, as last set (syncTitleBarHeight)
 	img          *images                  // covers and avatars
+	localImg     *images                  // local/OpenList thumbnails cached in program/temp
 	imgFailShown bool                     // a TikTok picture's failure was told once (imageFailed)
 	emoji        map[string]string        // Douyin's emoji by name, as [微笑], once a text asked for them (emojiSpans)
 	emojiList    []dy.Emoji               // Douyin's emojis in official order for the picker
@@ -920,6 +921,7 @@ type app struct {
 	localSurface        localSurfaceKind // MyDyLocal / MyBiLocal independent local mode
 	localUI             *localUIState    // private UI state of the active local tab
 	localClassicMine    map[string]*page // classic-mode local mine, never overwrites online a.mine
+	onlineDyMine        map[string]*page // online MyDouyin mine saved while classic local mode is active
 	localClassicUI      *localUIState    // persistent local UI state for classic local mode
 	lvBili              localBiliStore   // MyBiLocal's own likes/favorites/history
 	browser             browserWorkspace

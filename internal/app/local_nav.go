@@ -74,6 +74,7 @@ func (a *app) openLocalInNewTab(m appMode, open func()) {
 			}
 			a.localSurface, a.localUI = surf, t.localUI
 		}
+		a.browserInstallTabPointers(t)
 		a.browserRunInTab(t, open)
 	})
 }

@@ -137,6 +137,24 @@ func (c *Client) PlayRemote(ctx context.Context, lib RemoteLibrary, filePath str
 	return res, nil
 }
 
+// RenameRemote renames an OpenList file in place.
+func (c *Client) RenameRemote(ctx context.Context, lib RemoteLibrary, filePath, newName string) error {
+	lib, err := resolveLibrary(lib)
+	if err != nil {
+		return err
+	}
+	if lib.Kind != RemoteOpenList {
+		return errors.New("tvbox: rename is only supported for OpenList")
+	}
+	filePath = cleanRemotePath(filePath)
+	newName = strings.TrimSpace(newName)
+	if filePath == "" || newName == "" || strings.ContainsAny(newName, "/\\\r\n") {
+		return errors.New("tvbox: invalid rename target")
+	}
+	var out struct{}
+	return c.alistCall(ctx, lib, "/api/fs/rename", map[string]any{"path": filePath, "name": newName}, &out)
+}
+
 func (c *Client) listRemote(ctx context.Context, lib RemoteLibrary, dir string) ([]remoteItem, error) {
 	if lib.Kind == RemoteWebDAV {
 		return c.davList(ctx, lib, dir)

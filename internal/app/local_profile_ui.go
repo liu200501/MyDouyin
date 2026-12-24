@@ -162,10 +162,19 @@ func (a *app) localWorkCell(c *ui.Context, p *page, i int, s *slot, width float3
 		Clip().Background(pal.press).FocusRing(false).Cursor(ui.CursorPointer).Label(tl(s.v.Desc))
 	b.Children(func() {
 		coverURL := a.cardCover(p, s.v)
-		if isLocalVideo(s.v) && !isOpenListLocal(s.v) {
-			coverURL = localThumbURL(localVideoPath(s.v))
+		im := a.localImg
+		if im == nil {
+			im = a.img
 		}
-		if bmp := a.img.getSized(coverURL, thumbEdge); bmp != nil {
+		var bmp *ui.Bitmap
+		if isLocalVideo(s.v) && !isOpenListLocal(s.v) {
+			bmp = im.getSized(localThumbURL(localVideoPath(s.v)), thumbEdge)
+		} else if coverURL != "" {
+			bmp = im.getKeyed(localVideoPath(s.v), coverURL, thumbEdge)
+		} else {
+			bmp = im.getSized(coverURL, thumbEdge)
+		}
+		if bmp != nil {
 			ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover)
 		}
 		if b.Hovered() {

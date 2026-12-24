@@ -256,14 +256,18 @@ func (a *app) localProfileCover(c *ui.Context, hovered bool, s *slot) ui.Element
 	box := ui.Box(c).AspectRatio(portraitCovers.ratio()).Radius(9).Clip().
 		Gradient(tint[0], tint[1], 160)
 	box.Children(func() {
-		if a.img != nil {
+		im := a.localImg
+		if im == nil {
+			im = a.img
+		}
+		if im != nil {
 			var bmp *ui.Bitmap
 			if info.remote {
 				if s.v.Cover != "" {
-					bmp = a.img.getSized(s.v.Cover, thumbEdge)
+					bmp = im.getKeyed(info.key, s.v.Cover, thumbEdge)
 				}
 			} else {
-				bmp = a.img.getSized(localThumbURL(info.key), thumbEdge)
+				bmp = im.getSized(localThumbURL(info.key), thumbEdge)
 			}
 			if bmp != nil {
 				ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover)

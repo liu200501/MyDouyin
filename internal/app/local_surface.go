@@ -64,6 +64,7 @@ type localUIState struct {
 	renameKey           string
 	renameDraft         string
 	renameBox           ui.Handle
+	localInfoOpen       bool // MyDyLocal player's B站-style video info panel
 	}
 
 func newLocalUIState() *localUIState {
@@ -112,6 +113,9 @@ func (a *app) enterLocalSurface(k localSurfaceKind) {
 	}
 	if !a.browser.on {
 		// Classic single-surface mode keeps the old local behavior.
+		if a.localSurface == localSurfaceNone {
+			a.onlineDyMine = a.mine
+		}
 		a.mode = m
 		a.localSurface = k
 		a.localState()
@@ -199,6 +203,10 @@ func (a *app) exitLocalSurface() {
 	}
 	if !a.browser.on {
 		a.localSurface = localSurfaceNone
+		if a.onlineDyMine != nil {
+			a.mine = a.onlineDyMine
+			a.onlineDyMine = nil
+		}
 		return
 	}
 	want := modeDouyin
@@ -223,6 +231,7 @@ func (a *app) exitLocalSurface() {
 func newLocalDySession(a *app) *shortTabSession {
 	s := &shortTabSession{mode: modeDyLocal, stacks: map[*page][]*page{}, tabPages: map[int]*page{}}
 	s.pages = []*page{a.lv.page}
+	s.mine = a.newLocalMineMap()
 	return s
 }
 
@@ -233,36 +242,40 @@ func newLocalBiliSession(a *app) *biliApp {
 	b.img = newImages(a.fetchImage, a.post)
 	b.img.failed = a.imageFailed
 	b.img.keep, b.img.budget = biliPictureKeep, biliPictureBudget
-	if a.cacheDir != "" {
-		b.img.cacheDir = fmt.Sprintf("%s/bili-local-covers", a.cacheDir)
-	}
+	b.img.cacheDir = programTempThumbDir()
 	b.img.releasePixels = a.win != nil
 	return b
 }
 
 // initLocalMine builds MyDyLocal's own 喜欢 / 收藏 / 推荐 pages inside the
 // local tab's private shortTabSession (a.mine), never touching online a.mine.
-func (a *app) initLocalMine() {
+func (a *app) newLocalMineMap() map[string]*page {
 	list := func(title string, from func() dy.Pager[dy.Video]) *page {
 		return &page{title: title, next: from(), grid: true, restart: from, covers: portraitCovers}
 	}
-	mine := map[string]*page{
+	return map[string]*page{
 		"喜欢": list("喜欢", func() dy.Pager[dy.Video] { return oneShotLocalPager(a.localFilterVideos("喜欢")) }),
 		"收藏": list("收藏", func() dy.Pager[dy.Video] { return oneShotLocalPager(a.localFilterVideos("收藏")) }),
 		"推荐": list("推荐", func() dy.Pager[dy.Video] { return oneShotLocalPager(a.localFilterVideos("推荐")) }),
 	}
-	if a.browser.on && a.isLocalTabActive() {
-		// The local tab has its own shortTabSession; a.mine is private to it.
-		a.mine = mine
-	} else {
-		a.localClassicMine = mine
+}
+
+func (a *app) initLocalMine() {
+	mine := a.newLocalMineMap()
+	if a.browser.on {
+		if a.isLocalTabActive() {
+			a.mine = mine
+		}
+		return
 	}
+	a.localClassicMine = mine
+	a.mine = mine
 }
 
 // refreshLocalMine reloads MyDyLocal's 喜欢 / 收藏 / 推荐 pages after local
 // state changes, without ever touching any online page.
 func (a *app) refreshLocalMine() {
-	if !a.isLocalTabActive() {
+	if a.mode != modeDyLocal || !a.isLocalTabActive() {
 		return
 	}
 	mine := a.mine

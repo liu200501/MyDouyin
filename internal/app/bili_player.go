@@ -3645,7 +3645,11 @@ func (a *app) biliSideRow(c *ui.Context, b *biliApp, bp *biliPlayer, key, title,
 		if !strings.HasPrefix(u, localThumbScheme) && (strings.Contains(u, "hdslb.com/") || strings.HasPrefix(u, "//")) {
 			u = bili.ResizeImageURL(u, 384, 216)
 		}
-		bmp = b.img.getSized(u, thumbEdge)
+		if b.svc == nil && key != "" {
+			bmp = b.img.getKeyed(key, u, thumbEdge)
+		} else {
+			bmp = b.img.getSized(u, thumbEdge)
+		}
 	}
 	length := ""
 	if dur > 0 {

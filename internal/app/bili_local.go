@@ -746,7 +746,7 @@ func (a *app) biliLocalPartsDrawerBody(c *ui.Context, b *biliApp, bp *biliPlayer
 			if strings.TrimSpace(title) == "" {
 				title = v.Desc
 			}
-			if a.biliEpisodeRow(c, b, bp, fmt.Sprintf("localpart:%d", i), title, bv.Cover, 0, active) {
+			if a.biliEpisodeRow(c, b, bp, bv.BVID, title, bv.Cover, 0, active) {
 				a.biliLocalSwitchEpisode(v)
 			}
 		}

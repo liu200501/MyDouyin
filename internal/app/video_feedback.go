@@ -30,6 +30,9 @@ type videoFeedbackNotice struct {
 }
 
 func (a *app) videoRecommended(s *slot) bool {
+	if a.mode != modeDouyin {
+		return false
+	}
 	if !a.signedIn {
 		return false
 	}

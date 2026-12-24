@@ -17,6 +17,7 @@ func (a *app) toggleLocalWorksPanel(creatorID string) {
 	}
 	l.panel.hidden = false
 	l.panel.open, l.panel.creatorID = true, creatorID
+	a.localState().localInfoOpen = false
 	// Do not replace the whole ui.ListState here: a click inside the panel's
 	// ui.List can call this while that list is building its rows, and zeroing
 	// ListState.frame would nil out the frame's own state pointer.
@@ -139,7 +140,19 @@ func (a *app) localPanelCell(c *ui.Context, v dy.Video, width float32, playing b
 		if isLocalVideo(v) && !isOpenListLocal(v) {
 			coverURL = localThumbURL(localVideoPath(v))
 		}
-		if bmp := a.img.getSized(coverURL, thumbEdge); bmp != nil {
+		im := a.localImg
+		if im == nil {
+			im = a.img
+		}
+		var bmp *ui.Bitmap
+		if isLocalVideo(v) && !isOpenListLocal(v) {
+			bmp = im.getSized(localThumbURL(localVideoPath(v)), thumbEdge)
+		} else if v.Cover != "" {
+			bmp = im.getKeyed(localVideoPath(v), coverURL, thumbEdge)
+		} else {
+			bmp = im.getSized(coverURL, thumbEdge)
+		}
+		if bmp != nil {
 			ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover)
 		}
 		if playing {

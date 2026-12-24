@@ -1198,6 +1198,8 @@ func (a *app) pageBody(c *ui.Context, p *page, beside bool) {
 			a.dmPanel(c, a.dms)
 		case a.sheet != nil && p.plays():
 			a.commentPanel(c, a.sheet, rightW)
+		case a.mode == modeDyLocal && a.localState().localInfoOpen && p.plays():
+			a.localDyVideoInfoPanel(c, p, rightW)
 		case a.lv.panel.open && p.plays() && p.local != nil:
 			a.localWorksPanelView(c, p, rightW)
 		case a.liveChat != nil && !a.liveChat.hidden && !a.clear:
