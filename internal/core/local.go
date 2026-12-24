@@ -168,6 +168,8 @@ func (c *Core) local() *localStore {
 
 func (c *Core) localRoots(r *http.Request) (any, error) {
 	s := c.local()
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if r.Method == http.MethodPut {
 		var body struct {
 			Add    *localRoot `json:"add"`
@@ -179,8 +181,6 @@ func (c *Core) localRoots(r *http.Request) (any, error) {
 		if err := json.NewDecoder(io.LimitReader(r.Body, maxBody)).Decode(&body); err != nil {
 			return nil, errBadRequest("请求格式有误：" + err.Error())
 		}
-		s.mu.Lock()
-		defer s.mu.Unlock()
 		if body.Shared != nil {
 			s.st.BiSharesDy = *body.Shared
 		}
@@ -225,8 +225,6 @@ func (c *Core) localRoots(r *http.Request) (any, error) {
 			return nil, err
 		}
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	roots := append([]localRoot(nil), s.st.Roots...)
 	return map[string]any{"roots": roots, "biSharesDy": s.st.BiSharesDy}, nil
 }

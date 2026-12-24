@@ -178,7 +178,7 @@ internal fun LocalLibraryScreen(
         } else {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 roots.forEach { r ->
-                    Pill("${r.name}${if (r.id == rootId) " ✓" else ""}") {
+                    Pill("${r.name}${if (r.id == rootId) "（当前）" else ""}") {
                         rootId = r.id
                         path = ""
                     }
@@ -186,7 +186,7 @@ internal fun LocalLibraryScreen(
             }
         }
         if (path.isNotEmpty()) {
-            Pill("↑ 上一级") { path = path.substringBeforeLast('/', "") }
+            Pill("上一级") { path = path.substringBeforeLast('/', "") }
         }
         Text(if (path.isEmpty()) "根目录" else path, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (status.isNotEmpty()) Text(status, color = Color(0xFFFF6B6B), fontSize = 13.sp)
@@ -202,7 +202,7 @@ internal fun LocalLibraryScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Text(if (entry.isDir) "📁" else "🎬", fontSize = 18.sp)
+                    Text(if (entry.isDir) "目录" else "视频", fontSize = 14.sp)
                     Column(Modifier.weight(1f)) {
                         Text(entry.name, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Medium)
                         if (!entry.isDir) {
