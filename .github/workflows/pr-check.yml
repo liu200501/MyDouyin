@@ -482,6 +482,9 @@ jobs:
             cp "$out/app-$abi-debug.apk" "$dist/mydouyin-android-$TAG-$abi.apk"
           done
           notes="更新报告/$TAG.md"
+          if [[ "$TAG" == "1.2.0" && -f "更新报告/【1.2.0】Android.md" ]]; then
+            notes="更新报告/【1.2.0】Android.md"
+          fi
           if gh release view "$TAG" >/dev/null 2>&1; then
             for asset in $(gh release view "$TAG" --json assets --jq '.assets[].name' | grep '\.apk$' || true); do
               gh release delete-asset "$TAG" "$asset" -y
