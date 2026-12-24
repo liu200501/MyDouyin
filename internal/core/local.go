@@ -593,7 +593,7 @@ func mp4Meta(path string) localMP4Meta {
 	var scan func(start, end int64, depth int)
 	buf := make([]byte, 8)
 	scan = func(start, end int64, depth int) {
-		if depth > 4 || end-start < 8 {
+		if depth > 8 || end-start < 8 {
 			return
 		}
 		for pos := start; pos+8 <= end; {
