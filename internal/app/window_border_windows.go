@@ -86,18 +86,18 @@ var (
 // a transparent gap. The gap depends on the display's DPI (2px at 125%), so
 // the client rect is matched to DWM's extended frame bounds rather than
 // moved by a fixed pixel count.
-func windowClientAreaProc(hwnd, msg, wp, lp uintptr) uintptr {
+func windowClientAreaProc(hwnd, msg, wp uintptr, lp unsafe.Pointer) uintptr {
 	var proposed winRect
-	adjust := msg == wmNCCalcSize && wp != 0 && lp != 0 && windowClientAreaHooked == hwnd
+	adjust := msg == wmNCCalcSize && wp != 0 && lp != nil && windowClientAreaHooked == hwnd
 	if adjust {
-		proposed = *(*winRect)(unsafe.Pointer(lp))
+		proposed = *(*winRect)(lp)
 	}
-	r, _, _ := procCallWindowProcW.Call(windowClientAreaOldProc, hwnd, msg, wp, lp)
+	r, _, _ := procCallWindowProcW.Call(windowClientAreaOldProc, hwnd, msg, wp, uintptr(lp))
 	if adjust {
 		if zoomed, _, _ := procIsZoomed.Call(hwnd); zoomed == 0 {
 			if style, _, _ := procGetWindowLongPtrW.Call(hwnd, gwlStyle); uintptr(style)&wsThickFrame != 0 {
 				l, t, rt, b := windowVisibleInsets(hwnd)
-				p := (*winRect)(unsafe.Pointer(lp))
+				p := (*winRect)(lp)
 				p.Left = proposed.Left + l
 				p.Top = proposed.Top + t
 				p.Right = proposed.Right - rt

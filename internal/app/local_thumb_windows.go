@@ -62,11 +62,11 @@ type winBitmapInfoHeader struct {
 	ClrImportant  uint32
 }
 
-func comCall(obj uintptr, index int, args ...uintptr) uintptr {
-	vtbl := *(*uintptr)(unsafe.Pointer(obj))
-	fn := *(*uintptr)(unsafe.Pointer(vtbl + uintptr(index)*unsafe.Sizeof(uintptr(0))))
+func comCall(obj unsafe.Pointer, index int, args ...uintptr) uintptr {
+	vtbl := *(*unsafe.Pointer)(obj)
+	fn := unsafe.Slice((*uintptr)(vtbl), index+1)[index]
 	all := make([]uintptr, 0, 1+len(args))
-	all = append(all, obj)
+	all = append(all, uintptr(obj))
 	all = append(all, args...)
 	r, _, _ := syscall.SyscallN(fn, all...)
 	return r
@@ -85,10 +85,10 @@ func nativeLocalThumbnail(path string, size int) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	var obj uintptr
+	var obj unsafe.Pointer
 	hr, _, _ = procSHCreateItem.Call(uintptr(unsafe.Pointer(p)), 0,
 		uintptr(unsafe.Pointer(&iidShellItemImageFactory)), uintptr(unsafe.Pointer(&obj)))
-	if hr != 0 || obj == 0 {
+	if hr != 0 || obj == nil {
 		return nil, errors.New("SHCreateItemFromParsingName failed")
 	}
 	defer comCall(obj, 2)
