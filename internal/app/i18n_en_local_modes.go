@@ -47,4 +47,12 @@ func init() {
 	enText["内置解码不支持该视频，请安装系统的 HEVC 解码扩展"] = "Built-in decoder does not support this video; install the HEVC video extension"
 	enText["内置解码不支持该视频，请在设置中选择 mpv 等外部播放器，或安装 HEVC 视频扩展"] = "Built-in decoder does not support this video; select an external player such as mpv in Settings, or install the HEVC video extension"
 	enText["编辑 local-bili-creators.json 中的 avatar 字段设置本地博主头像；MyDyLocal 与 MyBiLocal 共用，本地扫描到新博主时会自动补充"] = "Edit the avatar field in local-bili-creators.json to set local creator avatars; shared by MyDyLocal and MyBiLocal and automatically updated when new creators are found"
+	enText["外部播放器打开失败：%s"] = "Failed to open external player: %s"
+	enText["只能重命名本地文件"] = "Only local files can be renamed"
+	enText["文件名不合法"] = "Invalid file name"
+	enText["同名文件已存在"] = "A file with this name already exists"
+	enText["重命名失败：%s"] = "Rename failed: %s"
+	enText["读取超时"] = "Timed out"
+	enText["打不开配置文件：%s"] = "Could not open config file: %s"
+	enText["视频信息读取失败：%s"] = "Failed to read video info: %s"
 }

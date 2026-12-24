@@ -228,7 +228,7 @@ func (a *app) biliLocalVideoInfoDrawerBody(c *ui.Context, b *biliApp, bp *biliPl
 			case info == nil || info.loading:
 				ui.Text(c, tl("正在读取视频信息…")).FontSize(12.5).TextColor(pal.muted)
 			case info.err != "":
-				ui.Text(c, tl("视频信息读取失败：")+info.err).FontSize(12).TextColor(pal.muted).MaxLines(3).Selectable()
+				ui.Text(c, tl(fmt.Sprintf("视频信息读取失败：%s", info.err))).FontSize(12).TextColor(pal.muted).MaxLines(3).Selectable()
 			default:
 				ui.Text(c, tl(fmt.Sprintf("分辨率：%d × %d", info.width, info.height))).FontSize(12.5).TextColor(pal.text).Selectable()
 				ui.Text(c, tl("码率："+localBitrateLabel(info.bitrate))).FontSize(12.5).TextColor(pal.text).Selectable()
