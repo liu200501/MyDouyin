@@ -4,6 +4,7 @@
 package plugin
 
 import (
+	"cmp"
 	"context"
 	"net/http"
 	"net/url"
@@ -361,6 +362,10 @@ const LayoutTimeline = "timeline"
 // ContentKindGallery opens a photo post through detail, without episode or stream requests.
 const ContentKindGallery = "gallery"
 
+// ContentKindEpisode is a card for one episode (Emby's 继续观看): its ID is also
+// that episode's ID and play token, and its episode list is the whole series.
+const ContentKindEpisode = "episode"
+
 // PostTranslation carries a platform's native translation of a post,
 // quote, comment, or user bio (such as X's inline Grok auto-translation
 // or strato on-demand translation).
@@ -405,6 +410,7 @@ type CatalogCard struct {
 	WorkID      string   `json:"work_id,omitempty"`
 	Title       string   `json:"title"`
 	ContentKind string   `json:"content_kind,omitempty"`
+	KindLabel   string   `json:"kind_label,omitempty"` // the type to show, where ContentKind alone does not say it
 	Year        int      `json:"year,omitempty"`
 	Area        string   `json:"area,omitempty"`
 	Language    string   `json:"language,omitempty"`
@@ -418,6 +424,8 @@ type CatalogCard struct {
 	HeatValue   float64  `json:"heat_value,omitempty"`
 	Score       string   `json:"score,omitempty"`
 	Playable    bool     `json:"playable,omitempty"`
+
+	PosterTransform *PosterTransform `json:"poster_transform,omitempty"`
 	// PosterAspect is the poster's width over its height, for a waterfall
 	// that keeps each cover's shape; CoverAspect / Aspect accept ratio strings
 	// such as "4:3", "16:9", "portrait", "landscape"; Width / Height provide
@@ -436,6 +444,7 @@ type CatalogCard struct {
 	AuthorVerified     string           `json:"author_verified,omitempty"`
 	AuthorAvatarSquare bool             `json:"author_avatar_square,omitempty"`
 	RepostedBy         string           `json:"reposted_by,omitempty"`
+	ReplyTo            string           `json:"reply_to,omitempty"` // "@handle" of whom a post replies to
 	Pinned             bool             `json:"pinned,omitempty"`
 	LinkCard           *LinkCard        `json:"link_card,omitempty"`
 	TimeText           string           `json:"time_text,omitempty"`
@@ -455,6 +464,14 @@ type CatalogCard struct {
 	AuthorView      *CardAuthorView `json:"author_view,omitempty"`
 	MetaItems       []string        `json:"meta_items,omitempty"`
 	Actions         []CardAction    `json:"actions,omitempty"`
+	// Hover preview metadata (#1279): optional short preview video URL /
+	// headers, optional keyframe image URLs, and/or sprite-sheet preview frames.
+	PreviewURL     string            `json:"preview_url,omitempty"`
+	PreviewURLKind string            `json:"preview_url_kind,omitempty"`
+	PreviewHeaders map[string]string `json:"preview_headers,omitempty"`
+	PreviewImages  []string          `json:"preview_images,omitempty"`
+	PreviewVideo   *PreviewVideo     `json:"preview_video,omitempty"`
+	PreviewSprites *PreviewSprites   `json:"preview_sprites,omitempty"`
 }
 
 type FeedSection struct {
@@ -722,22 +739,27 @@ type SubtitleTrack struct {
 }
 
 type AudioTrack struct {
-	ID        string `json:"id"`
-	Index     int    `json:"index,omitempty"`
-	Label     string `json:"label"`
-	Lang      string `json:"lang,omitempty"`
-	Codec     string `json:"codec,omitempty"`
-	Channels  int    `json:"channels,omitempty"`
-	StreamURL string `json:"stream_url,omitempty"`
-	Default   bool   `json:"default,omitempty"`
+	ID         string `json:"id"`
+	Index      int    `json:"index,omitempty"`
+	Label      string `json:"label"`
+	Lang       string `json:"lang,omitempty"`
+	Codec      string `json:"codec,omitempty"`
+	Channels   int    `json:"channels,omitempty"`
+	StreamURL  string `json:"stream_url,omitempty"`
+	Default    bool   `json:"default,omitempty"`
+	Transcoded bool   `json:"transcoded,omitempty"` // LineOption.Transcoded of StreamURL
 }
 
+// LineOption is one of an episode's lines. Transcoded tells that its server
+// makes the stream while it is read, at one place at a time: read at two, it
+// starts over for each (#1441).
 type LineOption struct {
 	ID               string          `json:"id"`
 	ProviderID       string          `json:"provider_id"`
 	Label            string          `json:"label"`
 	URL              string          `json:"url"`
 	URLKind          string          `json:"url_kind"`
+	Transcoded       bool            `json:"transcoded,omitempty"`
 	BackupURLs       []string        `json:"backup_urls,omitempty"`
 	ResolveRequired  bool            `json:"resolve_required,omitempty"`
 	PreferenceWeight int             `json:"preference_weight,omitempty"`
@@ -746,6 +768,9 @@ type LineOption struct {
 	PlaySessionID    string          `json:"play_session_id,omitempty"`
 	Subtitles        []SubtitleTrack `json:"subtitles,omitempty"`
 	AudioTracks      []AudioTrack    `json:"audio_tracks,omitempty"`
+	PreviewSprites   *PreviewSprites `json:"preview_sprites,omitempty"`
+	Storyboard       *PreviewSprites `json:"storyboard,omitempty"`
+	Thumbnails       *PreviewSprites `json:"thumbnails,omitempty"`
 }
 
 type EpisodeResolve struct {
@@ -762,6 +787,7 @@ type ResolvedStream struct {
 	StreamURL           string            `json:"stream_url"`
 	URLKind             string            `json:"url_kind"`
 	IsLive              bool              `json:"is_live,omitempty"`
+	Transcoded          bool              `json:"transcoded,omitempty"` // LineOption.Transcoded of StreamURL
 	ProviderID          string            `json:"provider_id,omitempty"`
 	Label               string            `json:"label,omitempty"`
 	Headers             map[string]string `json:"headers,omitempty"`
@@ -772,11 +798,15 @@ type ResolvedStream struct {
 	NextEpisodeToken    string            `json:"next_episode_token,omitempty"`
 	Lines               []LineOption      `json:"lines,omitempty"`
 	Subtitles           []SubtitleTrack   `json:"subtitles,omitempty"`
+	SubtitleLang        string            `json:"subtitle_lang,omitempty"` // the language the plugin's settings want shown, "off" for none
 	AudioTracks         []AudioTrack      `json:"audio_tracks,omitempty"`
 	ResumePositionSec   float64           `json:"resume_position_sec,omitempty"`
 	DurationSec         float64           `json:"duration_sec,omitempty"`
 	PlaySessionID       string            `json:"play_session_id,omitempty"`
 	MediaSourceID       string            `json:"media_source_id,omitempty"`
+	PreviewSprites      *PreviewSprites   `json:"preview_sprites,omitempty"`
+	Storyboard          *PreviewSprites   `json:"storyboard,omitempty"`
+	Thumbnails          *PreviewSprites   `json:"thumbnails,omitempty"`
 }
 
 const (
@@ -843,6 +873,15 @@ func (l LineOption) IsAudioOnly() bool {
 	return IsAudioURLKind(l.URLKind)
 }
 
+// DanmakuRequest names the episode whose danmaku is wanted. A source that does
+// not know the plugin's EpisodeID is searched by the rest, empty when unknown.
+type DanmakuRequest struct {
+	EpisodeID     string `json:"episode_id"`
+	Title         string `json:"title,omitempty"`
+	ContentKind   string `json:"content_kind,omitempty"`
+	EpisodeNumber int    `json:"episode_number,omitempty"`
+}
+
 type DanmakuItem struct {
 	TimeMs float64 `json:"time_ms"`
 	Text   string  `json:"text"`
@@ -870,6 +909,7 @@ type HistoryEntry struct {
 	Title        string    `json:"title"`
 	PosterURL    string    `json:"poster_url,omitempty"`
 	ContentKind  string    `json:"content_kind,omitempty"`
+	KindLabel    string    `json:"kind_label,omitempty"`
 	Remarks      string    `json:"remarks,omitempty"`
 	EpisodeID    string    `json:"episode_id,omitempty"`
 	EpisodeToken string    `json:"episode_token,omitempty"`
@@ -879,6 +919,33 @@ type HistoryEntry struct {
 	PositionSec  float64   `json:"position_sec"`
 	DurationSec  float64   `json:"duration_sec"`
 	UpdatedAt    time.Time `json:"updated_at"`
+
+	Counts EpisodeCounts `json:"episode_counts,omitzero"`
+	// Watched is the work's episodes played through, by EpisodeItem.HistoryKey.
+	// HistoryStore.Put adds to it and never takes away; read only.
+	Watched map[string]bool `json:"watched,omitempty"`
+	// FinishedEpisodes is how many episodes the work had when all were watched,
+	// and Rewatching tells it was played again since. HistoryStore keeps both.
+	FinishedEpisodes int  `json:"finished_episodes,omitempty"`
+	Rewatching       bool `json:"rewatching,omitempty"`
+}
+
+// Finished reports whether every episode of the work was watched. Watching
+// it again keeps it finished; new episodes do not.
+func (e HistoryEntry) Finished() bool {
+	return e.FinishedEpisodes > 0 && e.Counts.Total <= e.FinishedEpisodes
+}
+
+// HistoryKey names the episode in its work's history: its ID, or its token
+// for a plugin that gives none.
+func (e EpisodeItem) HistoryKey() string {
+	return cmp.Or(strings.TrimSpace(e.ID), strings.TrimSpace(e.Token))
+}
+
+// PlayedThrough reports whether an episode left at pos of dur seconds counts
+// as watched: in its last 5% or 5 seconds, where it no longer resumes.
+func PlayedThrough(pos, dur float64) bool {
+	return dur > 0 && dur-pos <= max(5, dur/20)
 }
 
 // Instance is one loaded plugin runtime ready to answer platform requests.
@@ -899,7 +966,7 @@ type Instance interface {
 	ResolveEpisode(ctx context.Context, episodeToken string) (EpisodeResolve, error)
 	ResolveLine(ctx context.Context, ticket string) (LineOption, error)
 	ResolvePlayable(ctx context.Context, episodeToken, preferredProviderID string) (ResolvedStream, error)
-	Danmaku(ctx context.Context, episodeID string) ([]DanmakuItem, error)
+	Danmaku(ctx context.Context, req DanmakuRequest) ([]DanmakuItem, error)
 	AISearch(ctx context.Context, prompt string, onDelta func(text string)) (AISearchResult, error)
 	AuthStatus(ctx context.Context) (AuthInfo, error)
 	ImportCookie(raw string) error
@@ -911,7 +978,7 @@ type Instance interface {
 // DanmakuStreamer is optionally implemented by Instance runtimes that emit
 // progressive danmaku batches (such as window 0 before remaining windows).
 type DanmakuStreamer interface {
-	DanmakuStream(ctx context.Context, episodeID string, onBatch func([]DanmakuItem)) ([]DanmakuItem, error)
+	DanmakuStream(ctx context.Context, req DanmakuRequest, onBatch func([]DanmakuItem)) ([]DanmakuItem, error)
 }
 
 // CommentItem is one comment row as returned by the plugin's comments hook.
@@ -938,6 +1005,9 @@ type CommentItem struct {
 	AtUsers      []NoteUser       `json:"at_users,omitempty"`
 	Translation  *PostTranslation `json:"translation,omitempty"`
 	Translatable bool             `json:"translatable,omitempty"`
+	// Card is the comment as a post of its own, on a site where a reply is
+	// one (X): what it quotes, links to and plays, and its counts.
+	Card *CatalogCard `json:"card,omitempty"`
 	// Replies are the first replies the site lists under the comment, as
 	// xiaohongshu.com shows them without a press; ReplyCursor and
 	// ReplyHasMore go on from there (Commenter with this comment's id).

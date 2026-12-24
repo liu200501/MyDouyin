@@ -289,14 +289,76 @@ func cloneUserProfile(in UserProfile) UserProfile {
 	return out
 }
 
+func clonePreviewVideo(in *PreviewVideo) *PreviewVideo {
+	if in == nil {
+		return nil
+	}
+	return &PreviewVideo{
+		URL:         strings.Clone(in.URL),
+		URLKind:     strings.Clone(in.URLKind),
+		Headers:     cloneStringMap(in.Headers),
+		DurationSec: in.DurationSec,
+	}
+}
+
+func clonePreviewFrames(in []PreviewFrame) []PreviewFrame {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]PreviewFrame, len(in))
+	for i, fr := range in {
+		out[i] = PreviewFrame{
+			URL:     strings.Clone(fr.URL),
+			TimeSec: fr.TimeSec,
+			Width:   fr.Width,
+			Height:  fr.Height,
+		}
+	}
+	return out
+}
+
+func cloneFloat64Slice(in []float64) []float64 {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]float64, len(in))
+	copy(out, in)
+	return out
+}
+
+func clonePreviewSprites(in *PreviewSprites) *PreviewSprites {
+	if in == nil {
+		return nil
+	}
+	return &PreviewSprites{
+		URL:         strings.Clone(in.URL),
+		URLs:        cloneStringSlice(in.URLs),
+		Count:       in.Count,
+		Cols:        in.Cols,
+		Rows:        in.Rows,
+		Width:       in.Width,
+		Height:      in.Height,
+		IntervalSec: in.IntervalSec,
+		IntervalMs:  in.IntervalMs,
+		TimesSec:    cloneFloat64Slice(in.TimesSec),
+		Spec:        strings.Clone(in.Spec),
+		Frames:      clonePreviewFrames(in.Frames),
+		Headers:     cloneStringMap(in.Headers),
+	}
+}
+
 // cloneCatalogCard starts from a copy of c, so a field added to CatalogCard
 // is carried over even before it is listed here; the strings and slices are
 // then detached from the script runtime's memory.
 func cloneCatalogCard(c CatalogCard) CatalogCard {
 	out := c
-	for _, s := range []*string{&out.ID, &out.WorkID, &out.Title, &out.ContentKind, &out.Area, &out.Language,
+	if t := c.PosterTransform; t != nil {
+		out.PosterTransform = &PosterTransform{Type: strings.Clone(t.Type), Key: strings.Clone(t.Key), IV: strings.Clone(t.IV), Padding: strings.Clone(t.Padding)}
+	}
+	for _, s := range []*string{&out.ID, &out.WorkID, &out.Title, &out.ContentKind, &out.KindLabel, &out.Area, &out.Language,
 		&out.PosterURL, &out.BackdropURL, &out.Remarks, &out.Description, &out.Score, &out.CoverAspect, &out.Aspect, &out.AvatarURL,
-		&out.AuthorID, &out.AuthorToken, &out.AuthorHandle, &out.AuthorVerified, &out.RepostedBy, &out.TimeText} {
+		&out.AuthorID, &out.AuthorToken, &out.AuthorHandle, &out.AuthorVerified, &out.RepostedBy, &out.ReplyTo, &out.TimeText,
+		&out.PreviewURL, &out.PreviewURLKind} {
 		*s = strings.Clone(*s)
 	}
 	out.Genres = cloneStringSlice(c.Genres)
@@ -311,6 +373,10 @@ func cloneCatalogCard(c CatalogCard) CatalogCard {
 	out.AuthorView = cloneCardAuthorView(c.AuthorView)
 	out.MetaItems = cloneStringSlice(c.MetaItems)
 	out.Actions = cloneCardActions(c.Actions)
+	out.PreviewHeaders = cloneStringMap(c.PreviewHeaders)
+	out.PreviewImages = cloneStringSlice(c.PreviewImages)
+	out.PreviewVideo = clonePreviewVideo(c.PreviewVideo)
+	out.PreviewSprites = clonePreviewSprites(c.PreviewSprites)
 	return out
 }
 
@@ -514,14 +580,15 @@ func cloneAudioTracks(in []AudioTrack) []AudioTrack {
 	out := make([]AudioTrack, len(in))
 	for i, at := range in {
 		out[i] = AudioTrack{
-			ID:        strings.Clone(at.ID),
-			Index:     at.Index,
-			Label:     strings.Clone(at.Label),
-			Lang:      strings.Clone(at.Lang),
-			Codec:     strings.Clone(at.Codec),
-			Channels:  at.Channels,
-			StreamURL: strings.Clone(at.StreamURL),
-			Default:   at.Default,
+			ID:         strings.Clone(at.ID),
+			Index:      at.Index,
+			Label:      strings.Clone(at.Label),
+			Lang:       strings.Clone(at.Lang),
+			Codec:      strings.Clone(at.Codec),
+			Channels:   at.Channels,
+			StreamURL:  strings.Clone(at.StreamURL),
+			Default:    at.Default,
+			Transcoded: at.Transcoded,
 		}
 	}
 	return out
@@ -571,6 +638,7 @@ func cloneLineOption(lo LineOption) LineOption {
 		Label:            strings.Clone(lo.Label),
 		URL:              strings.Clone(lo.URL),
 		URLKind:          strings.Clone(lo.URLKind),
+		Transcoded:       lo.Transcoded,
 		BackupURLs:       cloneStringSlice(lo.BackupURLs),
 		ResolveRequired:  lo.ResolveRequired,
 		PreferenceWeight: lo.PreferenceWeight,
@@ -579,6 +647,9 @@ func cloneLineOption(lo LineOption) LineOption {
 		PlaySessionID:    strings.Clone(lo.PlaySessionID),
 		Subtitles:        cloneSubtitleTracks(lo.Subtitles),
 		AudioTracks:      cloneAudioTracks(lo.AudioTracks),
+		PreviewSprites:   clonePreviewSprites(lo.PreviewSprites),
+		Storyboard:       clonePreviewSprites(lo.Storyboard),
+		Thumbnails:       clonePreviewSprites(lo.Thumbnails),
 	}
 }
 
@@ -609,6 +680,7 @@ func cloneResolvedStream(rs ResolvedStream) ResolvedStream {
 	return ResolvedStream{
 		StreamURL:           strings.Clone(rs.StreamURL),
 		URLKind:             strings.Clone(rs.URLKind),
+		Transcoded:          rs.Transcoded,
 		IsLive:              rs.IsLive,
 		ProviderID:          strings.Clone(rs.ProviderID),
 		Label:               strings.Clone(rs.Label),
@@ -620,11 +692,15 @@ func cloneResolvedStream(rs ResolvedStream) ResolvedStream {
 		NextEpisodeToken:    strings.Clone(rs.NextEpisodeToken),
 		Lines:               cloneLineOptions(rs.Lines),
 		Subtitles:           cloneSubtitleTracks(rs.Subtitles),
+		SubtitleLang:        strings.Clone(rs.SubtitleLang),
 		AudioTracks:         cloneAudioTracks(rs.AudioTracks),
 		ResumePositionSec:   rs.ResumePositionSec,
 		DurationSec:         rs.DurationSec,
 		PlaySessionID:       strings.Clone(rs.PlaySessionID),
 		MediaSourceID:       strings.Clone(rs.MediaSourceID),
+		PreviewSprites:      clonePreviewSprites(rs.PreviewSprites),
+		Storyboard:          clonePreviewSprites(rs.Storyboard),
+		Thumbnails:          clonePreviewSprites(rs.Thumbnails),
 	}
 }
 
@@ -675,6 +751,10 @@ func cloneCommentItem(in CommentItem) CommentItem {
 	out.AtUsers = cloneNoteUsers(in.AtUsers)
 	out.Translation = clonePostTranslation(in.Translation)
 	out.Replies = cloneCommentReplyItems(in.Replies)
+	if in.Card != nil {
+		card := cloneCatalogCard(*in.Card)
+		out.Card = &card
+	}
 	return out
 }
 
