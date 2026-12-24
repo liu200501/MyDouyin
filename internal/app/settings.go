@@ -3447,9 +3447,8 @@ func (a *app) settingsWatchBody(s *settingsUI) {
 		})
 	})
 	s.group("my本地", func() {
-		s.row("本地博主头像配置", "编辑 local-bili-creators.json 中的 avatar 字段设置本地博主头像；MyDyLocal 与 MyBiLocal 共用，本地扫描到新博主时会自动补充", func() {
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
-				ui.Text(c, tl(a.localBiliCreatorsPath())).FontSize(12).TextColor(pal.muted).Selectable().MaxWidth(520)
+		s.row("本地博主头像配置", "编辑配置文件中的 avatar 字段设置本地博主头像；MyDyLocal 与 MyBiLocal 共用，本地扫描到新博主时会自动补充", func() {
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				if ui.Button(c.Key("my-local-creators-open"), tl("打开配置文件")).Clicked() {
 					if path := a.localBiliEnsureCreatorsConfig(); path != "" {
 						if err := mygo.Shell.OpenPath(path); err != nil {
@@ -3462,6 +3461,10 @@ func (a *app) settingsWatchBody(s *settingsUI) {
 					a.toast = "已重新读取本地博主头像配置"
 				}
 			})
+		})
+		s.row("配置文件路径", "", func() {
+			ui.Text(c, tl(a.localBiliCreatorsPath())).FontSize(11.5).TextColor(pal.muted).
+				SingleLine().TruncateMiddle().MaxWidth(440).Selectable()
 		})
 	})
 	if !s.searching() {

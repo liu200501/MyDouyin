@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"douyin/internal/dy"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -22,22 +23,56 @@ type localVideoInfo struct {
 	bitrate  int64
 	codec    string
 	duration time.Duration
+	url      string
+	mod      time.Time
 }
 
-func (a *app) localVideoInfoFor(path string) *localVideoInfo {
+func (a *app) localVideoInfoFor(v dy.Video, key, resolvedURL string) *localVideoInfo {
 	u := a.localState()
 	if u.videoInfos == nil {
 		u.videoInfos = make(map[string]*localVideoInfo)
 	}
-	if info, ok := u.videoInfos[path]; ok {
+	if info, ok := u.videoInfos[key]; ok {
 		return info
 	}
-	info := &localVideoInfo{loading: true}
-	u.videoInfos[path] = info
+	info := &localVideoInfo{loading: true, url: resolvedURL}
+	if w, ok := a.localWorkOf(v.ID); ok {
+		info.mod = w.Mod
+	} else if fi, err := os.Stat(key); err == nil {
+		info.mod = fi.ModTime()
+	}
+	u.videoInfos[key] = info
 	go func() {
-		res := probeLocalVideoInfo(path)
+		res := *info
+		res.loading = false
+		if isOpenListLocal(v) {
+			rawURL := resolvedURL
+			headers := map[string]string(nil)
+			if r, err := a.resolveOpenListVideo(v.ID); err == nil {
+				rawURL, headers = r.PlayURL, r.StreamHeaders
+			} else if rawURL == "" {
+				res.err = err.Error()
+			}
+			if rawURL != "" {
+				probed := probeVideoInfo(rawURL, headers)
+				res.width, res.height, res.bitrate, res.codec, res.duration = probed.width, probed.height, probed.bitrate, probed.codec, probed.duration
+				if probed.err != "" {
+					res.err = probed.err
+				}
+			}
+			res.url = rawURL
+		} else {
+			probed := probeVideoInfo(key, nil)
+			res.width, res.height, res.bitrate, res.codec, res.duration, res.err = probed.width, probed.height, probed.bitrate, probed.codec, probed.duration, probed.err
+			if a.lv.files.httpPlayURL(key) != "" {
+				res.url = a.lv.files.httpPlayURL(key)
+			}
+			if fi, err := os.Stat(key); err == nil {
+				res.mod = fi.ModTime()
+			}
+		}
 		a.post(func() {
-			if cur := u.videoInfos[path]; cur == info {
+			if cur := u.videoInfos[key]; cur == info {
 				*cur = res
 			}
 			a.redraw()
@@ -46,19 +81,30 @@ func (a *app) localVideoInfoFor(path string) *localVideoInfo {
 	return info
 }
 
-func probeLocalVideoInfo(path string) localVideoInfo {
-	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+func probeVideoInfo(raw string, headers map[string]string) localVideoInfo {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "ffprobe", "-v", "error", "-select_streams", "v:0",
+	args := []string{"-v", "error", "-select_streams", "v:0",
 		"-show_entries", "stream=width,height,codec_name,bit_rate,duration:format=duration,bit_rate",
-		"-of", "json", path)
-	out, err := cmd.Output()
+		"-of", "json"}
+	if len(headers) > 0 {
+		var h strings.Builder
+		for k, v := range headers {
+			h.WriteString(k)
+			h.WriteString(": ")
+			h.WriteString(v)
+			h.WriteString("\r\n")
+		}
+		args = append(args, "-headers", h.String())
+	}
+	args = append(args, raw)
+	out, err := exec.CommandContext(ctx, "ffprobe", args...).Output()
 	if err != nil {
 		msg := err.Error()
 		if ctx.Err() != nil {
 			msg = "读取超时"
 		}
-		return localVideoInfo{err: msg}
+		return localVideoInfo{err: msg, url: raw}
 	}
 	var parsed struct {
 		Streams []struct {
@@ -74,9 +120,9 @@ func probeLocalVideoInfo(path string) localVideoInfo {
 		} `json:"format"`
 	}
 	if err := json.Unmarshal(out, &parsed); err != nil {
-		return localVideoInfo{err: err.Error()}
+		return localVideoInfo{err: err.Error(), url: raw}
 	}
-	info := localVideoInfo{}
+	info := localVideoInfo{url: raw}
 	if len(parsed.Streams) > 0 {
 		st := parsed.Streams[0]
 		info.width, info.height, info.codec = st.Width, st.Height, st.Codec
@@ -179,7 +225,7 @@ func (a *app) biliLocalCommitRename(bp *biliPlayer, name string) {
 	u := a.localState()
 	delete(u.videoInfos, oldKey)
 	u.biliInfoKey = newKey
-	u.biliInfoDraft = filepath.Base(newKey)
+	u.biliInfoDraft = localVideoFileName(newV)
 	u.biliInfoBox = ui.Handle{}
 	a.localBiliInvalidateLists()
 	a.toast = "已重命名"
@@ -196,15 +242,19 @@ func (a *app) biliLocalVideoInfoDrawerBody(c *ui.Context, b *biliApp, bp *biliPl
 	}
 	u := a.localState()
 	renamable := canRenameLocalVideo(bp.localVideo)
-	base := filepath.Base(key)
+	name := localVideoFileName(bp.localVideo)
+	if name == "" {
+		name = localVideoNameFromKey(key)
+	}
 	if u.biliInfoKey != key {
 		u.biliInfoKey = key
-		u.biliInfoDraft = base
+		u.biliInfoDraft = name
 		u.biliInfoBox = ui.Handle{}
 	}
+	info := a.localVideoInfoFor(bp.localVideo, key, bp.localURL)
 	ui.Scroll(c.Key("bili-local-vinfo")).Grow(1).MinHeight(0).FillWidth().
 		AlignItems(ui.Stretch).Padding(12, 14, 16, 14).Gap(10).Children(func() {
-		// First row: file name, editable in place.
+		// First row: file name, editable for local disk files.
 		ui.Row(c.Key("bili-local-vinfo-name-row")).Gap(8).AlignItems(ui.Center).Children(func() {
 			if renamable {
 				in := ui.TextInputBase(c.Key("bili-local-vinfo-name"), &u.biliInfoDraft).Bind(&u.biliInfoBox).
@@ -217,39 +267,31 @@ func (a *app) biliLocalVideoInfoDrawerBody(c *ui.Context, b *biliApp, bp *biliPl
 					a.biliLocalCommitRename(bp, u.biliInfoDraft)
 				}
 			} else {
-				ui.Text(c, tl(base)).FontSize(13.5).FontWeight(600).TextColor(pal.strong).Grow(1).Shrink(1).MinWidth(0).Selectable()
+				ui.Text(c, tl(name)).FontSize(13.5).FontWeight(600).TextColor(pal.strong).Grow(1).Shrink(1).MinWidth(0).Selectable()
 			}
 		})
 		ui.Box(c).FillWidth().Height(1).Background(pal.hairline)
 
-		if renamable {
-			info := a.localVideoInfoFor(key)
-			switch {
-			case info == nil || info.loading:
-				ui.Text(c, tl("正在读取视频信息…")).FontSize(12.5).TextColor(pal.muted)
-			case info.err != "":
-				ui.Text(c, tl(fmt.Sprintf("视频信息读取失败：%s", info.err))).FontSize(12).TextColor(pal.muted).MaxLines(3).Selectable()
-			default:
-				ui.Text(c, tl(fmt.Sprintf("分辨率：%d × %d", info.width, info.height))).FontSize(12.5).TextColor(pal.text).Selectable()
-				ui.Text(c, tl("码率："+localBitrateLabel(info.bitrate))).FontSize(12.5).TextColor(pal.text).Selectable()
-				ui.Text(c, tl("编码格式："+localCodecLabel(info.codec))).FontSize(12.5).TextColor(pal.text).Selectable()
-				ui.Text(c, tl("时长："+localDurationLabel(info.duration))).FontSize(12.5).TextColor(pal.text).Selectable()
-			}
+		switch {
+		case info == nil || info.loading:
+			ui.Text(c, tl("正在读取视频信息…")).FontSize(12.5).TextColor(pal.muted)
+		case info.err != "":
+			ui.Text(c, tl(fmt.Sprintf("视频信息读取失败：%s", info.err))).FontSize(12).TextColor(pal.muted).MaxLines(3).Selectable()
+		default:
+			ui.Text(c, tl(fmt.Sprintf("分辨率：%d × %d", info.width, info.height))).FontSize(12.5).TextColor(pal.text).Selectable()
+			ui.Text(c, tl("码率："+localBitrateLabel(info.bitrate))).FontSize(12.5).TextColor(pal.text).Selectable()
+			ui.Text(c, tl("编码格式："+localCodecLabel(info.codec))).FontSize(12.5).TextColor(pal.text).Selectable()
+			ui.Text(c, tl("时长："+localDurationLabel(info.duration))).FontSize(12.5).TextColor(pal.text).Selectable()
 		}
-		if fi, err := os.Stat(key); err == nil && renamable {
-			ui.Text(c, tl("修改时间："+fi.ModTime().Format("2006-01-02 15:04:05"))).FontSize(12.5).TextColor(pal.text).Selectable()
+		if !info.mod.IsZero() {
+			ui.Text(c, tl("修改时间："+info.mod.Format("2006-01-02 15:04:05"))).FontSize(12.5).TextColor(pal.text).Selectable()
 		}
-		pathText := key
-		if renamable {
+		pathText := info.url
+		if pathText == "" && renamable {
 			pathText = a.lv.files.httpPlayURL(key)
-		} else if strings.HasPrefix(strings.ToLower(bp.localURL), "http://") || strings.HasPrefix(strings.ToLower(bp.localURL), "https://") {
-			pathText = bp.localURL
-		} else if strings.HasPrefix(strings.ToLower(bp.localVideo.PlayURL), "http://") || strings.HasPrefix(strings.ToLower(bp.localVideo.PlayURL), "https://") {
-			pathText = bp.localVideo.PlayURL
 		}
-		ui.Text(c, tl("具体路径："+pathText)).FontSize(12.5).TextColor(pal.text).Selectable()
-		if !renamable {
-			ui.Text(c, tl("网盘视频不支持重命名")).FontSize(11.5).TextColor(pal.faint)
+		if pathText != "" {
+			ui.Text(c, tl("具体路径："+pathText)).FontSize(12.5).TextColor(pal.text).Selectable()
 		}
 	})
 }

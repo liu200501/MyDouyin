@@ -1017,7 +1017,11 @@ func (a *app) localCaption(c *ui.Context, s *slot, stageH, alpha float32, active
 				}
 			}
 		} else {
-			a.captionDesc(c, a.cur(), s, s.v.Desc, true, stageH, &hovered)
+			desc := s.v.Desc
+			if isLocalVideo(s.v) {
+				desc = localVideoFileName(s.v)
+			}
+			a.captionDesc(c, a.cur(), s, desc, true, stageH, &hovered)
 		}
 	})
 	return hovered || col.Hovered()

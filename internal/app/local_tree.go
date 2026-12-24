@@ -2,6 +2,7 @@ package app
 
 import (
 	"net/url"
+	pathpkg "path"
 	"path/filepath"
 	"strings"
 
@@ -75,6 +76,32 @@ func parseOpenListVideoID(id string) (libID, path string, ok bool) {
 func isOpenListLocal(v dy.Video) bool {
 	_, _, ok := parseOpenListVideoID(v.ID)
 	return ok
+}
+
+// localVideoNameFromKey returns only the file name for a local video key
+// (localVideoPath(v)), decoding OpenList paths before taking their base name.
+func localVideoNameFromKey(key string) string {
+	if key == "" {
+		return ""
+	}
+	id := key
+	if !strings.HasPrefix(id, localIDPrefix) {
+		id = localIDPrefix + id
+	}
+	if _, remotePath, ok := parseOpenListVideoID(id); ok {
+		return pathpkg.Base(strings.TrimRight(remotePath, "/"))
+	}
+	if isLocalFolderID(key) || isOpenListLibID(key) || isOpenListDirID(key) {
+		return ""
+	}
+	return filepath.Base(key)
+}
+
+func localVideoFileName(v dy.Video) string {
+	if name := localVideoNameFromKey(localVideoPath(v)); name != "" {
+		return name
+	}
+	return strings.TrimSpace(v.Desc)
 }
 
 func localNaturalLess(a, b string) bool {

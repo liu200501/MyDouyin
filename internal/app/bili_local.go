@@ -743,9 +743,9 @@ func (a *app) biliLocalPartsDrawerBody(c *ui.Context, b *biliApp, bp *biliPlayer
 		for i, v := range eps {
 			active := v.ID == bp.localVideo.ID
 			bv := a.biliLocalVideo(v)
-			title := v.Desc
+			title := localVideoFileName(v)
 			if strings.TrimSpace(title) == "" {
-				title = filepath.Base(localVideoPath(v))
+				title = v.Desc
 			}
 			if a.biliEpisodeRow(c, b, bp, fmt.Sprintf("localpart:%d", i), title, bv.Cover, 0, active) {
 				a.biliLocalSwitchEpisode(v)

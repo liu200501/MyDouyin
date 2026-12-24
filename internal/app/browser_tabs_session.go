@@ -2,7 +2,6 @@ package app
 
 import (
 	"errors"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -2063,8 +2062,8 @@ func (a *app) browserTabTitle(t *browserTab) string {
 				if (!cur.grid || cur.playing) && cur.idx >= 0 && cur.idx < len(cur.list) && cur.list[cur.idx] != nil {
 					v := cur.list[cur.idx].v
 					if isLocalVideo(v) {
-						if base := filepath.Base(localVideoPath(v)); base != "" {
-							return browserTabSnippet(base, 28)
+						if name := browserTabSnippet(localVideoFileName(v), 28); name != "" {
+							return name
 						}
 					}
 					if desc := browserTabSnippet(v.Desc, 28); desc != "" {
@@ -2098,8 +2097,8 @@ func (a *app) browserTabTitle(t *browserTab) string {
 					if b.player != nil {
 						if b.player.localMedia {
 							if isLocalVideo(b.player.localVideo) {
-								if base := filepath.Base(localVideoPath(b.player.localVideo)); base != "" {
-									return browserTabSnippet(base, 28)
+								if name := browserTabSnippet(localVideoFileName(b.player.localVideo), 28); name != "" {
+									return name
 								}
 							}
 							if title := browserTabSnippet(b.player.video.Title, 28); title != "" {
