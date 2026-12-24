@@ -806,7 +806,7 @@ func (a *app) browserEnsureTabSession(t *browserTab) {
 		t.ml = a.browserNewLiveInstance()
 	case modeXimalaya:
 		t.xm = a.browserNewXMInstance()
-	case modeDouyin, modeTikTok, modeDyLocal:
+	case modeDouyin, modeTikTok:
 		t.short = a.browserNewShortSession(t.mode)
 	default:
 		if t.mode.isPlugin() {

@@ -739,7 +739,7 @@ func (a *app) biliLocalPartsDrawerBody(c *ui.Context, b *biliApp, bp *biliPlayer
 		ui.Text(c, tl(fmt.Sprintf("视频选集（%d/%d）", idx+1, len(eps)))).FontSize(12).FontWeight(600).TextColor(pal.faint).Grow(1).SingleLine().MinWidth(0)
 	})
 	ui.Scroll(c.Key("bili-local-parts")).Grow(1).MinHeight(0).Padding(4, 8, 12, 8).Children(func() {
-		for i, v := range eps {
+		for _, v := range eps {
 			active := v.ID == bp.localVideo.ID
 			bv := a.biliLocalVideo(v)
 			title := localVideoFileName(v)
