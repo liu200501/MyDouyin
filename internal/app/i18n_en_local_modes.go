@@ -22,4 +22,5 @@ func init() {
 	enText["MyDyLocal 数据"] = "MyDyLocal data"
 	enText["这些文件夹里没有视频"] = "No videos in these folders"
 	enText["首页"] = "Home"
+	enText["当前分组：%s"] = "Current group: %s"
 }
