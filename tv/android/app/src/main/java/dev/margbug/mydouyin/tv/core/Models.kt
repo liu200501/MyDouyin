@@ -1844,3 +1844,63 @@ data class PluginSettingActionResultWire(
     val reload: Boolean = false,
     val schema: PluginSettingsWire? = null,
 )
+
+// --- Local library (MyDyLocal / MyBiLocal) ---
+
+@Serializable
+data class LocalRoot(
+    val id: String = "",
+    val name: String = "",
+    val path: String = "",
+)
+
+@Serializable
+data class LocalRoots(
+    val roots: List<LocalRoot> = emptyList(),
+    val biSharesDy: Boolean = false,
+)
+
+@Serializable
+data class LocalEntry(
+    val name: String = "",
+    val path: String = "",
+    val key: String = "",
+    val isDir: Boolean = false,
+    val isVideo: Boolean = false,
+    val size: Long = 0,
+    val modified: Long = 0,
+    val author: String = "",
+)
+
+@Serializable
+data class LocalList(
+    val root: LocalRoot = LocalRoot(),
+    val entries: List<LocalEntry> = emptyList(),
+)
+
+@Serializable
+data class LocalItem(
+    val key: String = "",
+    val root: String = "",
+    val path: String = "",
+    val name: String = "",
+    val author: String = "",
+    val size: Long = 0,
+    val modTime: Long = 0,
+    val width: Int = 0,
+    val height: Int = 0,
+    val durationSec: Int = 0,
+    val bitrate: Long = 0,
+    val codec: String = "",
+    val liked: Boolean = false,
+    val saved: Boolean = false,
+    val followed: Boolean = false,
+    val watched: Int = 0,
+    val lastWatched: Long = 0,
+    val avatar: String = "",
+)
+
+@Serializable
+data class LocalFeed(
+    val items: List<LocalItem> = emptyList(),
+)

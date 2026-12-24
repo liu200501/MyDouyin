@@ -735,6 +735,61 @@ class CoreClient(
         return text
     }
 
+    // --- local library (MyDyLocal / MyBiLocal) ---
+
+    suspend fun localRoots(): LocalRoots = get(v1("local", "roots"))
+
+    suspend fun localAddRoot(name: String, path: String) {
+        post<JsonObject, Unit>(v1("local", "roots"), buildJsonObject {
+            put("add", buildJsonObject { put("name", name); put("path", path) })
+        })
+    }
+
+    suspend fun localRemoveRoot(id: String) {
+        post<JsonObject, Unit>(v1("local", "roots"), buildJsonObject { put("remove", id) })
+    }
+
+    suspend fun localList(root: String, path: String = ""): LocalList =
+        get(v1("local", "list").addQueryParameter("root", root).addQueryParameter("path", path))
+
+    suspend fun localFeed(
+        mode: String,
+        kind: String = "recommend",
+        root: String = "",
+        folder: String = "",
+    ): LocalFeed = get(v1("local", "feed").apply {
+        addQueryParameter("mode", mode)
+        addQueryParameter("kind", kind)
+        if (root.isNotEmpty()) addQueryParameter("root", root)
+        if (folder.isNotEmpty()) addQueryParameter("folder", folder)
+    })
+
+    suspend fun localInteract(
+        mode: String,
+        key: String,
+        action: String,
+        value: Boolean? = null,
+        folder: String = "",
+    ): JsonObject = post(v1("local", "interact"), buildJsonObject {
+        put("mode", mode)
+        put("key", key)
+        put("action", action)
+        if (value != null) put("value", value)
+        if (folder.isNotEmpty()) put("folder", folder)
+    })
+
+    suspend fun localRename(root: String, path: String, name: String): JsonObject =
+        post(v1("local", "rename"), buildJsonObject {
+            put("root", root); put("path", path); put("name", name)
+        })
+
+    suspend fun localInfo(root: String, path: String): JsonObject =
+        get(v1("local", "info").addQueryParameter("root", root).addQueryParameter("path", path))
+
+    /** Core loopback URL for Range playback of a local video. */
+    fun localPlayUrl(root: String, path: String): String =
+        v1("local", "play").addQueryParameter("root", root).addQueryParameter("path", path).build().toString()
+
     companion object {
         private val JSON = "application/json; charset=utf-8".toMediaType()
         private val TEXT = "text/plain; charset=utf-8".toMediaType()
