@@ -4,6 +4,12 @@ on:
   pull_request:
     types: [opened, edited, synchronize, reopened]
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Publish Android APKs to this GitHub release tag (blank = build only)"
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: read
@@ -405,6 +411,8 @@ jobs:
     name: Go core & Android APKs
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
 
@@ -447,7 +455,12 @@ jobs:
         run: ./scripts/build-android-tv-core.sh
 
       - name: Build Android APKs
-        run: ./scripts/build-android-tv.sh --skip-core debug
+        run: |
+          if [[ -n "${{ inputs.release_tag }}" ]]; then
+            ./scripts/build-android-tv.sh --skip-core --version "${{ inputs.release_tag }}" debug
+          else
+            ./scripts/build-android-tv.sh --skip-core debug
+          fi
 
       - name: Upload APK artifacts
         uses: actions/upload-artifact@v4
@@ -455,3 +468,26 @@ jobs:
           name: android-tv-apks
           path: tv/android/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
+
+      - name: Publish GitHub release
+        if: inputs.release_tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          out="tv/android/app/build/outputs/apk/debug"
+          dist="$(mktemp -d)"
+          for abi in arm64-v8a armeabi-v7a universal; do
+            cp "$out/app-$abi-debug.apk" "$dist/mydouyin-android-$TAG-$abi.apk"
+          done
+          notes="更新报告/$TAG.md"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            for asset in $(gh release view "$TAG" --json assets --jq '.assets[].name' | grep '\.apk$' || true); do
+              gh release delete-asset "$TAG" "$asset" -y
+            done
+            gh release upload "$TAG" "$dist"/*.apk
+            gh release edit "$TAG" --title "Android $TAG" --notes-file "$notes"
+          else
+            gh release create "$TAG" "$dist"/*.apk --title "Android $TAG" --notes-file "$notes" --target "$GITHUB_SHA"
+          fi
