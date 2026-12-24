@@ -3,7 +3,6 @@ package app
 import (
 	"fmt"
 	"hash/fnv"
-	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
