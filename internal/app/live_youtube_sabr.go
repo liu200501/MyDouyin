@@ -45,12 +45,12 @@ func (a *app) liveYouTubeSABROptions(ctx context.Context, svc yt.Service, ws *yt
 		}
 		if a.prepareYTSABR != nil {
 			u, po, err := a.prepareYTSABR(pctx, ps, session)
-			if session.LiveTV {
+			if session.TVClient {
 				po = nil
 			}
 			return u, po, err
 		}
-		if !session.LiveTV {
+		if !session.TVClient {
 			return a.ytWeb.PrepareSABR(pctx, ps, session)
 		}
 		u, err := url.Parse(session.ServerABRURL)
@@ -76,7 +76,7 @@ func (a *app) liveYouTubeSABROptions(ctx context.Context, svc yt.Service, ws *yt
 		return media.StreamOptions{}, err
 	}
 	src := a.ytSABRSource(svc, ws, v, audio, u, po, prep, nil)
-	if ws.LiveTV {
+	if ws.TVClient {
 		src.ClientNameID = 7
 		src.OnMintPo = nil
 	}
@@ -103,7 +103,7 @@ func (a *app) liveYouTubeSABROptions(ctx context.Context, svc yt.Service, ws *yt
 		if err != nil {
 			return media.SABRReloadResult{}, err
 		}
-		if nws == nil || nws.VideoID != ws.VideoID || nws.LiveTV != ws.LiveTV || nws.ClientVersion != ws.ClientVersion {
+		if nws == nil || nws.VideoID != ws.VideoID || nws.TVClient != ws.TVClient || nws.ClientVersion != ws.ClientVersion {
 			return media.SABRReloadResult{}, errors.New("直播播放来源已变化，请重试")
 		}
 		// The existing media plan keeps the original tracks across reloads.

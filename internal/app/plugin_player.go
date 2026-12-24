@@ -2254,7 +2254,7 @@ func (a *app) pluginLoadDanmaku(p *pluginApp, pl *pluginPlayer, episodeID string
 			err      error
 		)
 		if streamer, ok := inst.(plugin.DanmakuStreamer); ok {
-			items, err = streamer.DanmakuStream(ctx, episodeID, func(batch []plugin.DanmakuItem) {
+			items, err = streamer.DanmakuStream(ctx, plugin.DanmakuRequest{EpisodeID: episodeID}, func(batch []plugin.DanmakuItem) {
 				if len(batch) == 0 {
 					return
 				}
@@ -2269,7 +2269,7 @@ func (a *app) pluginLoadDanmaku(p *pluginApp, pl *pluginPlayer, episodeID string
 				})
 			})
 		} else {
-			items, err = inst.Danmaku(ctx, episodeID)
+			items, err = inst.Danmaku(ctx, plugin.DanmakuRequest{EpisodeID: episodeID})
 		}
 		cancel()
 		if err == nil && !streamed && len(items) > 0 {

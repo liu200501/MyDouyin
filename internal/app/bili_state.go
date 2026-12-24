@@ -1231,7 +1231,7 @@ func (a *app) biliLoadSearch(p *biliPage, reset bool) {
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), biliRequestTimeout)
-		items, hasMore, err := svc.SearchWithOrder(ctx, q, reqPage, order)
+		items, hasMore, err := svc.SearchFiltered(ctx, q, reqPage, bili.SearchFilter{Order: order})
 		cancel()
 		a.post(func() {
 			if !a.ownsBili(b) || l.gen != gen {
