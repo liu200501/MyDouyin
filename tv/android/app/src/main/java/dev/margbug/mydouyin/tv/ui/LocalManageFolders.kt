@@ -206,8 +206,13 @@ internal fun LocalManageFoldersDialog(
             if (msg.isNotEmpty()) Text(msg, fontSize = 12.sp, color = TvColors.textDim, maxLines = 2)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 LocalFolderPill("刷新") {
-                    msg = "正在刷新本地与 OpenList…"
-                    reload(); onChanged()
+                    scope.launch {
+                        runCatching {
+                            val res = client.localOLRefresh()
+                            msg = res["message"]?.jsonPrimitive?.contentOrNull ?: "正在刷新本地与 OpenList…"
+                            reload(); onChanged()
+                        }.onFailure { msg = it.message.orEmpty() }
+                    }
                 }
                 LocalFolderPill(if (testing) "正在测试连接…" else "测试连接") { test() }
                 LocalFolderPill("新建") { clearForm() }

@@ -217,38 +217,51 @@ func parseLocalOLVideoID(id string) (libID, filePath string, ok bool) {
 func (c *Core) localOLRefresh() {
 	s := c.localOL()
 	s.mu.Lock()
-	ols := append([]localOpenList(nil), s.ols...)
+	ols := append([]localOpenList{}, s.ols...)
 	s.mu.Unlock()
 	ls := c.local()
 	client := c.localOLClient()
 	for _, o := range ols {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		entries, err := client.BrowseRemote(ctx, o.remoteLibrary(), "")
-		cancel()
-		if err != nil {
+		lib := o.remoteLibrary()
+		c.localOLWalkRemote(client, lib, lib.RootPath, ls, 0)
+		_ = ls.save()
+	}
+}
+
+func (c *Core) localOLWalkRemote(client *tvbox.Client, lib tvbox.RemoteLibrary, dir string, ls *localStore, depth int) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	entries, err := client.BrowseRemote(ctx, lib, dir)
+	cancel()
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if e.IsDir {
+			if depth < 2 {
+				c.localOLWalkRemote(client, lib, e.Path, ls, depth+1)
+			}
 			continue
 		}
-		ls.mu.Lock()
-		for _, e := range entries {
-			if e.IsDir || !isLocalVideo(e.Name) {
-				continue
-			}
-			key := makeLocalOLVideoID(o.ID, e.Path)
-			name := strings.TrimSuffix(e.Name, path.Ext(e.Name))
-			author := path.Base(path.Dir(e.Path))
-			if author == "." || author == "/" || author == "" {
-				author = o.displayName()
-			}
-			for _, items := range []map[string]localItem{ls.st.Dy, ls.st.Bi} {
-				it := items[key]
-				it.Key, it.Root, it.Path, it.Name, it.Author = key, localOLRootPrefix+o.ID, e.Path, name, author
-				it.Size, it.ModTime = e.Size, e.Modified.Unix()
-				items[key] = it
-			}
+		key := makeLocalOLVideoID(lib.ID, e.Path)
+		name := strings.TrimSuffix(e.Name, path.Ext(e.Name))
+		author := path.Base(path.Dir(e.Path))
+		if author == "." || author == "/" || author == "" {
+			author = lib.Name
 		}
-		_ = ls.save()
+		ls.mu.Lock()
+		for _, items := range []map[string]localItem{ls.st.Dy, ls.st.Bi} {
+			it := items[key]
+			it.Key, it.Root, it.Path, it.Name, it.Author = key, localOLRootPrefix+lib.ID, e.Path, name, author
+			it.Size, it.ModTime = e.Size, e.Modified.Unix()
+			items[key] = it
+		}
 		ls.mu.Unlock()
 	}
+}
+
+func (c *Core) localOLRefreshHandler(*http.Request) (any, error) {
+	c.localOLRefresh()
+	return map[string]any{"message": "正在刷新本地与 OpenList…"}, nil
 }
 
 // localOLPlay mirrors resolveOpenListVideo: returns the direct stream URL and

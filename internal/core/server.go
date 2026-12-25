@@ -127,6 +127,7 @@ func (c *Core) routes() http.Handler {
 	h("POST /api/v1/local/openlists", c.localOLSave)
 	h("DELETE /api/v1/local/openlists", c.localOLDelete)
 	h("POST /api/v1/local/openlists/test", c.localOLTest)
+	h("POST /api/v1/local/openlists/refresh", c.localOLRefreshHandler)
 	h("GET /api/v1/local/openlists/play", c.localOLPlay)
 	mode("POST /api/v1/local/interact", c.localInteract)
 	mode("POST /api/v1/local/rename", c.localRename)

@@ -476,6 +476,9 @@ class CoreClient(
     suspend fun localOLTest(body: JsonObject): JsonObject =
         post<JsonObject, JsonObject>(v1("local", "openlists", "test"), body)
 
+    suspend fun localOLRefresh(): JsonObject =
+        post<JsonObject, JsonObject>(v1("local", "openlists", "refresh"), buildJsonObject {})
+
     suspend fun localOLPlay(key: String): JsonObject =
         get(v1("local", "openlists", "play").addQueryParameter("key", key))
 
