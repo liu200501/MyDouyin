@@ -529,6 +529,23 @@ private fun TvModePickerOverlay(vm: AppViewModel) {
                     color = TvColors.textDim,
                     modifier = Modifier.padding(top = 6.dp, bottom = 20.dp),
                 )
+                Row(horizontalArrangement = Arrangement.spacedBy(MODE_PICKER_H_SPACING)) {
+                    listOf("dyLocal" to "MyDyLocal · 本地抖音", "biLocal" to "MyBiLocal · 本地B站").forEach { (id, label) ->
+                        TvSurface(
+                            onClick = {
+                                vm.openLocalLibrary(id)
+                                vm.intent(UiIntent.ModeChosen)
+                            },
+                            modifier = Modifier.width(MODE_PICKER_CARD_WIDTH),
+                            shape = RoundedCornerShape(16.dp),
+                            container = if (vm.localLibraryMode == id) TvColors.focusPillFill else TvColors.surface,
+                        ) {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Text(label, style = MaterialTheme.typography.titleMedium, color = TvColors.text)
+                            }
+                        }
+                    }
+                }
                 Column(
                     modifier = if (targetFocus != null) Modifier.focusRestorer(targetFocus) else Modifier,
                     horizontalAlignment = Alignment.CenterHorizontally,

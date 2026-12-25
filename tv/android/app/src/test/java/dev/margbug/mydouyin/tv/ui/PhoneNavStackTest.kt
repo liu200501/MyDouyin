@@ -168,6 +168,8 @@ class PhoneNavStackTest {
         assertEquals(DeepLink.Local("dyLocal"), parseDeepLink(Uri.parse("mydouyin://local?mode=dyLocal")))
         assertEquals(DeepLink.Local("biLocal"), parseDeepLink(Uri.parse("mydouyin://local?mode=biLocal")))
         assertEquals(DeepLink.Local("dyLocal"), parseDeepLink(Uri.parse("mydouyin://local")))
+        assertEquals(DeepLink.Local("dyLocal"), parseDeepLink(Uri.parse("mydouyin://mode/mydylocal")))
+        assertEquals(DeepLink.Local("biLocal"), parseDeepLink(Uri.parse("mydouyin://mode/mybililocal")))
         assertNull(parseDeepLink(Uri.parse("mydouyin://mode")))
         assertNull(parseDeepLink(Uri.parse("https://example.com/search")))
 

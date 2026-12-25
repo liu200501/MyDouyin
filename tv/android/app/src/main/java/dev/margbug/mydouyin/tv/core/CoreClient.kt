@@ -759,12 +759,36 @@ class CoreClient(
         kind: String = "recommend",
         root: String = "",
         folder: String = "",
+        author: String = "",
     ): LocalFeed = get(v1("local", "feed").apply {
         addQueryParameter("mode", mode)
         addQueryParameter("kind", kind)
         if (root.isNotEmpty()) addQueryParameter("root", root)
         if (folder.isNotEmpty()) addQueryParameter("folder", folder)
+        if (author.isNotEmpty()) addQueryParameter("author", author)
     })
+
+    suspend fun localMeta(mode: String): LocalMeta =
+        get(v1("local", "meta").addQueryParameter("mode", mode))
+
+    suspend fun localUpdateMeta(
+        mode: String,
+        biSharesDy: Boolean? = null,
+        recommenderName: String = "",
+        recommenderAvatar: String = "",
+        creator: String = "",
+        creatorAvatar: String = "",
+    ) {
+        post<JsonObject, Unit>(v1("local", "meta").addQueryParameter("mode", mode), buildJsonObject {
+            if (biSharesDy != null) put("biSharesDy", biSharesDy)
+            if (recommenderName.isNotEmpty()) put("recommenderName", recommenderName)
+            if (recommenderAvatar.isNotEmpty()) put("recommenderAvatar", recommenderAvatar)
+            if (creator.isNotEmpty()) {
+                put("creator", creator)
+                put("creatorAvatar", creatorAvatar)
+            }
+        })
+    }
 
     suspend fun localInteract(
         mode: String,

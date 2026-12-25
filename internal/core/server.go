@@ -121,6 +121,8 @@ func (c *Core) routes() http.Handler {
 	h("POST /api/v1/local/roots", c.localRoots)
 	mode("GET /api/v1/local/list", c.localList)
 	mode("GET /api/v1/local/feed", c.localFeed)
+	h("GET /api/v1/local/meta", c.localMeta)
+	h("POST /api/v1/local/meta", c.localMeta)
 	mode("POST /api/v1/local/interact", c.localInteract)
 	mode("POST /api/v1/local/rename", c.localRename)
 	mode("GET /api/v1/local/info", c.localInfo)

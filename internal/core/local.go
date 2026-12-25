@@ -54,6 +54,8 @@ type localState struct {
 	Folders    map[string]map[string][]string `json:"folders"`
 	Creators   map[string]string              `json:"creators"`
 	BiSharesDy bool                            `json:"biSharesDy"`
+	RecommenderName   string `json:"recommenderName,omitempty"`
+	RecommenderAvatar string `json:"recommenderAvatar,omitempty"`
 }
 
 type localStore struct {
@@ -330,6 +332,7 @@ func (c *Core) localFeed(r *http.Request) (any, error) {
 		kind = "recommend"
 	}
 	rootID := q.Get("root")
+	author := strings.TrimSpace(q.Get("author"))
 	s.mu.Lock()
 	root, hasRoot := s.resolveRoot(rootID)
 	items := s.items(mode)
@@ -337,6 +340,9 @@ func (c *Core) localFeed(r *http.Request) (any, error) {
 	out := make([]localItem, 0, len(items))
 	for _, it := range items {
 		if hasRoot && it.Root != root.ID {
+			continue
+		}
+		if author != "" && it.Author != author {
 			continue
 		}
 		switch kind {
@@ -348,7 +354,7 @@ func (c *Core) localFeed(r *http.Request) (any, error) {
 			if !it.Saved {
 				continue
 			}
-		case "following":
+		case "following", "dynamics":
 			if !it.Followed {
 				continue
 			}
@@ -374,16 +380,109 @@ func (c *Core) localFeed(r *http.Request) (any, error) {
 		}
 		return out[i].ModTime > out[j].ModTime
 	})
-	type card struct {
-		localItem
-		Avatar string `json:"avatar,omitempty"`
-	}
-	cards := make([]card, 0, len(out))
+	cards := make([]localCard, 0, len(out))
 	for _, it := range out {
-		cards = append(cards, card{localItem: it, Avatar: creators[it.Author]})
+		cards = append(cards, localCard{localItem: it, Avatar: creators[it.Author]})
 	}
 	s.mu.Unlock()
 	return map[string]any{"items": cards}, nil
+}
+
+type localCard struct {
+	localItem
+	Avatar string `json:"avatar,omitempty"`
+}
+
+// localMeta serves the per-mode folders, creator avatars, author index and
+// MyDyLocal recommender card settings so Android can render the full local modes.
+func (c *Core) localMeta(r *http.Request) (any, error) {
+	s := c.local()
+	if r.Method == http.MethodPost {
+		var body struct {
+			Mode              string `json:"mode"`
+			BiSharesDy        *bool  `json:"biSharesDy"`
+			RecommenderName   string `json:"recommenderName"`
+			RecommenderAvatar string `json:"recommenderAvatar"`
+			Creator           string `json:"creator"`
+			CreatorAvatar     string `json:"creatorAvatar"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, maxBody)).Decode(&body); err != nil {
+			return nil, errBadRequest("请求格式有误：" + err.Error())
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if body.BiSharesDy != nil {
+			s.st.BiSharesDy = *body.BiSharesDy
+		}
+		if body.RecommenderName != "" {
+			s.st.RecommenderName = strings.TrimSpace(body.RecommenderName)
+		}
+		if body.RecommenderAvatar != "" {
+			s.st.RecommenderAvatar = strings.TrimSpace(body.RecommenderAvatar)
+		}
+		if creator := strings.TrimSpace(body.Creator); creator != "" {
+			s.st.Creators[creator] = strings.TrimSpace(body.CreatorAvatar)
+		}
+		if err := s.save(); err != nil {
+			return nil, err
+		}
+	}
+	mode, err := localMode(r)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	folders := make([]string, 0, len(s.st.Folders[mode]))
+	for name := range s.st.Folders[mode] {
+		folders = append(folders, name)
+	}
+	sort.Strings(folders)
+	folderItems := make(map[string][]string, len(folders))
+	for _, name := range folders {
+		folderItems[name] = append([]string(nil), s.st.Folders[mode][name]...)
+	}
+	type authorInfo struct {
+		Name     string `json:"name"`
+		Avatar   string `json:"avatar,omitempty"`
+		Count    int    `json:"count"`
+		Followed bool   `json:"followed"`
+	}
+	byAuthor := make(map[string]*authorInfo)
+	for _, it := range s.items(mode) {
+		if it.Author == "" {
+			continue
+		}
+		a := byAuthor[it.Author]
+		if a == nil {
+			a = &authorInfo{Name: it.Author, Avatar: s.st.Creators[it.Author]}
+			byAuthor[it.Author] = a
+		}
+		a.Count++
+		if it.Followed {
+			a.Followed = true
+		}
+	}
+	authors := make([]authorInfo, 0, len(byAuthor))
+	for _, a := range byAuthor {
+		authors = append(authors, *a)
+	}
+	sort.Slice(authors, func(i, j int) bool {
+		if authors[i].Count != authors[j].Count {
+			return authors[i].Count > authors[j].Count
+		}
+		return authors[i].Name < authors[j].Name
+	})
+	return map[string]any{
+		"mode":              mode,
+		"folders":           folders,
+		"folderItems":       folderItems,
+		"creators":          s.st.Creators,
+		"authors":           authors,
+		"biSharesDy":        s.st.BiSharesDy,
+		"recommenderName":   s.st.RecommenderName,
+		"recommenderAvatar": s.st.RecommenderAvatar,
+	}, nil
 }
 
 func (c *Core) localInteract(r *http.Request) (any, error) {

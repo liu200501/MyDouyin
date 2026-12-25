@@ -463,11 +463,17 @@ sealed interface DeepLink {
     data object Settings : DeepLink
 }
 
-/** `mydouyin://mode/<id>`, `mydouyin://local?mode=dyLocal|biLocal`, `mydouyin://search`, `mydouyin://library`, `mydouyin://settings`; anything else is null. */
+/** `mydouyin://mode/<id>` (including `mydylocal` / `mybililocal`), `mydouyin://local?mode=dyLocal|biLocal`, `mydouyin://search`, `mydouyin://library`, `mydouyin://settings`; anything else is null. */
 internal fun parseDeepLink(uri: Uri?): DeepLink? {
     if (uri == null || !uri.scheme.equals("mydouyin", ignoreCase = true)) return null
     return when (uri.host?.lowercase()) {
-        "mode" -> uri.pathSegments.firstOrNull()?.let { Mode.fromId(it) }?.let(DeepLink::ModeTab)
+        "mode" -> uri.pathSegments.firstOrNull()?.lowercase()?.let { raw ->
+            when (raw) {
+                "mydylocal", "dylocal" -> DeepLink.Local("dyLocal")
+                "mybililocal", "bililocal" -> DeepLink.Local("biLocal")
+                else -> Mode.fromId(raw)?.let(DeepLink::ModeTab)
+            }
+        }
         "local" -> DeepLink.Local(if (uri.getQueryParameter("mode") == "biLocal") "biLocal" else "dyLocal")
         "search" -> DeepLink.Search
         "library" -> DeepLink.Library

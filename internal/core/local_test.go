@@ -133,6 +133,74 @@ func TestLocalInteractIsolationAndRename(t *testing.T) {
 	}
 }
 
+func TestLocalMetaAndFeedSections(t *testing.T) {
+	c, dir := localTestCore(t)
+	root := filepath.Join(dir, "videos")
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "UP主-第一集.mp4"), []byte("a"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "UP主-第二集.mp4"), []byte("b"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	id := localPutRoot(t, c, root)
+	if _, err := c.localList(httptest.NewRequest(http.MethodGet, "/api/v1/local/list?root="+id, nil)); err != nil {
+		t.Fatal(err)
+	}
+	key := localKey(id, "UP主-第一集.mp4")
+	post := func(path string, body any, handler func(*http.Request) (any, error)) map[string]any {
+		t.Helper()
+		b, _ := json.Marshal(body)
+		r := httptest.NewRequest(http.MethodPost, path, strings.NewReader(string(b)))
+		res, err := handler(r)
+		if err != nil {
+			t.Fatalf("POST %s: %v", path, err)
+		}
+		return res.(map[string]any)
+	}
+	post("/api/v1/local/interact", map[string]any{"mode": "dyLocal", "key": key, "action": "like"}, c.localInteract)
+	post("/api/v1/local/interact", map[string]any{"mode": "dyLocal", "key": key, "action": "follow"}, c.localInteract)
+	post("/api/v1/local/interact", map[string]any{"mode": "dyLocal", "key": key, "action": "folder", "folder": "收藏夹一"}, c.localInteract)
+	post("/api/v1/local/meta", map[string]any{
+		"mode": "dyLocal", "recommenderName": "推荐人", "recommenderAvatar": "/a.png",
+		"creator": "UP主", "creatorAvatar": "/up.png",
+	}, c.localMeta)
+	meta, err := c.localMeta(httptest.NewRequest(http.MethodGet, "/api/v1/local/meta?mode=dyLocal", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := meta.(map[string]any)
+	if m["recommenderName"] != "推荐人" || m["recommenderAvatar"] != "/a.png" {
+		t.Fatalf("recommender = %v", m)
+	}
+	if folders := m["folders"].([]string); len(folders) != 1 || folders[0] != "收藏夹一" {
+		t.Fatalf("folders = %v", folders)
+	}
+	authors := m["authors"].([]authorInfo)
+	if len(authors) != 1 || authors[0].Name != "UP主" || authors[0].Count != 2 || !authors[0].Followed || authors[0].Avatar != "/up.png" {
+		t.Fatalf("authors = %+v", authors)
+	}
+	for _, kind := range []string{"dynamics", "following"} {
+		res, err := c.localFeed(httptest.NewRequest(http.MethodGet, "/api/v1/local/feed?mode=dyLocal&kind="+kind, nil))
+		if err != nil {
+			t.Fatalf("feed %s: %v", kind, err)
+		}
+		cards := res.(map[string]any)["items"].([]localCard)
+		if len(cards) != 2 {
+			t.Fatalf("feed %s = %d items, want 2", kind, len(cards))
+		}
+	}
+	res, err := c.localFeed(httptest.NewRequest(http.MethodGet, "/api/v1/local/feed?mode=dyLocal&kind=recommend&author=UP主", nil))
+	if err != nil {
+		t.Fatalf("feed author: %v", err)
+	}
+	if got := len(res.(map[string]any)["items"].([]localCard)); got != 2 {
+		t.Fatalf("feed author = %d items, want 2", got)
+	}
+}
+
 func TestMP4Meta(t *testing.T) {
 	var b []byte
 	box := func(typ string, payload []byte) {

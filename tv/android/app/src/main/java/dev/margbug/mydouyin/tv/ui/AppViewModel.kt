@@ -1233,6 +1233,10 @@ class AppViewModel internal constructor(
     /** Local library surface (MyDyLocal / MyBiLocal), null while the normal app is showing. */
     var localLibraryMode by mutableStateOf<String?>(null)
         private set
+    fun openLocalLibrary(mode: String) {
+        leaveOverlays()
+        localLibraryMode = if (mode == "biLocal") "biLocal" else "dyLocal"
+    }
     fun closeLocalLibrary() {
         localLibraryMode = null
     }
@@ -1957,6 +1961,10 @@ class AppViewModel internal constructor(
                 }
             }
             return false
+        }
+        if (input.key == RemoteKey.BACK && input.phase == KeyPhase.DOWN && localLibraryMode != null && remote !is RemoteState.ModePicker) {
+            closeLocalLibrary()
+            return true
         }
         if (input.key == RemoteKey.BACK && input.phase == KeyPhase.DOWN && pluginSettings.open) {
             closePluginSettings()
@@ -3157,7 +3165,7 @@ class AppViewModel internal constructor(
     fun openDeepLink(link: DeepLink) {
         leaveOverlays()
         when (link) {
-            is DeepLink.Local -> localLibraryMode = link.mode
+            is DeepLink.Local -> openLocalLibrary(link.mode)
             is DeepLink.ModeTab -> {
                 chooseMode(link.mode)
                 showPage(Page.FEED)

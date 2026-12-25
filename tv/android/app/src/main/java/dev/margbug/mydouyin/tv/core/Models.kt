@@ -1904,3 +1904,23 @@ data class LocalItem(
 data class LocalFeed(
     val items: List<LocalItem> = emptyList(),
 )
+
+@Serializable
+data class LocalAuthor(
+    val name: String = "",
+    val avatar: String = "",
+    val count: Int = 0,
+    val followed: Boolean = false,
+)
+
+@Serializable
+data class LocalMeta(
+    val mode: String = "",
+    val folders: List<String> = emptyList(),
+    val folderItems: Map<String, List<String>> = emptyMap(),
+    val creators: Map<String, String> = emptyMap(),
+    val authors: List<LocalAuthor> = emptyList(),
+    val biSharesDy: Boolean = false,
+    val recommenderName: String = "",
+    val recommenderAvatar: String = "",
+)

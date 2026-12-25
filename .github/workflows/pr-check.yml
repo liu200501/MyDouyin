@@ -483,14 +483,15 @@ jobs:
           done
           notes="更新报告/$TAG.md"
           if [[ "$TAG" == "1.2.0" && -f "更新报告/【1.2.0】Android.md" ]]; then
-            notes="更新报告/【1.2.0】Android.md"
+            awk '/^## 具体改动/{exit} /^## 大白话解释/{p=1; next} /^---$/{next} p{print}' "更新报告/【1.2.0】Android.md" > release-notes.md
+            notes="release-notes.md"
           fi
           if gh release view "$TAG" >/dev/null 2>&1; then
             for asset in $(gh release view "$TAG" --json assets --jq '.assets[].name' | grep '\.apk$' || true); do
               gh release delete-asset "$TAG" "$asset" -y
             done
             gh release upload "$TAG" "$dist"/*.apk
-            gh release edit "$TAG" --title "Android $TAG" --notes-file "$notes"
+            gh release edit "$TAG" --title "Android$TAG" --notes-file "$notes"
           else
-            gh release create "$TAG" "$dist"/*.apk --title "Android $TAG" --notes-file "$notes" --target "$GITHUB_SHA"
+            gh release create "$TAG" "$dist"/*.apk --title "Android$TAG" --notes-file "$notes" --target "$GITHUB_SHA"
           fi

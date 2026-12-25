@@ -124,6 +124,43 @@ internal fun PhoneModeDeckSheet(
 
         PhoneHairlineDivider(Modifier)
 
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            listOf("dyLocal" to "MyDyLocal", "biLocal" to "MyBiLocal").forEach { (id, label) ->
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(36.dp)
+                        .clip(CircleShape)
+                        .background(if (vm.localLibraryMode == id) tokens.surfaceElevated else tokens.surface)
+                        .border(1.dp, tokens.hairline, CircleShape)
+                        .clickable(role = Role.Button) {
+                            sheet.dismiss {
+                                vm.openLocalLibrary(id)
+                                vm.intent(UiIntent.ModeChosen)
+                            }
+                        }
+                        .padding(horizontal = 10.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                        ),
+                        color = tokens.textPrimary,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+
         Column(
             modifier = Modifier
                 .fillMaxWidth()
