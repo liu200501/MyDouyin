@@ -488,7 +488,7 @@ jobs:
               echo
               echo "本次把 MyDyLocal / MyBiLocal 完整移植到 Android，并同步上游内核；内核侧其余逐条修复见仓库里的完整更新报告。"
               echo
-              awk '/^## 具体改动/{exit} /^### Windows 退出稳定/{skip=1; next} /^### 抖音、番茄、B 站、直播与红果内核修复/{skip=1; next} /^### Android 端 MyDyLocal/{skip=0} /^---$/{next} /^下面每一条都对应/{next} /^## 大白话解释/{next} !skip{print}' "更新报告/【1.2.0】Android.md"
+              awk '/^## 具体改动/{exit} /^### Windows 退出稳定/{skip=1; next} /^### 抖音、番茄、B 站、直播与红果内核修复/{skip=1; next} /^### Android 端 MyDyLocal/{skip=0} /^# /{next} /^---$/{next} /^下面每一条都对应/{next} /^## 大白话解释/{next} !skip{print}' "更新报告/【1.2.0】Android.md"
             } > release-notes.md
             notes="release-notes.md"
           fi
