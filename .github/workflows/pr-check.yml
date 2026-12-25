@@ -353,16 +353,13 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          if [[ "$EVENT_NAME" != "pull_request" || -z "$BASE_SHA" ]]; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          if git diff --name-only "${BASE_SHA}...${HEAD_SHA}" -- \
-            'tv/android/' 'internal/core/' 'mygo.json' '.github/workflows/pr-check.yml' | grep -q .; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-          else
+          if [[ "$EVENT_NAME" == "pull_request" ]] && \
+            ! git diff --name-only "$BASE_SHA...$HEAD_SHA" -- \
+              'tv/android/' 'internal/core/' 'mygo.json' '.github/workflows/pr-check.yml' | grep -q .; then
             echo "run=false" >> "$GITHUB_OUTPUT"
             echo "No Android/core changes in this PR; skipping Gradle unit tests."
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Set up JDK 21
@@ -391,16 +388,12 @@ jobs:
       - name: Ensure Android SDK platform and licenses
         if: steps.filter.outputs.run == 'true'
         run: |
-          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
-          if [[ ! -x "$SDKMANAGER" ]]; then
-            SDKMANAGER=$(find "$SDK_ROOT/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -n 1 || true)
-          fi
-          if [[ -n "$SDKMANAGER" && -x "$SDKMANAGER" ]]; then
-            yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
-            if [[ ! -d "$SDK_ROOT/platforms/android-37.2" || ! -d "$SDK_ROOT/build-tools/36.0.0" ]]; then
-              "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platforms;android-37.2" "build-tools;36.0.0"
-            fi
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SM=$(find "$SDK/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -1 || true)
+          if [[ -n "$SM" ]]; then
+            yes | "$SM" --sdk_root="$SDK" --licenses >/dev/null || true
+            [[ -d "$SDK/platforms/android-37.2" && -d "$SDK/build-tools/36.0.0" ]] || \
+              "$SM" --sdk_root="$SDK" "platforms;android-37.2" "build-tools;36.0.0"
           fi
 
       - name: Run Android JVM unit tests
@@ -434,21 +427,17 @@ jobs:
 
       - name: Ensure Android SDK platform and NDK
         run: |
-          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
-          if [[ ! -x "$SDKMANAGER" ]]; then
-            SDKMANAGER=$(find "$SDK_ROOT/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -n 1 || true)
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SM=$(find "$SDK/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -1 || true)
+          if [[ -n "$SM" ]]; then
+            yes | "$SM" --sdk_root="$SDK" --licenses >/dev/null || true
+            [[ -d "$SDK/platforms/android-37.2" && -d "$SDK/build-tools/36.0.0" ]] || \
+              "$SM" --sdk_root="$SDK" "platforms;android-37.2" "build-tools;36.0.0"
           fi
-          if [[ -n "$SDKMANAGER" && -x "$SDKMANAGER" ]]; then
-            yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
-            if [[ ! -d "$SDK_ROOT/platforms/android-37.2" || ! -d "$SDK_ROOT/build-tools/36.0.0" ]]; then
-              "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platforms;android-37.2" "build-tools;36.0.0"
-            fi
-          fi
-          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
-          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
-          if [[ -z "${ANDROID_NDK_HOME:-}" && -d "$SDK_ROOT/ndk" ]]; then
-            NDK=$(ls -d "$SDK_ROOT/ndk"/*/ 2>/dev/null | sort -V | tail -1 || true)
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          if [[ -z "${ANDROID_NDK_HOME:-}" && -d "$SDK/ndk" ]]; then
+            NDK=$(ls -d "$SDK/ndk"/*/ 2>/dev/null | sort -V | tail -1 || true)
             [[ -n "$NDK" ]] && echo "ANDROID_NDK_HOME=${NDK%/}" >> "$GITHUB_ENV"
           fi
 
@@ -456,12 +445,11 @@ jobs:
         run: ./scripts/build-android-tv-core.sh
 
       - name: Build Android APKs
+        env:
+          TAG: ${{ inputs.release_tag }}
         run: |
-          if [[ -n "${{ inputs.release_tag }}" ]]; then
-            ./scripts/build-android-tv.sh --skip-core --version "${{ inputs.release_tag }}" release
-          else
-            ./scripts/build-android-tv.sh --skip-core release
-          fi
+          [[ -n "$TAG" ]] && ARGS=(--version "$TAG") || ARGS=()
+          ./scripts/build-android-tv.sh --skip-core "${ARGS[@]}" release
 
       - name: Upload APK artifacts
         uses: actions/upload-artifact@v4

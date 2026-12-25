@@ -66,7 +66,7 @@ android {
             // CI runners generate a different ~/.android/debug.keystore each time;
             // a checked-in fixed key keeps every published APK overwritable.
             create("release") {
-                storeFile = rootProject.file("tv/android/ci-debug.keystore")
+                storeFile = rootProject.file("ci-debug.keystore")
                 storePassword = "android"
                 keyAlias = "androiddebugkey"
                 keyPassword = "android"
