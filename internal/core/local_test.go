@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"douyin/internal/tvbox"
 )
 
 func localTestCore(t *testing.T) (*Core, string) {
@@ -230,6 +232,46 @@ func TestLocalPlayAndInfoByKey(t *testing.T) {
 	c.localPlay(w, req)
 	if w.Code != http.StatusPartialContent || w.Body.String() != string(payload[:8]) {
 		t.Fatalf("play by key = %d %q", w.Code, w.Body.String())
+	}
+}
+
+func TestLocalOpenListSaveDeleteAndTest(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"code":200,"message":"success","data":{"content":[],"total":0}}`))
+	}))
+	defer server.Close()
+	dir := t.TempDir()
+	c := &Core{
+		localStore: newLocalStore(filepath.Join(dir, "core")),
+		olStore:    newLocalOLStore(filepath.Join(dir, "core")),
+		olClient:   tvbox.New(tvbox.Config{}),
+	}
+	host := strings.TrimPrefix(server.URL, "http://")
+	body, _ := json.Marshal(localOpenList{Name: "NAS", BaseURL: host})
+	res, err := c.localOLSave(httptest.NewRequest(http.MethodPost, "/api/v1/local/openlists", strings.NewReader(string(body))))
+	if err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	list := res.(map[string]any)["openlists"].([]localOpenList)
+	if len(list) != 1 || list[0].BaseURL != server.URL || !strings.HasPrefix(list[0].ID, "ol-") {
+		t.Fatalf("saved = %+v", list)
+	}
+	id := list[0].ID
+	body, _ = json.Marshal(localOpenList{ID: id, Name: "NAS2", BaseURL: host})
+	res, err = c.localOLSave(httptest.NewRequest(http.MethodPost, "/api/v1/local/openlists", strings.NewReader(string(body))))
+	if err != nil || len(res.(map[string]any)["openlists"].([]localOpenList)) != 1 {
+		t.Fatalf("update: %v %v", res, err)
+	}
+	testBody, _ := json.Marshal(localOpenList{BaseURL: server.URL})
+	tres, err := c.localOLTest(httptest.NewRequest(http.MethodPost, "/api/v1/local/openlists/test", strings.NewReader(string(testBody))))
+	if err != nil || tres.(map[string]any)["message"] != "连接成功，根目录 0 项" {
+		t.Fatalf("test = %v, %v", tres, err)
+	}
+	delBody, _ := json.Marshal(map[string]string{"id": id})
+	dres, err := c.localOLDelete(httptest.NewRequest(http.MethodDelete, "/api/v1/local/openlists", strings.NewReader(string(delBody))))
+	if err != nil || len(dres.(map[string]any)["openlists"].([]localOpenList)) != 0 {
+		t.Fatalf("delete = %v, %v", dres, err)
 	}
 }
 

@@ -200,38 +200,17 @@ fun AppRoot(vm: AppViewModel, onExit: () -> Unit = vm::exitForSleep) {
 @Composable
 private fun LocalRootsButton(vm: AppViewModel, modifier: Modifier = Modifier) {
     var open by remember { mutableStateOf(false) }
-    var path by remember { mutableStateOf("") }
-    var error by remember { mutableStateOf("") }
-    val scope = rememberCoroutineScope()
-    Box(modifier) { PillButton("目录", onClick = { open = true }) }
+    Box(modifier) { PillButton("管理文件夹", onClick = { open = true }) }
     if (open) {
-        Dialog(onDismissRequest = { open = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-            Column(
-                Modifier.fillMaxWidth(0.8f).clip(RoundedCornerShape(14.dp)).background(TvColors.surface).padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Text("添加本地视频目录", style = MaterialTheme.typography.titleMedium, color = TvColors.text)
-                Text("输入应用可读取的路径，如 /sdcard/Movies", style = MaterialTheme.typography.bodySmall, color = TvColors.textDim)
-                BasicTextField(
-                    value = path, onValueChange = { path = it }, singleLine = true,
-                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(TvColors.ground).padding(10.dp),
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = TvColors.text),
-                )
-                if (error.isNotEmpty()) Text(error, style = MaterialTheme.typography.bodySmall, color = TvColors.danger)
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    PillButton("添加", onClick = {
-                        val text = path.trim()
-                        if (text.isEmpty()) return@PillButton
-                        scope.launch {
-                            val client = vm.client ?: return@launch
-                            runCatching { client.localAddRoot(text.substringAfterLast('/'), text) }
-                                .onSuccess { open = false; path = ""; error = ""; vm.reloadFeed() }
-                                .onFailure { error = it.message.orEmpty() }
-                        }
-                    })
-                    PillButton("取消", onClick = { open = false })
-                }
-            }
+        val client = vm.client
+        if (client != null) {
+            LocalManageFoldersDialog(
+                client = client,
+                onDismiss = { open = false },
+                onChanged = vm::reloadFeed,
+            )
+        } else {
+            open = false
         }
     }
 }

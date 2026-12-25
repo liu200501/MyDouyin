@@ -432,6 +432,25 @@ class CoreClient(
         val height = info["height"]?.jsonPrimitive?.intOrNull ?: 0
         val root = info["root"]?.jsonPrimitive?.contentOrNull.orEmpty()
         val path = info["path"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        if (request.id.startsWith("local:openlist:")) {
+            val play = localOLPlay(request.id)
+            val url = play["url"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val headers = play["headers"]?.jsonObject?.mapNotNull { (k, v) ->
+                v.jsonPrimitive.contentOrNull?.let { k to it }
+            }.orEmpty()
+            return PlaySession(
+                sessionId = "local:${request.id}",
+                source = request.source,
+                id = request.id,
+                title = name,
+                streamUrl = url,
+                headers = headers,
+                streamType = "progressive",
+                durationSec = duration,
+                aspectRatio = if (width > 0 && height > 0) width.toFloat() / height else 16f / 9f,
+                actions = PlayActions(canLike = true, canCollect = true, canFollow = true),
+            )
+        }
         return PlaySession(
             sessionId = "local:${request.id}",
             source = request.source,
@@ -444,6 +463,21 @@ class CoreClient(
             actions = PlayActions(canLike = true, canCollect = true, canFollow = true),
         )
     }
+
+    // --- local OpenList, mirroring the desktop's local_openlist_ui.go / local_openlist.go ---
+
+    suspend fun localOLList(): JsonObject = get(v1("local", "openlists"))
+
+    suspend fun localOLSave(body: JsonObject): JsonObject = post<JsonObject, JsonObject>(v1("local", "openlists"), body)
+
+    suspend fun localOLDelete(id: String): JsonObject =
+        send<JsonObject, JsonObject>("DELETE", v1("local", "openlists"), buildJsonObject { put("id", id) })
+
+    suspend fun localOLTest(body: JsonObject): JsonObject =
+        post<JsonObject, JsonObject>(v1("local", "openlists", "test"), body)
+
+    suspend fun localOLPlay(key: String): JsonObject =
+        get(v1("local", "openlists", "play").addQueryParameter("key", key))
 
     private suspend fun localInteractActions(request: InteractRequest): PlayActions {
         val mode = request.source.localWire()

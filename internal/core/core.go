@@ -28,6 +28,7 @@ import (
 	"douyin/internal/media"
 	"douyin/internal/netproxy"
 	"douyin/internal/plugin"
+	"douyin/internal/tvbox"
 )
 
 // Config is startCore's configJson.
@@ -81,11 +82,13 @@ type Core struct {
 	reportMu   sync.Mutex
 	reportTail map[Mode]<-chan struct{}
 
-	api      *http.Server
-	apiLn    net.Listener
+	api        *http.Server
+	apiLn      net.Listener
 	localStore *localStore
-	apiConns sync.WaitGroup
-	remote   *http.Server
+	olStore    *localOLStore
+	olClient   *tvbox.Client
+	apiConns   sync.WaitGroup
+	remote     *http.Server
 	// remotePort is the phone remote's port on every interface.
 	remotePort string
 	// remoteKey is the phone remote's secret, in the URL its QR code holds.
@@ -219,6 +222,7 @@ func Start(dataDir, cacheDir string, cfg Config) (*Core, error) {
 	registerEnvCore(c.env, c)
 	c.downloads = openDownloads(c)
 	c.localStore = newLocalStore(dataDir)
+	c.olStore = newLocalOLStore(dataDir)
 	if err := c.listen(); err != nil {
 		c.Stop()
 		return nil, err
