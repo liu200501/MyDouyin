@@ -62,6 +62,15 @@ android {
                 keyAlias = keystore.getProperty("keyAlias")
                 keyPassword = keystore.getProperty("keyPassword")
             }
+        } else {
+            // CI runners generate a different ~/.android/debug.keystore each time;
+            // a checked-in fixed key keeps every published APK overwritable.
+            create("release") {
+                storeFile = rootProject.file("tv/android/ci-debug.keystore")
+                storePassword = "android"
+                keyAlias = "androiddebugkey"
+                keyPassword = "android"
+            }
         }
     }
 
@@ -70,9 +79,7 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            // CI has no external release keystore: fall back to the debug key so
-            // optimized release APKs stay installable and overwrite existing debug installs.
-            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.findByName("release")
         }
     }
 
