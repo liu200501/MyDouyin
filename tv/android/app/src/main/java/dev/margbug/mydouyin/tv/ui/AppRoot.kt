@@ -171,7 +171,11 @@ fun AppRoot(vm: AppViewModel, onExit: () -> Unit = vm::exitForSleep) {
                 }
                 vm.tvboxQr?.let { TvboxQrOverlay(it, Modifier.align(Alignment.Center)) }
                 if (vm.mode.isLocal && vm.page == Page.FEED && vm.core is CoreUi.Ready) {
-                    LocalRootsButton(vm, Modifier.align(Alignment.TopEnd).padding(if (isTv) 16.dp else 8.dp))
+                    LocalRootsButton(
+                        vm,
+                        Modifier.align(Alignment.TopEnd)
+                            .padding(top = if (isTv) 16.dp else 56.dp, end = if (isTv) 16.dp else 8.dp),
+                    )
                 }
                 val overDock = compactTouch && vm.remote is RemoteState.Browse && !(vm.immersiveBrowseChrome && vm.page == Page.FEED)
                 ToastHost(
