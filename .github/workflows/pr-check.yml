@@ -457,16 +457,16 @@ jobs:
       - name: Build Android APKs
         run: |
           if [[ -n "${{ inputs.release_tag }}" ]]; then
-            ./scripts/build-android-tv.sh --skip-core --version "${{ inputs.release_tag }}" debug
+            ./scripts/build-android-tv.sh --skip-core --version "${{ inputs.release_tag }}" release
           else
-            ./scripts/build-android-tv.sh --skip-core debug
+            ./scripts/build-android-tv.sh --skip-core release
           fi
 
       - name: Upload APK artifacts
         uses: actions/upload-artifact@v4
         with:
           name: android-tv-apks
-          path: tv/android/app/build/outputs/apk/debug/*.apk
+          path: tv/android/app/build/outputs/apk/release/*.apk
           if-no-files-found: error
 
       - name: Publish GitHub release
@@ -476,10 +476,10 @@ jobs:
           TAG: ${{ inputs.release_tag }}
         run: |
           set -euo pipefail
-          out="tv/android/app/build/outputs/apk/debug"
+          out="tv/android/app/build/outputs/apk/release"
           dist="$(mktemp -d)"
           for abi in arm64-v8a armeabi-v7a universal; do
-            cp "$out/app-$abi-debug.apk" "$dist/mydouyin-android-$TAG-$abi.apk"
+            cp "$out/app-$abi-release.apk" "$dist/mydouyin-android-$TAG-$abi.apk"
           done
           notes="更新报告/$TAG.md"
           if [[ "$TAG" == "1.2.0" && -f "更新报告/【1.2.0】Android.md" ]]; then
