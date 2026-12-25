@@ -211,10 +211,12 @@ class CoreClient(
     suspend fun cancelUpdateDownload(): TvDownload = send("DELETE", v1("update", "download"))
 
     suspend fun modes(): List<ModeInfo> = get<ModesResponse>(v1("modes")).modes
-    suspend fun channels(mode: Mode): List<ChannelTab> = get<ChannelsResponse>(v1("modes", mode.id, "channels")).channels
+    suspend fun channels(mode: Mode): List<ChannelTab> =
+        if (mode.isLocal) localChannels(mode) else get<ChannelsResponse>(v1("modes", mode.id, "channels")).channels
 
     /** Every tab [mode] has, hidden ones too (#753). */
-    suspend fun allChannels(mode: Mode): List<ChannelTab> = get<ChannelsResponse>(v1("modes", mode.id, "channels")).all
+    suspend fun allChannels(mode: Mode): List<ChannelTab> =
+        if (mode.isLocal) localChannels(mode) else get<ChannelsResponse>(v1("modes", mode.id, "channels")).all
 
     /** 抖音私信 (#703); [refresh] reads the inbox again rather than the last read's. */
     suspend fun dmInbox(refresh: Boolean): DmInbox =
@@ -233,7 +235,7 @@ class CoreClient(
         post(v1("douyin", "share"), request)
 
     suspend fun feed(mode: Mode, channel: String, cursor: String = "", filter: Map<String, String> = emptyMap()): FeedPage =
-        get(
+        if (mode.isLocal) localFeedPage(mode, channel) else get(
             v1("modes", mode.id, "feed")
                 .addQueryParameter("channel", channel)
                 .addQueryParameter("cursor", cursor)
@@ -241,7 +243,7 @@ class CoreClient(
         )
 
     suspend fun detail(card: MediaCard, refresh: Boolean = false): Detail =
-        get(
+        if (card.source.isLocal) Detail(card = card) else get(
             v1("modes", card.source.id, "detail")
                 .addQueryParameter("id", card.id)
                 .addQueryParameter("siteKey", card.extra["siteKey"]?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.content } ?: "")
@@ -315,7 +317,10 @@ class CoreClient(
 
     // --- playback ---
 
-    suspend fun play(request: PlayRequest): PlaySession {
+    suspend fun play(request: PlayRequest): PlaySession =
+        if (request.source.isLocal) localPlaySession(request) else playOnline(request)
+
+    private suspend fun playOnline(request: PlayRequest): PlaySession {
         val cap = if (request.quality.isEmpty() && request.maxHeight == null) playMaxHeight() else 0
         val capped = if (cap > 0) request.copy(maxHeight = cap) else request
         val body = if (capped.source == Mode.HONGGUO && legacyHevcDecoder) {
@@ -349,15 +354,122 @@ class CoreClient(
         })
     }
     suspend fun closePlay(sessionId: String) {
+        if (sessionId.startsWith("local:")) return
         if (sessionId.isBlank()) return
         send<Unit>("DELETE", v1("play", sessionId))
     }
-    suspend fun reportProgress(report: ProgressReport) { post<ProgressReport, Unit>(v1("play", "progress"), report) }
-    suspend fun interact(request: InteractRequest): PlayActions = post(v1("play", "interact"), request)
+    suspend fun reportProgress(report: ProgressReport) {
+        if (report.source.isLocal) {
+            runCatching { localInteract(report.source.localWire(), report.id, "watch") }
+            return
+        }
+        post<ProgressReport, Unit>(v1("play", "progress"), report)
+    }
+    suspend fun interact(request: InteractRequest): PlayActions =
+        if (request.source.isLocal) localInteractActions(request) else post(v1("play", "interact"), request)
+
+    // --- local modes: the native channels/feed/play/interact contract backed by /api/v1/local/* ---
+
+    private val localDyTabs = listOf(
+        ChannelTab("recommend", "推荐", ChannelKind.GRID),
+        ChannelTab("liked", "喜欢", ChannelKind.GRID),
+        ChannelTab("saved", "收藏", ChannelKind.GRID),
+        ChannelTab("following", "关注", ChannelKind.GRID),
+        ChannelTab("dynamics", "动态", ChannelKind.GRID),
+        ChannelTab("history", "历史", ChannelKind.GRID),
+        ChannelTab("folders", "收藏夹", ChannelKind.GRID),
+    )
+
+    private val localBiTabs = listOf(
+        ChannelTab("dynamics", "动态", ChannelKind.GRID),
+        ChannelTab("history", "历史", ChannelKind.GRID),
+        ChannelTab("folders", "收藏夹", ChannelKind.GRID),
+        ChannelTab("liked", "喜欢", ChannelKind.GRID),
+        ChannelTab("recommend", "全部", ChannelKind.GRID),
+    )
+
+    private suspend fun localChannels(mode: Mode): List<ChannelTab> {
+        return if (mode == Mode.BI_LOCAL) localBiTabs else localDyTabs
+    }
+
+    private suspend fun localFeedPage(mode: Mode, channel: String): FeedPage {
+        val kind = if (channel == "folders") "folder" else channel
+        val folder = if (kind == "folder") localMeta(mode.localWire()).folders.firstOrNull().orEmpty() else ""
+        val page = localFeed(mode.localWire(), kind = kind, folder = folder)
+        return FeedPage(items = page.items.map { it.toLocalCard(mode) }, hasMore = false)
+    }
+
+    private fun LocalItem.toLocalCard(mode: Mode): MediaCard = MediaCard(
+        source = mode,
+        id = key,
+        title = name,
+        subtitle = listOfNotNull(
+            author.ifEmpty { null },
+            if (durationSec > 0) "${durationSec}s" else null,
+        ).joinToString(" · "),
+        author = author,
+        aspect = Aspect.LANDSCAPE,
+        durationSec = durationSec,
+        extra = buildJsonObject {
+            put("localRoot", root)
+            put("localPath", path)
+            put("localLiked", liked)
+            put("localSaved", saved)
+            put("localFollowed", followed)
+        },
+    )
+
+    /** Local video details by key, used to build a native [PlaySession]. */
+    suspend fun localInfoByKey(mode: String, key: String): JsonObject =
+        get(v1("local", "info").addQueryParameter("mode", mode).addQueryParameter("key", key))
+
+    private suspend fun localPlaySession(request: PlayRequest): PlaySession {
+        val mode = request.source.localWire()
+        val info = localInfoByKey(mode, request.id)
+        val name = info["name"]?.jsonPrimitive?.contentOrNull ?: request.id
+        val duration = info["durationSec"]?.jsonPrimitive?.intOrNull ?: 0
+        val width = info["width"]?.jsonPrimitive?.intOrNull ?: 0
+        val height = info["height"]?.jsonPrimitive?.intOrNull ?: 0
+        val root = info["root"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val path = info["path"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        return PlaySession(
+            sessionId = "local:${request.id}",
+            source = request.source,
+            id = request.id,
+            title = name,
+            streamUrl = localPlayUrl(root, path),
+            streamType = "progressive",
+            durationSec = duration,
+            aspectRatio = if (width > 0 && height > 0) width.toFloat() / height else 16f / 9f,
+            actions = PlayActions(canLike = true, canCollect = true, canFollow = true),
+        )
+    }
+
+    private suspend fun localInteractActions(request: InteractRequest): PlayActions {
+        val mode = request.source.localWire()
+        val folderId = request.folderId
+        if (folderId != null && request.action == InteractAction.COLLECT) {
+            localInteract(mode, request.id, "folder", folder = folderId)
+        }
+        val action = when (request.action) {
+            InteractAction.LIKE -> "like"
+            InteractAction.COLLECT -> "save"
+            InteractAction.FOLLOW -> "follow"
+            else -> return PlayActions()
+        }
+        val res = localInteract(mode, request.id, action, request.on)
+        val item = res["item"]?.jsonObject
+        return PlayActions(
+            canLike = true, liked = item?.get("liked")?.jsonPrimitive?.booleanOrNull ?: false,
+            canCollect = true, collected = item?.get("saved")?.jsonPrimitive?.booleanOrNull ?: false,
+            canFollow = true, followed = item?.get("followed")?.jsonPrimitive?.booleanOrNull ?: false,
+        )
+    }
 
     /** The folders video [id] can be collected into in [mode], each saying whether it holds it (#758). */
     suspend fun collectFolders(mode: Mode, id: String): List<CollectFolder> =
-        get<CollectFoldersResponse>(v1("modes", mode.id, "folders").addQueryParameter("id", id)).folders
+        if (mode.isLocal) emptyList()
+        else get<CollectFoldersResponse>(v1("modes", mode.id, "folders").addQueryParameter("id", id)).folders
 
     /** Makes a folder in [mode], holding [request]'s video when it names one (#758). */
     suspend fun createCollectFolder(mode: Mode, request: CollectFolderCreate): CollectFolder =

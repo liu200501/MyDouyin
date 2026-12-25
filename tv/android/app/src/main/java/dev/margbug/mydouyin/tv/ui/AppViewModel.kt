@@ -1230,16 +1230,6 @@ class AppViewModel internal constructor(
         private set
     var client: CoreClient? = null
         private set
-    /** Local library surface (MyDyLocal / MyBiLocal), null while the normal app is showing. */
-    var localLibraryMode by mutableStateOf<String?>(null)
-        private set
-    fun openLocalLibrary(mode: String) {
-        leaveOverlays()
-        localLibraryMode = if (mode == "biLocal") "biLocal" else "dyLocal"
-    }
-    fun closeLocalLibrary() {
-        localLibraryMode = null
-    }
     /**
      * True while [AppRoot] composes a touch layout: card taps follow iOS tap-to-play
      * ([openCardForPhone]) and detail/creator pages stack in [phoneNav]. TV keeps [openActionFor].
@@ -1962,10 +1952,6 @@ class AppViewModel internal constructor(
             }
             return false
         }
-        if (input.key == RemoteKey.BACK && input.phase == KeyPhase.DOWN && localLibraryMode != null && remote !is RemoteState.ModePicker) {
-            closeLocalLibrary()
-            return true
-        }
         if (input.key == RemoteKey.BACK && input.phase == KeyPhase.DOWN && pluginSettings.open) {
             closePluginSettings()
             return true
@@ -2262,11 +2248,25 @@ class AppViewModel internal constructor(
 
     val hiddenModes: Set<Mode> get() = settings.hiddenModes.toSet()
 
-    fun modeInfo(m: Mode = mode): ModeInfo = modes.firstOrNull { it.id == m } ?: ModeInfo(m)
+    fun modeInfo(m: Mode = mode): ModeInfo = when {
+        m.isLocal -> ModeInfo(
+            id = m,
+            name = if (m == Mode.BI_LOCAL) "MyBiLocal" else "MyDyLocal",
+            label = if (m == Mode.BI_LOCAL) "本地B站" else "本地抖音",
+            group = if (m == Mode.BI_LOCAL) "video_community" else "short_video",
+            accentColor = if (m == Mode.BI_LOCAL) "#FB7299" else "#FE2C55",
+            isVertical = m == Mode.DY_LOCAL,
+        )
+        else -> modes.firstOrNull { it.id == m } ?: ModeInfo(m)
+    }
 
     fun primaryMode(group: ModeGroup): Mode = groupMemory.primaryMode(group, mode, hiddenModes, modes)
 
     fun chooseMode(m: Mode) {
+        if (m.isLocal) {
+            selectMode(m)
+            return
+        }
         if (modes.none { it.id == m } || m in hiddenModes) return
         groupMemory = groupMemory.remember(m, modes)
         modePreferences.edit()
@@ -2296,7 +2296,7 @@ class AppViewModel internal constructor(
     }
 
     fun selectMode(m: Mode) {
-        groupMemory = groupMemory.remember(m)
+        if (!m.isLocal) groupMemory = groupMemory.remember(m)
         if (m != mode && settings.refreshOnEnter && m in REFRESH_ON_ENTER) {
             // 进入时刷新 (#1154): each feed kept from the last visit loads once more as it shows, its swipe feed from the top.
             val prefix = "${m.id}/"
@@ -3165,7 +3165,7 @@ class AppViewModel internal constructor(
     fun openDeepLink(link: DeepLink) {
         leaveOverlays()
         when (link) {
-            is DeepLink.Local -> openLocalLibrary(link.mode)
+            is DeepLink.Local -> chooseMode(Mode.fromLocalId(link.mode) ?: Mode.DY_LOCAL)
             is DeepLink.ModeTab -> {
                 chooseMode(link.mode)
                 showPage(Page.FEED)

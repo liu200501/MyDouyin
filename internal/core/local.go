@@ -632,11 +632,7 @@ func (c *Core) localRename(r *http.Request) (any, error) {
 func (c *Core) localInfo(r *http.Request) (any, error) {
 	s := c.local()
 	q := r.URL.Query()
-	root, ok := s.resolveRoot(q.Get("root"))
-	if !ok {
-		return nil, errNotFound("没有这个根目录")
-	}
-	full, err := cleanLocalPath(root.Path, q.Get("path"))
+	full, rel, rootID, err := s.localFilePath(q.Get("root"), q.Get("path"), q.Get("mode"), q.Get("key"))
 	if err != nil {
 		return nil, err
 	}
@@ -648,19 +644,41 @@ func (c *Core) localInfo(r *http.Request) (any, error) {
 	return map[string]any{
 		"name": info.Name(), "size": info.Size(), "modified": info.ModTime().Unix(),
 		"width": meta.width, "height": meta.height, "durationSec": meta.durationSec,
-		"bitrate": meta.bitrate, "codec": meta.codec, "path": q.Get("path"),
+		"bitrate": meta.bitrate, "codec": meta.codec, "root": rootID, "path": rel,
 	}, nil
+}
+
+// localFilePath resolves either root+path or a mode/key pair to a disk path
+// inside the registered root, so native mode endpoints can address local files.
+func (s *localStore) localFilePath(rootID, rel, mode, key string) (full, cleanRel, cleanRoot string, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if key = strings.TrimSpace(key); key != "" {
+		items := s.st.Dy
+		if mode == "biLocal" && !s.st.BiSharesDy {
+			items = s.st.Bi
+		}
+		it, ok := items[key]
+		if !ok {
+			return "", "", "", errNotFound("没有这个本地视频")
+		}
+		rootID, rel = it.Root, it.Path
+	}
+	root, ok := s.resolveRoot(rootID)
+	if !ok {
+		return "", "", "", errNotFound("没有这个根目录")
+	}
+	full, err = cleanLocalPath(root.Path, rel)
+	if err != nil {
+		return "", "", "", err
+	}
+	return full, localRelPath(root.Path, full), root.ID, nil
 }
 
 func (c *Core) localPlay(w http.ResponseWriter, r *http.Request) {
 	s := c.local()
 	q := r.URL.Query()
-	root, ok := s.resolveRoot(q.Get("root"))
-	if !ok {
-		writeError(w, errNotFound("没有这个根目录"))
-		return
-	}
-	full, err := cleanLocalPath(root.Path, q.Get("path"))
+	full, _, _, err := s.localFilePath(q.Get("root"), q.Get("path"), q.Get("mode"), q.Get("key"))
 	if err != nil {
 		writeError(w, err.(*Error))
 		return

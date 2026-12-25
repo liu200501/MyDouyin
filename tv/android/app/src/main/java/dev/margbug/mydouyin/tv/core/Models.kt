@@ -102,11 +102,23 @@ class Mode private constructor(
         // Keep the legacy icon and reader identity. The market now controls membership via /modes.
         val WEREAD: Mode = builtin("weread", "MyWXRead", "微信读书", 0xFF1E88E5, false, R.drawable.mode_weread)
         val DONGPIAN: Mode = builtin("dongpian", "MyDongpian", "懂片帝", 0xFF6366F1, false, R.drawable.mode_dongpian)
+        // Local video modes share the core's local library but stay outside the online mode list.
+        val DY_LOCAL: Mode = builtin("dylocal", "MyDyLocal", "本地抖音", 0xFFFE2C55, true, R.drawable.mode_douyin)
+        val BI_LOCAL: Mode = builtin("bililocal", "MyBiLocal", "本地B站", 0xFFFB7299, false, R.drawable.mode_bili)
 
         /** Canonical built-in mode list in default order. */
         val entries: List<Mode> = listOf(
             TVBOX, BILI, HONGGUO, RENREN, YOUTUBE, DOUYIN, TIKTOK, LIVE, FANQIE, XIMALAYA, DONGPIAN,
         )
+
+        /** Standalone local-library modes, kept out of [entries] so the online mode list stays unchanged. */
+        val localEntries: List<Mode> = listOf(DY_LOCAL, BI_LOCAL)
+
+        fun fromLocalId(raw: String): Mode? = when (raw.trim().lowercase()) {
+            "dylocal", "mydylocal" -> DY_LOCAL
+            "bililocal", "mybililocal" -> BI_LOCAL
+            else -> null
+        }
 
         /** Preinstalled plugins among [entries]: they can be uninstalled, and are then not among the core's modes (#879). */
         val removable: Set<Mode> = setOf(DONGPIAN)
@@ -136,6 +148,12 @@ class Mode private constructor(
         }
     }
 }
+
+/** True for MyDyLocal / MyBiLocal, whose feeds come from the core's local library. */
+val Mode.isLocal: Boolean get() = this == Mode.DY_LOCAL || this == Mode.BI_LOCAL
+
+/** The wire mode string the local endpoints expect. */
+fun Mode.localWire(): String = if (this == Mode.BI_LOCAL) "biLocal" else "dyLocal"
 
 const val LAYOUT_FEED = "feed"
 const val LAYOUT_WATERFALL = "waterfall"

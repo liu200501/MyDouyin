@@ -38,6 +38,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -75,6 +76,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import coil3.compose.AsyncImage
@@ -162,16 +165,13 @@ fun AppRoot(vm: AppViewModel, onExit: () -> Unit = vm::exitForSleep) {
                     is CoreUi.Failed -> CoreProblem("内核启动失败", core.message, vm::startCore)
                     is CoreUi.Crashed -> CoreProblem("内核上次启动时崩溃了", core.report, vm::startCore, log = true)
                     CoreUi.Ready -> {
-                        val localMode = vm.localLibraryMode
-                        val localClient = vm.client
-                        if (localMode != null && localClient != null) {
-                            LocalLibraryScreen(localClient, localMode, vm::closeLocalLibrary)
-                        } else {
-                            ReadyRoot(vm)
-                        }
+                        ReadyRoot(vm)
                     }
                 }
                 vm.tvboxQr?.let { TvboxQrOverlay(it, Modifier.align(Alignment.Center)) }
+                if (vm.mode.isLocal && vm.page == Page.FEED && vm.core is CoreUi.Ready) {
+                    LocalRootsButton(vm, Modifier.align(Alignment.TopEnd).padding(if (isTv) 16.dp else 8.dp))
+                }
                 val overDock = compactTouch && vm.remote is RemoteState.Browse && !(vm.immersiveBrowseChrome && vm.page == Page.FEED)
                 ToastHost(
                     vm.toast,
@@ -186,6 +186,45 @@ fun AppRoot(vm: AppViewModel, onExit: () -> Unit = vm::exitForSleep) {
                         onExit = onExit,
                         reading = vm.remote is RemoteState.Reader,
                     )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LocalRootsButton(vm: AppViewModel, modifier: Modifier = Modifier) {
+    var open by remember { mutableStateOf(false) }
+    var path by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
+    Box(modifier) { PillButton("目录", onClick = { open = true }) }
+    if (open) {
+        Dialog(onDismissRequest = { open = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+            Column(
+                Modifier.fillMaxWidth(0.8f).clip(RoundedCornerShape(14.dp)).background(TvColors.surface).padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text("添加本地视频目录", style = MaterialTheme.typography.titleMedium, color = TvColors.text)
+                Text("输入应用可读取的路径，如 /sdcard/Movies", style = MaterialTheme.typography.bodySmall, color = TvColors.textDim)
+                BasicTextField(
+                    value = path, onValueChange = { path = it }, singleLine = true,
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(TvColors.ground).padding(10.dp),
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = TvColors.text),
+                )
+                if (error.isNotEmpty()) Text(error, style = MaterialTheme.typography.bodySmall, color = TvColors.danger)
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    PillButton("添加", onClick = {
+                        val text = path.trim()
+                        if (text.isEmpty()) return@PillButton
+                        scope.launch {
+                            val client = vm.client ?: return@launch
+                            runCatching { client.localAddRoot(text.substringAfterLast('/'), text) }
+                                .onSuccess { open = false; path = ""; error = ""; vm.reloadFeed() }
+                                .onFailure { error = it.message.orEmpty() }
+                        }
+                    })
+                    PillButton("取消", onClick = { open = false })
                 }
             }
         }
@@ -530,15 +569,15 @@ private fun TvModePickerOverlay(vm: AppViewModel) {
                     modifier = Modifier.padding(top = 6.dp, bottom = 20.dp),
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(MODE_PICKER_H_SPACING)) {
-                    listOf("dyLocal" to "MyDyLocal · 本地抖音", "biLocal" to "MyBiLocal · 本地B站").forEach { (id, label) ->
+                    listOf(Mode.DY_LOCAL to "MyDyLocal · 本地抖音", Mode.BI_LOCAL to "MyBiLocal · 本地B站").forEach { (localMode, label) ->
                         TvSurface(
                             onClick = {
-                                vm.openLocalLibrary(id)
+                                vm.chooseMode(localMode)
                                 vm.intent(UiIntent.ModeChosen)
                             },
                             modifier = Modifier.width(MODE_PICKER_CARD_WIDTH),
                             shape = RoundedCornerShape(16.dp),
-                            container = if (vm.localLibraryMode == id) TvColors.focusPillFill else TvColors.surface,
+                            container = if (vm.mode == localMode) TvColors.focusPillFill else TvColors.surface,
                         ) {
                             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                 Text(label, style = MaterialTheme.typography.titleMedium, color = TvColors.text)

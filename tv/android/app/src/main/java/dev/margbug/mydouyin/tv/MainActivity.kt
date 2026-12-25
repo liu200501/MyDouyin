@@ -468,13 +468,11 @@ internal fun parseDeepLink(uri: Uri?): DeepLink? {
     if (uri == null || !uri.scheme.equals("mydouyin", ignoreCase = true)) return null
     return when (uri.host?.lowercase()) {
         "mode" -> uri.pathSegments.firstOrNull()?.lowercase()?.let { raw ->
-            when (raw) {
-                "mydylocal", "dylocal" -> DeepLink.Local("dyLocal")
-                "mybililocal", "bililocal" -> DeepLink.Local("biLocal")
-                else -> Mode.fromId(raw)?.let(DeepLink::ModeTab)
-            }
+            Mode.fromLocalId(raw)?.let(DeepLink::ModeTab) ?: Mode.fromId(raw)?.let(DeepLink::ModeTab)
         }
-        "local" -> DeepLink.Local(if (uri.getQueryParameter("mode") == "biLocal") "biLocal" else "dyLocal")
+        "local" -> DeepLink.ModeTab(
+            Mode.fromLocalId(uri.getQueryParameter("mode").orEmpty()) ?: Mode.DY_LOCAL,
+        )
         "search" -> DeepLink.Search
         "library" -> DeepLink.Library
         "settings" -> DeepLink.Settings

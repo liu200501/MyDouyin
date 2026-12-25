@@ -201,6 +201,38 @@ func TestLocalMetaAndFeedSections(t *testing.T) {
 	}
 }
 
+func TestLocalPlayAndInfoByKey(t *testing.T) {
+	c, dir := localTestCore(t)
+	root := filepath.Join(dir, "videos")
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	payload := []byte("0123456789abcdef")
+	if err := os.WriteFile(filepath.Join(root, "UP主-作品.mp4"), payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	id := localPutRoot(t, c, root)
+	if _, err := c.localList(httptest.NewRequest(http.MethodGet, "/api/v1/local/list?root="+id, nil)); err != nil {
+		t.Fatal(err)
+	}
+	key := localKey(id, "UP主-作品.mp4")
+	info, err := c.localInfo(httptest.NewRequest(http.MethodGet, "/api/v1/local/info?mode=dyLocal&key="+key, nil))
+	if err != nil {
+		t.Fatalf("info by key: %v", err)
+	}
+	m := info.(map[string]any)
+	if m["name"] != "UP主-作品.mp4" || m["root"] != id || m["path"] != "UP主-作品.mp4" {
+		t.Fatalf("info = %v", m)
+	}
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/local/play?mode=dyLocal&key="+key, nil)
+	req.Header.Set("Range", "bytes=0-7")
+	c.localPlay(w, req)
+	if w.Code != http.StatusPartialContent || w.Body.String() != string(payload[:8]) {
+		t.Fatalf("play by key = %d %q", w.Code, w.Body.String())
+	}
+}
+
 func TestMP4Meta(t *testing.T) {
 	var b []byte
 	box := func(typ string, payload []byte) {

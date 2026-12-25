@@ -131,17 +131,17 @@ internal fun PhoneModeDeckSheet(
                 .padding(bottom = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            listOf("dyLocal" to "MyDyLocal", "biLocal" to "MyBiLocal").forEach { (id, label) ->
+            listOf(Mode.DY_LOCAL to "MyDyLocal", Mode.BI_LOCAL to "MyBiLocal").forEach { (localMode, label) ->
                 Box(
                     modifier = Modifier
                         .weight(1f)
                         .height(36.dp)
                         .clip(CircleShape)
-                        .background(if (vm.localLibraryMode == id) tokens.surfaceElevated else tokens.surface)
+                        .background(if (vm.mode == localMode) tokens.surfaceElevated else tokens.surface)
                         .border(1.dp, tokens.hairline, CircleShape)
                         .clickable(role = Role.Button) {
                             sheet.dismiss {
-                                vm.openLocalLibrary(id)
+                                vm.chooseMode(localMode)
                                 vm.intent(UiIntent.ModeChosen)
                             }
                         }
