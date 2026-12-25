@@ -410,7 +410,6 @@ func (c *Core) localMeta(r *http.Request) (any, error) {
 			return nil, errBadRequest("请求格式有误：" + err.Error())
 		}
 		s.mu.Lock()
-		defer s.mu.Unlock()
 		if body.BiSharesDy != nil {
 			s.st.BiSharesDy = *body.BiSharesDy
 		}
@@ -423,7 +422,9 @@ func (c *Core) localMeta(r *http.Request) (any, error) {
 		if creator := strings.TrimSpace(body.Creator); creator != "" {
 			s.st.Creators[creator] = strings.TrimSpace(body.CreatorAvatar)
 		}
-		if err := s.save(); err != nil {
+		err := s.save()
+		s.mu.Unlock()
+		if err != nil {
 			return nil, err
 		}
 	}
