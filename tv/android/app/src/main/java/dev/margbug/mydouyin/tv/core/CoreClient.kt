@@ -460,9 +460,9 @@ class CoreClient(
         val res = localInteract(mode, request.id, action, request.on)
         val item = res["item"]?.jsonObject
         return PlayActions(
-            canLike = true, liked = item?.get("liked")?.jsonPrimitive?.booleanOrNull ?: false,
-            canCollect = true, collected = item?.get("saved")?.jsonPrimitive?.booleanOrNull ?: false,
-            canFollow = true, followed = item?.get("followed")?.jsonPrimitive?.booleanOrNull ?: false,
+            canLike = true, liked = item?.get("liked")?.jsonPrimitive?.contentOrNull == "true",
+            canCollect = true, collected = item?.get("saved")?.jsonPrimitive?.contentOrNull == "true",
+            canFollow = true, followed = item?.get("followed")?.jsonPrimitive?.contentOrNull == "true",
         )
     }
 

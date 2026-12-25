@@ -1125,6 +1125,11 @@ class ContractJsonTest {
         )
         assertTrue(feed.items.first().liked)
 
+        val item: LocalItem = CoreJson.decodeFromString(
+            """{"key":"k1","name":"a.mp4","liked":true,"author":"UP"}""",
+        )
+        assertEquals("a.mp4", item.name)
+
         val meta: LocalMeta = CoreJson.decodeFromString(
             """{"mode":"dyLocal","folders":["夹一"],"folderItems":{"夹一":["k1"]},"creators":{"UP":"/up.png"},"authors":[{"name":"UP","avatar":"/up.png","count":2,"followed":true}],"biSharesDy":true,"recommenderName":"朋友"}""",
         )

@@ -8,6 +8,7 @@ import androidx.test.core.app.ApplicationProvider
 import dev.margbug.mydouyin.tv.DeepLink
 import dev.margbug.mydouyin.tv.core.MediaCard
 import dev.margbug.mydouyin.tv.core.Mode
+import dev.margbug.mydouyin.tv.core.isLocal
 import dev.margbug.mydouyin.tv.parseDeepLink
 import dev.margbug.mydouyin.tv.remote.KeyInput
 import dev.margbug.mydouyin.tv.remote.KeyPhase
