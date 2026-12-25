@@ -116,7 +116,7 @@ class Mode private constructor(
 
         fun fromLocalId(raw: String): Mode? = when (raw.trim().lowercase()) {
             "dylocal", "mydylocal" -> DY_LOCAL
-            "bililocal", "mybililocal" -> BI_LOCAL
+            "bilocal", "bililocal", "mybililocal" -> BI_LOCAL
             else -> null
         }
 
