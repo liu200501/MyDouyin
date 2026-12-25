@@ -437,7 +437,7 @@ class CoreClient(
             val url = play["url"]?.jsonPrimitive?.contentOrNull.orEmpty()
             val headers = play["headers"]?.jsonObject?.mapNotNull { (k, v) ->
                 v.jsonPrimitive.contentOrNull?.let { k to it }
-            }.orEmpty()
+            }.orEmpty().toMap()
             return PlaySession(
                 sessionId = "local:${request.id}",
                 source = request.source,
@@ -471,7 +471,7 @@ class CoreClient(
     suspend fun localOLSave(body: JsonObject): JsonObject = post<JsonObject, JsonObject>(v1("local", "openlists"), body)
 
     suspend fun localOLDelete(id: String): JsonObject =
-        send<JsonObject, JsonObject>("DELETE", v1("local", "openlists"), buildJsonObject { put("id", id) })
+        send<JsonObject>("DELETE", v1("local", "openlists"), json(buildJsonObject { put("id", id) }))
 
     suspend fun localOLTest(body: JsonObject): JsonObject =
         post<JsonObject, JsonObject>(v1("local", "openlists", "test"), body)

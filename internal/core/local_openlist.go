@@ -126,7 +126,6 @@ func (c *Core) localOLSave(r *http.Request) (any, error) {
 	body.RootPath = strings.TrimSpace(body.RootPath)
 	s := c.localOL()
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if body.ID == "" {
 		body.ID = newLocalOpenListID()
 	}
@@ -142,10 +141,13 @@ func (c *Core) localOLSave(r *http.Request) (any, error) {
 		s.ols = append(s.ols, body)
 	}
 	if err := s.save(); err != nil {
+		s.mu.Unlock()
 		return nil, err
 	}
+	out := append([]localOpenList(nil), s.ols...)
+	s.mu.Unlock()
 	c.localOLRefresh()
-	return map[string]any{"openlists": append([]localOpenList(nil), s.ols...), "message": "已保存，正在重新读取"}, nil
+	return map[string]any{"openlists": out, "message": "已保存，正在重新读取"}, nil
 }
 
 func (c *Core) localOLDelete(r *http.Request) (any, error) {
