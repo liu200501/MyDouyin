@@ -106,7 +106,7 @@ func (c *Core) localOLList(*http.Request) (any, error) {
 	s := c.localOL()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return map[string]any{"openlists": append([]localOpenList(nil), s.ols...)}, nil
+	return map[string]any{"openlists": append([]localOpenList{}, s.ols...)}, nil
 }
 
 // localOLSave mirrors localOLFormSave: URL is required, bare host:port gets
@@ -144,7 +144,7 @@ func (c *Core) localOLSave(r *http.Request) (any, error) {
 		s.mu.Unlock()
 		return nil, err
 	}
-	out := append([]localOpenList(nil), s.ols...)
+	out := append([]localOpenList{}, s.ols...)
 	s.mu.Unlock()
 	c.localOLRefresh()
 	return map[string]any{"openlists": out, "message": "已保存，正在重新读取"}, nil
@@ -161,7 +161,7 @@ func (c *Core) localOLDelete(r *http.Request) (any, error) {
 	s.mu.Lock()
 	s.ols = slices.DeleteFunc(s.ols, func(o localOpenList) bool { return o.ID == body.ID })
 	err := s.save()
-	out := append([]localOpenList(nil), s.ols...)
+	out := append([]localOpenList{}, s.ols...)
 	s.mu.Unlock()
 	if err != nil {
 		return nil, err
