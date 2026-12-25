@@ -142,13 +142,16 @@ internal fun LocalLibraryScreen(
             return
         }
         scope.launch {
-            val res = when (tab) {
-                "folders" -> client.localFeed(mode, "folder", rootId, selectedFolder)
-                else -> client.localFeed(mode, tab, rootId, author = authorPage)
-            }
-            feed = res.items
-            status = ""
-        }.onFailure { status = it.message.orEmpty() }
+            runCatching {
+                when (tab) {
+                    "folders" -> client.localFeed(mode, "folder", rootId, selectedFolder)
+                    else -> client.localFeed(mode, tab, rootId, author = authorPage)
+                }
+            }.onSuccess {
+                feed = it.items
+                status = ""
+            }.onFailure { status = it.message.orEmpty() }
+        }
     }
 
     LaunchedEffect(Unit) { refreshRoots(); refreshMeta() }

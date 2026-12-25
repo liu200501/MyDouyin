@@ -48,14 +48,14 @@ type localItem struct {
 }
 
 type localState struct {
-	Roots      []localRoot                    `json:"roots"`
-	Dy         map[string]localItem           `json:"dy"`
-	Bi         map[string]localItem           `json:"bi"`
-	Folders    map[string]map[string][]string `json:"folders"`
-	Creators   map[string]string              `json:"creators"`
-	BiSharesDy bool                            `json:"biSharesDy"`
-	RecommenderName   string `json:"recommenderName,omitempty"`
-	RecommenderAvatar string `json:"recommenderAvatar,omitempty"`
+	Roots             []localRoot                    `json:"roots"`
+	Dy                map[string]localItem           `json:"dy"`
+	Bi                map[string]localItem           `json:"bi"`
+	Folders           map[string]map[string][]string `json:"folders"`
+	Creators          map[string]string              `json:"creators"`
+	BiSharesDy        bool                           `json:"biSharesDy"`
+	RecommenderName   string                         `json:"recommenderName,omitempty"`
+	RecommenderAvatar string                         `json:"recommenderAvatar,omitempty"`
 }
 
 type localStore struct {
@@ -257,7 +257,7 @@ func (c *Core) localList(r *http.Request) (any, error) {
 		full := filepath.Join(dir, name)
 		rel := localRelPath(root.Path, full)
 		if e.IsDir() {
-		out = append(out, localEntry{Name: name, Path: rel, IsDir: true})
+			out = append(out, localEntry{Name: name, Path: rel, IsDir: true})
 			continue
 		}
 		if !isLocalVideo(name) {
@@ -442,20 +442,14 @@ func (c *Core) localMeta(r *http.Request) (any, error) {
 	for _, name := range folders {
 		folderItems[name] = append([]string(nil), s.st.Folders[mode][name]...)
 	}
-	type authorInfo struct {
-		Name     string `json:"name"`
-		Avatar   string `json:"avatar,omitempty"`
-		Count    int    `json:"count"`
-		Followed bool   `json:"followed"`
-	}
-	byAuthor := make(map[string]*authorInfo)
+	byAuthor := make(map[string]*localAuthorInfo)
 	for _, it := range s.items(mode) {
 		if it.Author == "" {
 			continue
 		}
 		a := byAuthor[it.Author]
 		if a == nil {
-			a = &authorInfo{Name: it.Author, Avatar: s.st.Creators[it.Author]}
+			a = &localAuthorInfo{Name: it.Author, Avatar: s.st.Creators[it.Author]}
 			byAuthor[it.Author] = a
 		}
 		a.Count++
@@ -463,7 +457,7 @@ func (c *Core) localMeta(r *http.Request) (any, error) {
 			a.Followed = true
 		}
 	}
-	authors := make([]authorInfo, 0, len(byAuthor))
+	authors := make([]localAuthorInfo, 0, len(byAuthor))
 	for _, a := range byAuthor {
 		authors = append(authors, *a)
 	}
@@ -483,6 +477,13 @@ func (c *Core) localMeta(r *http.Request) (any, error) {
 		"recommenderName":   s.st.RecommenderName,
 		"recommenderAvatar": s.st.RecommenderAvatar,
 	}, nil
+}
+
+type localAuthorInfo struct {
+	Name     string `json:"name"`
+	Avatar   string `json:"avatar,omitempty"`
+	Count    int    `json:"count"`
+	Followed bool   `json:"followed"`
 }
 
 func (c *Core) localInteract(r *http.Request) (any, error) {

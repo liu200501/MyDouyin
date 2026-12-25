@@ -178,7 +178,7 @@ func TestLocalMetaAndFeedSections(t *testing.T) {
 	if folders := m["folders"].([]string); len(folders) != 1 || folders[0] != "收藏夹一" {
 		t.Fatalf("folders = %v", folders)
 	}
-	authors := m["authors"].([]authorInfo)
+	authors := m["authors"].([]localAuthorInfo)
 	if len(authors) != 1 || authors[0].Name != "UP主" || authors[0].Count != 2 || !authors[0].Followed || authors[0].Avatar != "/up.png" {
 		t.Fatalf("authors = %+v", authors)
 	}
