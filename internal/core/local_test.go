@@ -153,7 +153,7 @@ func TestLocalMetaAndFeedSections(t *testing.T) {
 	post := func(path string, body any, handler func(*http.Request) (any, error)) map[string]any {
 		t.Helper()
 		b, _ := json.Marshal(body)
-		r := httptest.NewRequest(http.MethodPost, path, strings.NewReader(string(b)))
+		r := httptest.NewRequest(http.MethodPost, path+"?mode=dyLocal", strings.NewReader(string(b)))
 		res, err := handler(r)
 		if err != nil {
 			t.Fatalf("POST %s: %v", path, err)

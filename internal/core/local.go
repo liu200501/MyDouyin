@@ -397,15 +397,15 @@ type localCard struct {
 // MyDyLocal recommender card settings so Android can render the full local modes.
 func (c *Core) localMeta(r *http.Request) (any, error) {
 	s := c.local()
+	var body struct {
+		Mode              string `json:"mode"`
+		BiSharesDy        *bool  `json:"biSharesDy"`
+		RecommenderName   string `json:"recommenderName"`
+		RecommenderAvatar string `json:"recommenderAvatar"`
+		Creator           string `json:"creator"`
+		CreatorAvatar     string `json:"creatorAvatar"`
+	}
 	if r.Method == http.MethodPost {
-		var body struct {
-			Mode              string `json:"mode"`
-			BiSharesDy        *bool  `json:"biSharesDy"`
-			RecommenderName   string `json:"recommenderName"`
-			RecommenderAvatar string `json:"recommenderAvatar"`
-			Creator           string `json:"creator"`
-			CreatorAvatar     string `json:"creatorAvatar"`
-		}
 		if err := json.NewDecoder(io.LimitReader(r.Body, maxBody)).Decode(&body); err != nil {
 			return nil, errBadRequest("请求格式有误：" + err.Error())
 		}
@@ -427,9 +427,16 @@ func (c *Core) localMeta(r *http.Request) (any, error) {
 			return nil, err
 		}
 	}
-	mode, err := localMode(r)
-	if err != nil {
-		return nil, err
+	mode := body.Mode
+	if mode == "" {
+		mode = r.URL.Query().Get("mode")
+	}
+	if mode != "dyLocal" && mode != "biLocal" {
+		if r.Method == http.MethodPost {
+			mode = "dyLocal"
+		} else {
+			return nil, errBadRequest("mode 需要是 dyLocal 或 biLocal")
+		}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
