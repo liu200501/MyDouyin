@@ -1857,7 +1857,7 @@ class AppViewModel internal constructor(
 
     fun coverUrl(card: MediaCard): String {
         val c = client ?: return card.cover
-        return if (card.cover.isBlank()) "" else c.imageUrl(card.cover, card.source)
+        return if (card.cover.isBlank() || card.source.isLocal) card.cover else c.imageUrl(card.cover, card.source)
     }
 
     fun imageUrl(raw: String, source: Mode = mode): String {

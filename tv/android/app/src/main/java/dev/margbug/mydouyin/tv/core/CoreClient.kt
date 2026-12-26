@@ -408,6 +408,7 @@ class CoreClient(
             if (durationSec > 0) "${durationSec}s" else null,
         ).joinToString(" · "),
         author = author,
+        cover = cover,
         aspect = Aspect.LANDSCAPE,
         durationSec = durationSec,
         extra = buildJsonObject {
@@ -425,16 +426,10 @@ class CoreClient(
 
     private suspend fun localPlaySession(request: PlayRequest): PlaySession {
         val mode = request.source.localWire()
-        val info = localInfoByKey(mode, request.id)
-        val name = info["name"]?.jsonPrimitive?.contentOrNull ?: request.id
-        val duration = info["durationSec"]?.jsonPrimitive?.intOrNull ?: 0
-        val width = info["width"]?.jsonPrimitive?.intOrNull ?: 0
-        val height = info["height"]?.jsonPrimitive?.intOrNull ?: 0
-        val root = info["root"]?.jsonPrimitive?.contentOrNull.orEmpty()
-        val path = info["path"]?.jsonPrimitive?.contentOrNull.orEmpty()
         if (request.id.startsWith("local:openlist:")) {
             val play = localOLPlay(request.id)
             val url = play["url"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val name = play["name"]?.jsonPrimitive?.contentOrNull ?: request.id.substringAfterLast(':')
             val headers = play["headers"]?.jsonObject?.mapNotNull { (k, v) ->
                 v.jsonPrimitive.contentOrNull?.let { k to it }
             }.orEmpty().toMap()
@@ -446,11 +441,16 @@ class CoreClient(
                 streamUrl = url,
                 headers = headers,
                 streamType = "progressive",
-                durationSec = duration,
-                aspectRatio = if (width > 0 && height > 0) width.toFloat() / height else 16f / 9f,
                 actions = PlayActions(canLike = true, canCollect = true, canFollow = true),
             )
         }
+        val info = localInfoByKey(mode, request.id)
+        val name = info["name"]?.jsonPrimitive?.contentOrNull ?: request.id
+        val duration = info["durationSec"]?.jsonPrimitive?.intOrNull ?: 0
+        val width = info["width"]?.jsonPrimitive?.intOrNull ?: 0
+        val height = info["height"]?.jsonPrimitive?.intOrNull ?: 0
+        val root = info["root"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val path = info["path"]?.jsonPrimitive?.contentOrNull.orEmpty()
         return PlaySession(
             sessionId = "local:${request.id}",
             source = request.source,

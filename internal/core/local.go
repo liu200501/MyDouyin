@@ -33,6 +33,7 @@ type localItem struct {
 	Path        string `json:"path"`
 	Name        string `json:"name"`
 	Author      string `json:"author"`
+	Cover       string `json:"cover,omitempty"`
 	Size        int64  `json:"size"`
 	ModTime     int64  `json:"modTime"`
 	Width       int    `json:"width"`

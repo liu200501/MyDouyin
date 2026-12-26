@@ -54,6 +54,14 @@ func (o localOpenList) displayName() string {
 	return u
 }
 
+func openListRemoteURL(base, ref string) string {
+	ref = strings.TrimSpace(ref)
+	if ref == "" || strings.HasPrefix(ref, "http://") || strings.HasPrefix(ref, "https://") {
+		return ref
+	}
+	return strings.TrimRight(base, "/") + "/" + strings.TrimLeft(ref, "/")
+}
+
 func newLocalOpenListID() string {
 	var b [6]byte
 	if _, err := rand.Read(b[:]); err != nil {
@@ -252,6 +260,7 @@ func (c *Core) localOLWalkRemote(client *tvbox.Client, lib tvbox.RemoteLibrary, 
 		for _, items := range []map[string]localItem{ls.st.Dy, ls.st.Bi} {
 			it := items[key]
 			it.Key, it.Root, it.Path, it.Name, it.Author = key, localOLRootPrefix+lib.ID, e.Path, name, author
+			it.Cover = openListRemoteURL(lib.BaseURL, e.CoverURL)
 			it.Size, it.ModTime = e.Size, e.Modified.Unix()
 			items[key] = it
 		}
@@ -303,5 +312,9 @@ func (c *Core) localOLPlay(r *http.Request) (any, error) {
 	if res == nil || strings.TrimSpace(res.URL) == "" {
 		return nil, errNotFound("local OpenList returned no stream address")
 	}
-	return map[string]any{"url": res.URL, "headers": res.Headers}, nil
+	name := path.Base(filePath)
+	if ext := path.Ext(name); ext != "" {
+		name = strings.TrimSuffix(name, ext)
+	}
+	return map[string]any{"name": name, "url": res.URL, "headers": res.Headers}, nil
 }

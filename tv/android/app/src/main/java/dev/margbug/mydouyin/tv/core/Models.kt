@@ -1903,6 +1903,7 @@ data class LocalItem(
     val path: String = "",
     val name: String = "",
     val author: String = "",
+    val cover: String = "",
     val size: Long = 0,
     val modTime: Long = 0,
     val width: Int = 0,
