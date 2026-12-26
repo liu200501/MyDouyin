@@ -430,7 +430,7 @@ class CoreClient(
             val play = localOLPlay(request.id)
             val url = play["url"]?.jsonPrimitive?.contentOrNull.orEmpty()
             val name = play["name"]?.jsonPrimitive?.contentOrNull ?: request.id.substringAfterLast(':')
-            val headers = play["headers"]?.jsonObject?.mapNotNull { (k, v) ->
+            val headers = (play["headers"] as? JsonObject)?.mapNotNull { (k, v) ->
                 v.jsonPrimitive.contentOrNull?.let { k to it }
             }.orEmpty().toMap()
             return PlaySession(
@@ -495,7 +495,7 @@ class CoreClient(
             else -> return PlayActions()
         }
         val res = localInteract(mode, request.id, action, request.on)
-        val item = res["item"]?.jsonObject
+        val item = res["item"] as? JsonObject
         return PlayActions(
             canLike = true, liked = item?.get("liked")?.jsonPrimitive?.contentOrNull == "true",
             canCollect = true, collected = item?.get("saved")?.jsonPrimitive?.contentOrNull == "true",

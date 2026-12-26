@@ -316,5 +316,9 @@ func (c *Core) localOLPlay(r *http.Request) (any, error) {
 	if ext := path.Ext(name); ext != "" {
 		name = strings.TrimSuffix(name, ext)
 	}
-	return map[string]any{"name": name, "url": res.URL, "headers": res.Headers}, nil
+	headers := res.Headers
+	if headers == nil {
+		headers = map[string]string{}
+	}
+	return map[string]any{"name": name, "url": res.URL, "headers": headers}, nil
 }

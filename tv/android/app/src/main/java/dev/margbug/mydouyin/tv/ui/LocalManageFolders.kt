@@ -37,6 +37,7 @@ import dev.margbug.mydouyin.tv.core.CoreClient
 import dev.margbug.mydouyin.tv.ui.theme.TvColors
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -75,7 +76,7 @@ internal fun LocalManageFoldersDialog(
         scope.launch {
             runCatching {
                 val roots = client.localRoots().roots.map { it.id to it.path }
-                val list = client.localOLList()["openlists"]?.jsonArray?.map { it.jsonObject }.orEmpty()
+                val list = (client.localOLList()["openlists"] as? JsonArray)?.map { it.jsonObject }.orEmpty()
                 dirs = roots
                 ols = list
             }.onFailure { msg = it.message.orEmpty() }
