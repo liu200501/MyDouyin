@@ -6,7 +6,7 @@ import (
 	"strings"
 
 	"douyin/internal/bili"
-	"douyin/internal/ui"
+	"github.com/egoist/mygo/ui"
 )
 
 // 关注博主: the signed-in user's complete following list, paged from

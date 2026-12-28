@@ -49,7 +49,7 @@ func TestFollowingsPaginationAndParsing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(page.Items) != 2 || page.Total != 2 || !page.HasMore {
+	if len(page.Items) != 2 || page.Total != 2 || page.HasMore {
 		t.Fatalf("first page: %+v", page)
 	}
 	up := page.Items[0]

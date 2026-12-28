@@ -444,7 +444,7 @@ func biliCount(n int64, unit string) string {
 	if n <= 0 {
 		return ""
 	}
-	return adaptCount(n) + unit
+	return adaptCount(n) + " " + unit
 }
 
 // followingCards turns the signed-in user's followed uploaders into user
