@@ -521,4 +521,23 @@ var enTextBili = map[string]string{
 	"自动连播（B 站）": "Autoplay (Bilibili)",
 	"已开启 B 站连播": "Bilibili autoplay on",
 	"已关闭 B 站连播": "Bilibili autoplay off",
+
+	// 关注博主 (complete following list)
+	"关注的 UP 主":     "Following creators",
+	"共 %d 位":       "%d creators",
+	"最近关注":         "Newest first",
+	"最早关注":         "Oldest first",
+	"筛选昵称":         "Filter by name",
+	"筛选关注的 UP 主":   "Filter followed creators",
+	"刷新关注列表":       "Refresh following list",
+	"没有匹配的关注 UP 主": "No followed creator matches",
+	"还没有关注任何 UP 主": "You don't follow any creator yet",
+	"登录查看关注的 UP 主": "Sign in to see who you follow",
+	"扫码登录后查看你关注的全部 UP 主，点击可进入 TA 的空间": "Sign in to see every creator you follow; tap one to open their space",
+	"特别关注":         "Starred",
+	"互关":           "Mutual",
+	"这个人很神秘，什么都没写": "No bio yet",
+	"粉丝 %s · LV%d": "%s followers · LV%d",
+	"当前版本暂不支持查看关注博主": "This version can't show your following list",
+	"登录哔哩哔哩后查看关注博主":  "Sign in to Bilibili to see who you follow",
 }

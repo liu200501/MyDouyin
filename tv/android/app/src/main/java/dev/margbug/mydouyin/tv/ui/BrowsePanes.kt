@@ -736,6 +736,9 @@ internal fun gridEmptyState(
             message = if (filter["type"] == "video") "暂无关注 UP 主的新视频" else "暂无关注 UP 主的新动态",
         )
     }
+    if (mode == Mode.BILI && tabId == "following") {
+        return GridEmptyState(message = "还没有关注任何 UP 主")
+    }
     if (mode == Mode.DOUYIN && tabId == "mine") {
         return GridEmptyState(
             message = when (filter["tab"].orEmpty()) {

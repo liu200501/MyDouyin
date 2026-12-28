@@ -226,6 +226,8 @@ func (a *app) biliView(c *ui.Context) {
 			switch b.root {
 			case biliRootDynamic:
 				a.biliDynamicView(c, b)
+			case biliRootFollowing:
+				a.biliFollowingView(c, b)
 			case biliRootPopular:
 				a.biliPopularView(c, b)
 			case biliRootRank:
@@ -327,6 +329,7 @@ var biliDockCatalog = newDockCatalog([]dockSpec{
 	{id: "downloads", icon: iconDownload, label: "下载列表"},
 	{id: "home", icon: iconCompass, label: "首页", isPage: true, root: biliRootHome},
 	{id: "dynamic", icon: iconFollow, label: "动态", isPage: true, root: biliRootDynamic},
+	{id: "following", icon: iconUser, label: "关注", isPage: true, root: biliRootFollowing},
 	{id: "popular", icon: iconSpark, label: "热门", isPage: true, root: biliRootPopular},
 	{id: "rank", icon: iconTrend, label: "排行榜", isPage: true, root: biliRootRank},
 	{id: "pgc", icon: iconDrama, label: "番剧", isPage: true, root: biliRootPGC},

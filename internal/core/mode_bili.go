@@ -108,18 +108,20 @@ func (b *biliMode) Info(context.Context) ModeInfo {
 }
 
 const (
-	biliChHome    = "home"
-	biliChDynamic = "dynamic"
-	biliChHot     = "hot"
-	biliChPGC     = "pgc"
-	biliChLive    = "live"
-	biliChMine    = "mine"
+	biliChHome      = "home"
+	biliChDynamic   = "dynamic"
+	biliChFollowing = "following"
+	biliChHot       = "hot"
+	biliChPGC       = "pgc"
+	biliChLive      = "live"
+	biliChMine      = "mine"
 )
 
 func (b *biliMode) Channels(context.Context) ([]ChannelTab, error) {
 	return []ChannelTab{
 		{ID: biliChHome, Title: "首页", Kind: "grid"},
 		{ID: biliChDynamic, Title: "动态", Kind: "grid"},
+		{ID: biliChFollowing, Title: "关注", Kind: "grid"},
 		{ID: biliChHot, Title: "热门", Kind: "grid"},
 		{ID: biliChPGC, Title: "番剧", Kind: "grid"},
 		{ID: biliChLive, Title: "直播", Kind: "live"},
@@ -184,6 +186,35 @@ func (b *biliMode) Feed(ctx context.Context, q FeedQuery) (FeedPage, error) {
 		}
 		out.Items = b.dynamicCards(dp.Items)
 		out.NextCursor, out.HasMore = dp.NextOffset, dp.HasMore && dp.NextOffset != ""
+		return out, nil
+	case biliChFollowing:
+		if !svc.LoggedIn() {
+			return FeedPage{}, ErrNeedLogin("登录哔哩哔哩后查看关注博主")
+		}
+		out.Filters = []FilterGroup{{
+			Key:   "order",
+			Label: "排序",
+			Options: []FilterOption{
+				{Value: "desc", Label: "最近关注"},
+				{Value: "asc", Label: "最早关注"},
+			},
+		}}
+		fs, ok := svc.(bili.FollowingService)
+		if !ok {
+			return FeedPage{}, errNotFound("当前版本暂不支持查看关注博主")
+		}
+		order := strings.TrimSpace(q.Filter.Get("order"))
+		if order != "asc" {
+			order = "desc"
+		}
+		pg, ferr := fs.Followings(ctx, page, 50, order)
+		if ferr != nil {
+			return FeedPage{}, ferr
+		}
+		out.Items = b.followingCards(pg.Items)
+		if pg.HasMore {
+			out.NextCursor, out.HasMore = strconv.Itoa(page+1), true
+		}
 		return out, nil
 	case biliChHot:
 		// "" is 热门; every rank board, 全站 (0) too, goes by its number.
@@ -414,6 +445,40 @@ func biliCount(n int64, unit string) string {
 		return ""
 	}
 	return adaptCount(n) + unit
+}
+
+// followingCards turns the signed-in user's followed uploaders into user
+// cards (extra.kind "user"), so Android/TV and iOS open their creator page
+// (author:<mid>) with the shared card tap.
+func (b *biliMode) followingCards(ups []bili.FollowedUp) []MediaCard {
+	cards := make([]MediaCard, 0, len(ups))
+	for _, u := range ups {
+		if u.MID <= 0 {
+			continue
+		}
+		sub := strings.TrimSpace(u.Sign)
+		if sub == "" {
+			sub = joinNonEmpty(" · ", biliCount(u.Fans, "粉丝"), u.Official)
+		}
+		extra := creatorExtra(true, true, u.Sign, u.Fans, 0, 0)
+		if u.Mutual {
+			extra["mutual"] = true
+		}
+		if u.Special {
+			extra["special"] = true
+		}
+		if u.Official != "" {
+			extra["official"] = u.Official
+		}
+		if u.Level > 0 {
+			extra["level"] = u.Level
+		}
+		c := authorHero(b.e, ModeBili, strconv.FormatInt(u.MID, 10), u.Name, u.Avatar, sub, extra)
+		if c != nil {
+			cards = append(cards, *c)
+		}
+	}
+	return cards
 }
 
 func (b *biliMode) mine(ctx context.Context, svc bili.CollectionService, tab string) (FeedPage, error) {

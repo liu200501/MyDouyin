@@ -961,6 +961,9 @@ func (a *app) biliResetAccountViews(b *biliApp) {
 	if b.dynamic != nil {
 		b.dynamic.reset()
 	}
+	if b.following != nil {
+		b.following.reset()
+	}
 	if b.liveFollowing != nil {
 		b.liveFollowing.reset()
 	}
@@ -1016,6 +1019,8 @@ func (a *app) biliResetAccountViews(b *biliApp) {
 				}
 			case biliRootDynamic:
 				a.biliLoadDynamic(true)
+			case biliRootFollowing:
+				a.biliLoadFollowing(true)
 			case biliRootLiveFollowing:
 				a.biliLoadLiveLobby(false)
 			case biliRootPGC:
@@ -1035,6 +1040,9 @@ func (a *app) biliClearSignedOutViews(b *biliApp) {
 	}
 	if b.dynamic != nil {
 		b.dynamic.reset()
+	}
+	if b.following != nil {
+		b.following.reset()
 	}
 	if b.liveFollowing != nil {
 		b.liveFollowing.reset()

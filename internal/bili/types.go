@@ -574,6 +574,29 @@ type DynamicPage struct {
 	HasMore    bool
 }
 
+// FollowedUp is one uploader in the signed-in user's complete following list
+// (关注博主), as /x/relation/followings lists them.
+type FollowedUp struct {
+	MID      int64
+	Name     string
+	Avatar   string
+	Sign     string
+	Level    int
+	Fans     int64
+	VIP      bool
+	Official string // 认证说明, empty when unverified
+	Mutual   bool   // 互相关注
+	Special  bool   // 特别关注
+	MTime    int64  // unix seconds when the user followed them
+}
+
+// FollowingPage is one page of the following list, total is every follow.
+type FollowingPage struct {
+	Items   []FollowedUp
+	Total   int
+	HasMore bool
+}
+
 // HistoryCursor tracks Bilibili watch history pagination.
 type HistoryCursor struct {
 	Max      int64
@@ -827,6 +850,15 @@ type CollectionService interface {
 	Service
 	CollectedFolders(ctx context.Context) ([]Collection, error)
 	CollectionVideos(ctx context.Context, collection Collection) (Collection, []Video, error)
+}
+
+// FollowingService extends Service for clients that browse the signed-in
+// user's complete following list (关注博主). It stays optional so existing
+// Service stubs keep compiling.
+type FollowingService interface {
+	// Followings reads one page (1-based page, at most 50 per page) of the
+	// signed-in user's follows; order is "desc" (newest first) or "asc".
+	Followings(ctx context.Context, page, ps int, order string) (FollowingPage, error)
 }
 
 // SpaceCollectionService lists what an uploader groups their videos in: 合集,

@@ -1921,6 +1921,8 @@ final class BrowseViewController: UIViewController, SystemNavigationBarHiding {
                 } else {
                     empty = .noPluginSettings("尚未配置「\(mode.label)」或暂无内容\n点击下方「插件设置」配置服务器地址与连接信息")
                 }
+            } else if mode == .bili && channel.id == "following" {
+                empty = .empty("还没有关注任何 UP 主")
             } else {
                 empty = .empty("这里还没有内容")
             }

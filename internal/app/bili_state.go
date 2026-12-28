@@ -30,12 +30,15 @@ const (
 	biliRootLiveFollowing
 	biliRootMine
 	biliRootLocal
+	biliRootFollowing
 )
 
 func (r biliRootKind) title() string {
 	switch r {
 	case biliRootDynamic:
 		return "动态"
+	case biliRootFollowing:
+		return "关注"
 	case biliRootPopular:
 		return "热门"
 	case biliRootRank:
@@ -272,6 +275,9 @@ type biliApp struct {
 	// Dynamic feed (followed uploaders)
 	dynamic *biliDynamicState
 
+	// Complete following list (关注博主)
+	following *biliFollowingState
+
 	// Popular feed
 	popular *biliVideoList
 
@@ -456,6 +462,10 @@ func (a *app) biliEnsureActiveLoaded() {
 		if b.signedIn && b.dynamic != nil && !b.dynamic.loaded && !b.dynamic.loading && b.dynamic.err == "" {
 			a.biliLoadDynamic(false)
 		}
+	case biliRootFollowing:
+		if b.signedIn {
+			a.biliEnsureFollowingLoaded()
+		}
 	case biliRootPopular:
 		if !b.popular.loaded && !b.popular.loading && b.popular.err == "" {
 			a.biliLoadPopular(false)
@@ -513,6 +523,8 @@ func (a *app) biliRefreshRoot(b *biliApp) {
 		a.biliRefreshHome(b.partitionID)
 	case biliRootDynamic:
 		a.biliLoadDynamic(true)
+	case biliRootFollowing:
+		a.biliLoadFollowing(true)
 	case biliRootPopular:
 		a.biliLoadPopular(true)
 	case biliRootRank:

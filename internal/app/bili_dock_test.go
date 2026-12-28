@@ -10,7 +10,7 @@ func TestBiliDockSettings(t *testing.T) {
 	file := a.settingsFile
 	a.loadSettings(file)
 	b := a.ensureBili()
-	want := []string{"hist", "watchlater", "downloads", "home", "dynamic", "popular", "rank", "pgc", "live", "live-following", "mine"}
+	want := []string{"hist", "watchlater", "downloads", "home", "dynamic", "following", "popular", "rank", "pgc", "live", "live-following", "mine"}
 	if got := a.biliSidebar.ordered(); !slices.Equal(got, want) || len(a.biliSidebar.hidden) != 0 {
 		t.Fatalf("default sidebar = %v hidden %v", got, a.biliSidebar.hidden)
 	}
