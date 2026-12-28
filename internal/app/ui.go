@@ -4240,8 +4240,9 @@ func (a *app) modeMinSize() (int, int) {
 // syncMinSize fits the window's least size, and 网页全屏, to what it shows.
 // While a video plays the window shrinks past what the dock, bars and rails
 // need, and the video then fills it on its own (#16); grown back, the
-// regular layout returns. Out of 网页全屏 by hand while that small, or with
-// the video gone, the window takes back the size the regular layout last had.
+// regular layout returns. The window's size and position belong to the user:
+// leaving 网页全屏 never resizes the window, even when the regular layout
+// needs more room.
 func (a *app) syncMinSize(c *ui.Context) {
 	var win sizedWindow
 	if a.win != nil {
@@ -4261,12 +4262,10 @@ type sizedWindow interface {
 }
 
 // syncWindowSize is syncMinSize for win, nil without a window, whose view
-// is w by h, zoomed by z. Only a normal window has a size of the layout's:
-// a maximized, full-screen or minimized one has the system's, which is
-// neither kept as the regular size nor sized (#1007). Kept, a maximized
-// frame came back as the bounds of a normal window too small for the
-// layout, out of 网页全屏, its edges past the screen where no drag could
-// reach them; sized, a maximized window lost its maximized state.
+// is w by h, zoomed by z. It only updates the window's least size and
+// 网页全屏 state; it never moves or resizes the window, which is the
+// user's to change. A maximized, full-screen or minimized window's frame is
+// not kept as the regular size (#1007).
 func (a *app) syncWindowSize(win sizedWindow, w, h, z float32) {
 	player := a.showsPlayer()
 	minW, minH := a.modeMinSize()
@@ -4304,10 +4303,6 @@ func (a *app) syncWindowSize(win sizedWindow, w, h, z float32) {
 	if least != a.minSize {
 		a.minSize = least
 		win.SetMinimumSize(least[0], least[1])
-	}
-	if !videoOnly && small && normal {
-		size := zoomed(max(a.regularSize[0], minW), max(a.regularSize[1], minH))
-		win.SetSize(size[0], size[1])
 	}
 }
 

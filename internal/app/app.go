@@ -4025,10 +4025,6 @@ func (a *app) escape() {
 		a.sheet.findBar = nil
 		return
 	}
-	if a.theater { // out of 网页全屏 or full screen first
-		a.setFullScreen(false)
-		return
-	}
 	if a.dms != nil && !a.dms.emojiOpen && a.cur().dmShares {
 		a.back()
 		return
@@ -4059,6 +4055,10 @@ func (a *app) escape() {
 	}
 	if a.sheet != nil || a.notes != nil || a.dms != nil {
 		a.sheet, a.notes, a.dms = nil, nil, nil
+		return
+	}
+	if a.theater { // out of 网页全屏 or full screen once the panels are closed
+		a.setFullScreen(false)
 		return
 	}
 	if a.isHome(a.cur()) && a.orbit.hotOpen {
