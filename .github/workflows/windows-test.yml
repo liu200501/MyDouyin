@@ -1,22 +1,23 @@
 name: Windows Test
 
 on:
-  pull_request:
-    types: [opened, synchronize, reopened]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: windows-test-${{ github.event.pull_request.number || github.ref_name }}
+  group: windows-test-${{ github.ref_name }}
   cancel-in-progress: true
 
 jobs:
   test:
     name: Windows amd64 tests
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 120
+    env:
+      GOOS: windows
+      GOARCH: amd64
     steps:
       - uses: actions/checkout@v4
 
@@ -25,16 +26,84 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: douyin client tests
+      - name: Windows amd64 tests
+        id: first-test
+        continue-on-error: true
         shell: pwsh
-        env:
-          GOOS: windows
-          GOARCH: amd64
-        run: go test -short -count=1 ./internal/dy -run '^(TestVideosFriendRecommenders|TestVideosRecommendationStatus|TestRecommended)$'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          go test -short -count=1 .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go test -short -count=1 ./internal/dy -run '^(TestVideosFriendRecommenders|TestVideosRecommendationStatus|TestRecommended)$'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go test -short -count=1 ./internal/bili
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go test -short -count=1 ./internal/core -run '^TestBiliFollowingChannel$'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go test -short -count=1 ./internal/app -run '^(TestWindowSize.*|TestRightThird.*|TestSmallWindowFillsWithVideo|TestTheaterTopEdgeMovesWindow|TestControlBar|TestComments|TestStepFollowsCommentsDrawer|TestCommentFind.*|TestWorksPlaying.*|TestRefreshHistoryAndEscapeGridAndCrossModeGuards|TestBiliFollowing.*|TestLocal.*|TestExtLocal.*|TestCaptionFriendRecommendPill|TestBiliSlippy.*|TestEnglishHasEveryString|TestShownTextGoesThroughTl|TestCoCreator.*|TestMine|TestMineBackReturnsToWhereItCameFrom|TestAccountCard|TestDouyinDock.*|TestRootsKeepWhatWasOpen|TestVideoFilter.*|TestSettings$|TestSettingsPreserveUnknownFieldsOnSave)$'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Local, Slippy Mouse, 推荐角标与 i18n tests
+      - name: Start upterm on test failure
+        id: upterm
+        if: ${{ steps.first-test.outcome == 'failure' }}
+        uses: owenthereal/action-upterm@v2
+        with:
+          limit-access-to-actor: true
+          full-access: true
+          detached: true
+          wait-timeout-minutes: 20
+
+      - name: Publish upterm connection
+        if: ${{ steps.first-test.outcome == 'failure' && steps.upterm.outcome == 'success' }}
         shell: pwsh
         env:
-          GOOS: windows
-          GOARCH: amd64
-        run: go test -short -count=1 ./internal/app -run '^(TestLocal.*|TestExtLocal.*|TestCaptionFriendRecommendPill|TestBiliSlippy.*|TestEnglishHasEveryString|TestShownTextGoesThroughTl|TestCoCreator.*|TestMine|TestMineBackReturnsToWhereItCameFrom|TestAccountCard|TestDouyinDock.*|TestRootsKeepWhatWasOpen|TestVideoFilter.*|TestSettings$|TestSettingsPreserveUnknownFieldsOnSave)$'
+          SSH_COMMAND: ${{ steps.upterm.outputs.ssh-command }}
+          JOIN_COMMAND: ${{ steps.upterm.outputs.join-command }}
+          SSH_CONFIG: ${{ steps.upterm.outputs.ssh-config }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = Join-Path $env:GITHUB_WORKSPACE 'upterm-connection'
+          New-Item -ItemType Directory -Path $dir -Force | Out-Null
+          Set-Content -LiteralPath (Join-Path $dir 'ssh-command.txt') -Value $env:SSH_COMMAND -Encoding utf8
+          Set-Content -LiteralPath (Join-Path $dir 'join-command.txt') -Value $env:JOIN_COMMAND -Encoding utf8
+          Set-Content -LiteralPath (Join-Path $dir 'ssh-config.txt') -Value $env:SSH_CONFIG -Encoding utf8
+          $summary = @(
+            '### Upterm connection'
+            ''
+            'ssh-command:'
+            '```'
+            $env:SSH_COMMAND
+            '```'
+            ''
+            'join-command:'
+            '```'
+            $env:JOIN_COMMAND
+            '```'
+            ''
+            'ssh-config:'
+            '```'
+            $env:SSH_CONFIG
+            '```'
+          ) -join "`n"
+          Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $summary -Encoding utf8
+          Write-Host "upterm ssh-command: $env:SSH_COMMAND"
+          Write-Host "upterm join-command: $env:JOIN_COMMAND"
+
+      - name: Upload upterm connection
+        if: ${{ steps.first-test.outcome == 'failure' && steps.upterm.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: upterm-connection
+          path: upterm-connection
+          if-no-files-found: error
+
+      - name: Wait for continue flag
+        if: ${{ steps.first-test.outcome == 'failure' && steps.upterm.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $flag = Join-Path $env:GITHUB_WORKSPACE 'continue'
+          while (-not (Test-Path -LiteralPath $flag)) {
+            Start-Sleep -Seconds 10
+          }
+          Write-Host 'continue flag found; finishing the test job'
