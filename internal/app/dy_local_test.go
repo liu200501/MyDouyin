@@ -603,7 +603,7 @@ func (l *localCovers) take() []string {
 // covered is the files whose cards have a picture.
 func covered(a *app) []string {
 	var out []string
-	for _, s := range a.lv.page.list {
+	for _, s := range a.cur().list {
 		if p := a.lv.covers.m[localCoverKey(s.v)]; p != nil && p.bmp != nil {
 			out = append(out, filepath.Base(localVideoPath(s.v)))
 		}
@@ -630,7 +630,7 @@ func TestLocalCardsShowAPictureOfTheirVideo(t *testing.T) {
 		b.addLocalFolders([]string{dir})
 		openLocal(t, b, tt, 3)
 		waitFor(t, b, tt, func() bool {
-			return slices.Equal(covered(b), []string{"a.mp4", "b.mp4"}) && b.lv.covers.failedAt(localCoverKey(b.lv.page.list[slices.Index(localNames(b.lv.page), "bad.mp4")].v))
+			return slices.Equal(covered(b), []string{"a.mp4", "b.mp4"}) && b.lv.covers.failedAt(localCoverKey(b.cur().list[slices.Index(localNames(b.cur()), "bad.mp4")].v))
 		})
 		if got := made.take(); !slices.Equal(got, want) {
 			t.Fatalf("made pictures of %q, want %q", got, want)
@@ -689,15 +689,15 @@ func TestLocalPicturesAreMadeForTheCardsOnScreen(t *testing.T) {
 	}
 
 	shown := covered(a)
-	i := slices.IndexFunc(a.lv.page.list, func(s *slot) bool { return a.lv.covers.m[localCoverKey(s.v)] == nil })
-	j := slices.IndexFunc(a.lv.page.list, func(s *slot) bool { return filepath.Base(localVideoPath(s.v)) == shown[0] })
-	unseen := a.lv.page.list[i].v
+	i := slices.IndexFunc(a.cur().list, func(s *slot) bool { return a.lv.covers.m[localCoverKey(s.v)] == nil })
+	j := slices.IndexFunc(a.cur().list, func(s *slot) bool { return filepath.Base(localVideoPath(s.v)) == shown[0] })
+	unseen := a.cur().list[i].v
 	a.awake = func() {}
 	a.localCover(unseen)
 	if a.lv.covers.m[localCoverKey(unseen)] != nil {
 		t.Fatal("made a picture while a video plays")
 	}
-	if a.localCover(a.lv.page.list[j].v) == nil {
+	if a.localCover(a.cur().list[j].v) == nil {
 		t.Fatal("a picture already made went away while a video plays")
 	}
 	a.awake = nil
@@ -723,7 +723,7 @@ func TestLocalCardShowsTheCoverSavedBesideTheVideo(t *testing.T) {
 	a.addLocalFolders([]string{dir})
 	openLocal(t, a, tt, 1)
 	waitFor(t, a, tt, func() bool { return len(covered(a)) == 1 })
-	if w, h := a.lv.covers.m[localCoverKey(a.lv.page.list[0].v)].bmp.Size(); w != 40 || h != 30 || len(made.take()) != 0 {
+	if w, h := a.lv.covers.m[localCoverKey(a.cur().list[0].v)].bmp.Size(); w != 40 || h != 30 || len(made.take()) != 0 {
 		t.Fatalf("shows a %dx%d picture, not a.jpg", w, h)
 	}
 }
