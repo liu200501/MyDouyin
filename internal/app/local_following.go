@@ -528,7 +528,6 @@ func (a *app) buildLocalFollowing() localFollowing {
 			addCreator(c, ws)
 		})
 	}
-	out.creators = a.localBiliSyncCreators(out.creators)
 	return out
 }
 
@@ -618,6 +617,7 @@ func (a *app) startLocalFollowing(force bool) {
 			}
 			f.gen = gen
 			f.loading = false
+			f.creators = a.localBiliSyncCreators(f.creators)
 			l.following = f
 			a.saveLocalFollowing(f)
 			a.refreshLocalFollowingPages()
