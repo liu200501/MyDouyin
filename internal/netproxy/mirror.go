@@ -85,6 +85,7 @@ var releaseMirrors = []struct {
 	exact             bool
 }{
 	{"mobile-latest.json", "margbug01/MyDouyin", "mobile-latest", true},
+	{"sidestore-source.json", "margbug01/MyDouyin", "mobile-latest", true},
 	{"mydouyin-tv-", "margbug01/MyDouyin", "mobile-latest", false},
 	{"mydouyin-ios-", "margbug01/MyDouyin", "mobile-latest", false},
 	{"companion-latest.json", "margbug01/MyDouyin", "", true},
@@ -745,7 +746,7 @@ func releaseCandidates(f releaseFile, x *ReleaseIndex, rawQuery string) []mirror
 	gh := *f.github
 	add(mirrorCandidate{id: "github", url: &gh, isDirectGitHub: true})
 	if f.cdn != nil {
-		add(mirrorCandidate{id: "jsdelivr", url: f.cdn})
+		add(mirrorCandidate{id: "jsdelivr", url: f.cdn, foreign: true})
 	}
 	mirrors := defaultGitHubProxyMirrors
 	if x != nil {

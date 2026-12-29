@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/ui"
+
 	"douyin/internal/plugin"
 )
 
@@ -295,14 +297,14 @@ func TestTimelineShellResponsiveTrendsAndPostComposer(t *testing.T) {
 	env.wait(t, "timeline loaded", func() bool {
 		return env.tt.HasText("Welcome to the real x.com timeline layout.")
 	})
-	for _, want := range []string{"主页", "探索", "视频", "为你推荐", "正在关注", "有什么新鲜事", "登录 X", "AI · 科技热门", "@OpenAI"} {
+	for _, want := range []string{"主页", "探索", "视频", "为你推荐", "正在关注", "有什么新鲜事", "科技", "@OpenAI"} {
 		if !env.tt.HasText(want) {
 			t.Fatalf("1280x860 wide shell missing %q: %q", want, env.tt.Texts())
 		}
 	}
 
 	// 2. Clicking a trend item in right sidebar switches to explore:AI.
-	if err := env.tt.Click("AI · 科技热门"); err != nil {
+	if err := env.tt.Click("AI"); err != nil {
 		t.Fatal(err)
 	}
 	env.wait(t, "explore AI loaded", func() bool {
@@ -319,7 +321,7 @@ func TestTimelineShellResponsiveTrendsAndPostComposer(t *testing.T) {
 		t.Fatalf("760x860 medium layout lost center timeline content: %q", env.tt.Texts())
 	}
 
-	// 4. Signed in on wide screen: sign-in card disappears, 书签 joins dock, Home composer posts!
+	// 4. Signed in on wide screen: 书签 joins dock, Home composer posts!
 	env.tt.SetSize(1280, 860)
 	fake.mu.Lock()
 	fake.signedIn = true
@@ -328,9 +330,6 @@ func TestTimelineShellResponsiveTrendsAndPostComposer(t *testing.T) {
 	env.wait(t, "signed in bookmarks channel", func() bool {
 		return p.authInfo.SignedIn && env.tt.HasText("书签")
 	})
-	if env.tt.HasText("登录 X") {
-		t.Fatalf("signed-in sidebar should hide sign-in card: %q", env.tt.Texts())
-	}
 	env.a.pluginWaterfallSelect(p, "home")
 	env.tt.Frame()
 	p.tl.composerDraft = "Shipping x.com desktop shell today!"
@@ -739,6 +738,9 @@ func TestTimelineVideoDetailInlineStage(t *testing.T) {
 			t.Fatalf("video thread detail missing %q: %q", want, env.tt.Texts())
 		}
 	}
+	if _, ok := env.tt.Access("切换侧栏"); ok { // no panel beside it to close (#1767)
+		t.Fatal("a post's video has 收起栏")
+	}
 }
 
 func TestTimelineCoordinateClickOpensDetailCommentsAndChildrenWin(t *testing.T) {
@@ -1013,7 +1015,18 @@ func TestTimelineNativeAutoTranslationAndOnDemandFallback(t *testing.T) {
 		return env.tt.HasText("我们刚刚在 X 上发布了原生翻译功能。") &&
 			env.tt.HasText("Grok 翻译现已全面内联运行。")
 	})
-	for _, want := range []string{"由 Grok 翻译自英语", "显示原文", "自动翻译", "已开启", "翻译帖子"} {
+	// The translation line stands between the author's name and the text.
+	underName := func(name, text string) {
+		t.Helper()
+		n, ok1 := env.tt.Find(name)
+		bar, ok2 := env.tt.Find("由 Grok 翻译自英语")
+		body, ok3 := env.tt.Find(text)
+		if !ok1 || !ok2 || !ok3 || bar.Y < n.Y+n.H || bar.Y+bar.H > body.Y {
+			t.Fatalf("translation line %v is not between %s %v and the text %v", bar, name, n, body)
+		}
+	}
+	underName("@OpenAI", "我们刚刚在 X 上发布了原生翻译功能。")
+	for _, want := range []string{"由 Grok 翻译自英语", "显示原文", "自动翻译", "翻译帖子"} {
 		if !env.tt.HasText(want) {
 			t.Fatalf("timeline missing translation UI %q: %q", want, env.tt.Texts())
 		}
@@ -1046,13 +1059,13 @@ func TestTimelineNativeAutoTranslationAndOnDemandFallback(t *testing.T) {
 		t.Fatal(err)
 	}
 	env.tt.Frame()
-	if !p.tl.autoTranslateOff || !env.tt.HasText("已关闭") {
+	if !p.tl.autoTranslateOff {
 		t.Fatalf("expected auto-translate off, got autoTranslateOff=%v texts=%q", p.tl.autoTranslateOff, env.tt.Texts())
 	}
 	if !env.tt.HasText("We just shipped native translation on X.") || !env.tt.HasText("Grok translation now runs inline everywhere.") {
 		t.Fatalf("expected original texts when auto-translate disabled, got: %q", env.tt.Texts())
 	}
-	// Narrow layout (<1000px) still shows 自动翻译 in the sticky header and toggles it back ON.
+	// Narrow layout (<1000px) still shows 自动翻译 and toggles it back ON.
 	env.tt.SetSize(760, 1000)
 	env.tt.Frame()
 	if err := env.tt.Click("自动翻译"); err != nil {
@@ -1089,6 +1102,7 @@ func TestTimelineNativeAutoTranslationAndOnDemandFallback(t *testing.T) {
 			env.tt.HasText("我们刚刚在 X 上发布了原生翻译功能。") &&
 			env.tt.HasText("这个自动翻译感觉瞬时完成！")
 	})
+	underName("@OpenAI", "我们刚刚在 X 上发布了原生翻译功能。")
 
 	// 6. Opening user profile shows auto-translated bio with Grok attribution.
 	env.a.pluginOpenUser(p, plugin.NoteUser{ID: "openai", Name: "OpenAI"})
@@ -1167,8 +1181,7 @@ func TestTimelineScaleSelectorPersistenceAndRetinaPhotoURL(t *testing.T) {
 	}
 	registerFakeTimelineTwitter(t, env.a, fake)
 
-	// 2. Default scale is 120% (1.20x), rendering 720px center column on 1680x1050,
-	//    fitting 3 columns cleanly on 1280x860, and collapsing right rail at 760x860.
+	// 2. Default scale is 120% (1.20x).
 	env.tt.SetSize(1680, 1050)
 	env.a.switchMode(pluginMode("twitter"))
 	p := env.a.activePlugin()
@@ -1178,70 +1191,39 @@ func TestTimelineScaleSelectorPersistenceAndRetinaPhotoURL(t *testing.T) {
 	if p.uiScalePct() != 120 || p.uiScale() != 1.20 {
 		t.Fatalf("default timeline scale = %d%% (%.2f), want 120%% (1.20)", p.uiScalePct(), p.uiScale())
 	}
-	for _, want := range []string{"显示大小", "100%", "110%", "120%", "125%"} {
-		if !env.tt.HasText(want) {
-			t.Fatalf("wide sidebar missing scale selector %q: %q", want, env.tt.Texts())
+	// The list widens with the scale, and beside it is room for a post; a
+	// narrow page has the list alone.
+	listAt := func(pct int) float32 {
+		t.Helper()
+		if got := p.uiScalePct(); got != pct {
+			t.Fatalf("scale = %d%%, want %d%%", got, pct)
 		}
-	}
-
-	measureCenterW := func() float32 {
-		r1, ok1 := env.tt.Find("为你推荐")
-		r2, ok2 := env.tt.Find("正在关注")
-		if !ok1 || !ok2 {
-			t.Fatalf("missing timeline tabs to measure width: ok1=%v ok2=%v texts=%q", ok1, ok2, env.tt.Texts())
+		if p.tl.readerW < 600 || !env.tt.HasText("有什么新鲜事") {
+			t.Fatalf("no room beside the list at %d%%: %v", pct, p.tl.readerW)
 		}
-		// Two equal tabs span centerInnerW = centerOuterW - 2.
-		return (r2.X + r2.W) - r1.X + 2
+		return p.tl.listW
 	}
-	if w120 := measureCenterW(); w120 < 718 || w120 > 722 {
-		t.Fatalf("1680x1050 at 120%% centerOuterW = %.1f, want ~720", w120)
-	}
-
-	// 1280x860 keeps all 3 columns (tabs + right sidebar) without clipping.
+	w120 := listAt(120)
 	env.tt.SetSize(1280, 860)
 	env.tt.Frame()
-	if !env.tt.HasText("有什么新鲜事") || !env.tt.HasText("显示大小") {
-		t.Fatalf("1280x860 should keep 3-column layout with sidebar, got: %q", env.tt.Texts())
-	}
-
-	// 760x860 collapses right sidebar cleanly.
+	listAt(120)
 	env.tt.SetSize(760, 860)
 	env.tt.Frame()
-	if env.tt.HasText("有什么新鲜事") {
-		t.Fatalf("760x860 should collapse right sidebar, got: %q", env.tt.Texts())
+	if p.tl.readerW != 0 || env.tt.HasText("有什么新鲜事") {
+		t.Fatalf("760x860 should show the list alone, got: %q", env.tt.Texts())
 	}
 
-	// 3. Clicking 100%, 110%, 125% updates scale live, shrinks/grows column width, and persists.
+	// 3. 显示大小 in the top bar steps the scale live, and persists it.
 	env.tt.SetSize(1680, 1050)
 	env.tt.Frame()
-	if err := env.tt.Click("100%"); err != nil {
-		t.Fatal(err)
-	}
-	env.tt.Frame()
-	if p.uiScalePct() != 100 || p.uiScale() != 1.00 {
-		t.Fatalf("after clicking 100%% got %d%% (%.2f)", p.uiScalePct(), p.uiScale())
-	}
-	if w100 := measureCenterW(); w100 < 598 || w100 > 602 {
-		t.Fatalf("1680x1050 at 100%% centerOuterW = %.1f, want ~600", w100)
-	}
-
-	if err := env.tt.Click("110%"); err != nil {
-		t.Fatal(err)
-	}
-	env.tt.Frame()
-	if p.uiScalePct() != 110 || p.uiScale() != 1.10 {
-		t.Fatalf("after clicking 110%% got %d%% (%.2f)", p.uiScalePct(), p.uiScale())
-	}
-
-	if err := env.tt.Click("125%"); err != nil {
-		t.Fatal(err)
-	}
-	env.tt.Frame()
-	if p.uiScalePct() != 125 || p.uiScale() != 1.25 {
-		t.Fatalf("after clicking 125%% got %d%% (%.2f)", p.uiScalePct(), p.uiScale())
-	}
-	if w125 := measureCenterW(); w125 < 748 || w125 > 752 {
-		t.Fatalf("1680x1050 at 125%% centerOuterW = %.1f, want ~750", w125)
+	for _, pct := range []int{125, 100, 110, 120, 125} {
+		if err := env.tt.Click("显示大小"); err != nil {
+			t.Fatal(err)
+		}
+		env.tt.Frame()
+		if w := listAt(pct); (w > w120) != (pct > 120) || pct == 100 && w >= w120 {
+			t.Fatalf("list %v wide at %d%%, %v at 120%%", w, pct, w120)
+		}
 	}
 
 	// 4. Coordinate-clicking post body at 125% still opens ← 帖子 detail & comments cleanly.
@@ -1384,16 +1366,16 @@ func TestTimelineVerifiedBadgesRetweetPinnedLinkCardAndCommentLike(t *testing.T)
 		cardsByKey: map[string][]plugin.CatalogCard{
 			"home:home": {
 				{
-					ID:                 "tw-pinned-blue",
-					Title:              "Pinned blue verified post",
-					Description:        "Pinned announcement with an X Article card.",
-					ContentKind:        plugin.ContentKindGallery,
-					Actors:             []string{"Blue Author"},
-					AuthorID:           "blue_author",
-					AuthorHandle:       "@blue_author",
-					AuthorVerified:     "blue",
-					Pinned:             true,
-					TimeText:           "1小时前",
+					ID:             "tw-pinned-blue",
+					Title:          "Pinned blue verified post",
+					Description:    "Pinned announcement with an X Article card.",
+					ContentKind:    plugin.ContentKindGallery,
+					Actors:         []string{"Blue Author"},
+					AuthorID:       "blue_author",
+					AuthorHandle:   "@blue_author",
+					AuthorVerified: "blue",
+					Pinned:         true,
+					TimeText:       "1小时前",
 					LinkCard: &plugin.LinkCard{
 						Kind:        "article",
 						URL:         "https://x.com/i/article/12345",
@@ -1790,4 +1772,475 @@ func TestTimelineMeDockChannelAndProfileTabs(t *testing.T) {
 	env.wait(t, "alice media tab loaded", func() bool {
 		return env.tt.HasText("Alice media tab item.") && strings.HasPrefix(p.top().list, "user_media:")
 	})
+}
+
+func TestTwitterPostURL(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name   string
+		card   plugin.CatalogCard
+		social *plugin.NoteSocial
+		want   string
+	}{
+		{
+			name: "card handle with @",
+			card: plugin.CatalogCard{ID: "1900000000000000001", AuthorHandle: "@sama"},
+			want: "https://x.com/sama/status/1900000000000000001",
+		},
+		{
+			name:   "social handle overrides empty card handle",
+			card:   plugin.CatalogCard{ID: "1900000000000000002"},
+			social: &plugin.NoteSocial{AuthorHandle: "OpenAI"},
+			want:   "https://x.com/OpenAI/status/1900000000000000002",
+		},
+		{
+			name: "non-numeric author id fallback",
+			card: plugin.CatalogCard{ID: "1900000000000000003", AuthorID: "elonmusk"},
+			want: "https://x.com/elonmusk/status/1900000000000000003",
+		},
+		{
+			name: "numeric author id without handle uses web status fallback",
+			card: plugin.CatalogCard{ID: "1900000000000000004", AuthorID: "44196397"},
+			want: "https://x.com/i/web/status/1900000000000000004",
+		},
+		{
+			name: "no author info uses web status fallback",
+			card: plugin.CatalogCard{ID: "1900000000000000005"},
+			want: "https://x.com/i/web/status/1900000000000000005",
+		},
+		{
+			name: "work_id fallback when id empty",
+			card: plugin.CatalogCard{WorkID: "1900000000000000006", AuthorHandle: "@golang"},
+			want: "https://x.com/golang/status/1900000000000000006",
+		},
+		{
+			name: "already full url preserved",
+			card: plugin.CatalogCard{ID: "https://x.com/sama/status/1900000000000000007"},
+			want: "https://x.com/sama/status/1900000000000000007",
+		},
+		{
+			name: "empty id returns empty",
+			card: plugin.CatalogCard{AuthorHandle: "@sama"},
+			want: "",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := timelinePostURL(tc.card, tc.social); got != tc.want {
+				t.Fatalf("timelinePostURL() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestTwitterDetailCopyLinkAndContextMenu1322(t *testing.T) {
+	origCopy := copyText
+	var copied []string
+	copyText = func(s string) error {
+		copied = append(copied, s)
+		return nil
+	}
+	t.Cleanup(func() { copyText = origCopy })
+
+	env := newPluginTestEnv(t)
+	var opened []string
+	env.a.openExternalURL = func(raw string) error {
+		opened = append(opened, raw)
+		return nil
+	}
+
+	fake := &fakeTimelinePlugin{
+		signedIn: true,
+		cardsByKey: map[string][]plugin.CatalogCard{
+			"home:home": {
+				{
+					ID:          "1900000000000000101",
+					Title:       "No handle numeric author post",
+					Description: "Feed post without handle for context menu test",
+					ContentKind: plugin.ContentKindGallery,
+					Actors:      []string{"Anon"},
+					AuthorID:    "44196397",
+					TimeText:    "5分钟前",
+				},
+			},
+		},
+		details: map[string]plugin.WorkDetail{
+			"1900000000000000202": {
+				Card: plugin.CatalogCard{
+					ID:           "1900000000000000202",
+					Title:        "Detail tweet headline",
+					Description:  "Detailed Twitter post body for copy link testing",
+					ContentKind:  plugin.ContentKindGallery,
+					Actors:       []string{"OpenAI"},
+					AuthorID:     "OpenAI",
+					AuthorHandle: "@OpenAI",
+				},
+				Description: "Detailed Twitter post body for copy link testing",
+				Social: &plugin.NoteSocial{
+					AuthorID:     "OpenAI",
+					AuthorName:   "OpenAI",
+					AuthorHandle: "@OpenAI",
+					TimeText:     "2026-12-22",
+					Views:        12000,
+					Likes:        345,
+				},
+			},
+			"1900000000000000303": {
+				Card: plugin.CatalogCard{
+					ID:           "1900000000000000303",
+					Title:        "Video tweet headline",
+					Description:  "Video post body for copy link testing",
+					Playable:     true,
+					PosterAspect: 16.0 / 9.0,
+					Actors:       []string{"Demo"},
+					AuthorID:     "demo",
+					AuthorHandle: "@demo",
+				},
+				Description: "Video post body for copy link testing",
+				Social: &plugin.NoteSocial{
+					AuthorID:     "demo",
+					AuthorName:   "Demo",
+					AuthorHandle: "@demo",
+					TimeText:     "1小时前",
+				},
+			},
+		},
+		comments: map[string]plugin.CommentsPage{
+			"1900000000000000202": {
+				Comments: []plugin.CommentItem{
+					{
+						ID:           "1900000000000000404",
+						Author:       "Alice",
+						AuthorID:     "alice_dev",
+						AuthorHandle: "@alice_dev",
+						Text:         "Reply body for context menu link copy",
+						TimeText:     "2分钟前",
+					},
+				},
+			},
+		},
+		videoLines: []plugin.LineOption{
+			{ID: "mp4-720", ProviderID: "mp4-720", Label: "720p MP4", URL: "http://127.0.0.1:1/v720.mp4", URLKind: "mp4"},
+		},
+	}
+	registerFakeTimelineTwitter(t, env.a, fake)
+	env.tt.SetSize(1280, 1000)
+	env.a.switchMode(pluginMode("twitter"))
+	p := env.a.activePlugin()
+	env.wait(t, "feed rendered", func() bool {
+		return env.tt.HasText("Feed post without handle for context menu test")
+	})
+
+	// 1. Feed row right-click menu copies fallback /i/web/status/<id> URL and shows toast.
+	if err := env.tt.RightClick("Feed post without handle for context menu test"); err != nil {
+		t.Fatal(err)
+	}
+	env.tt.Frame()
+	if err := env.tt.ChooseMenuItem("复制帖子链接"); err != nil {
+		t.Fatal(err)
+	}
+	env.wait(t, "feed copy toast", func() bool { return env.tt.HasText("已复制帖子链接") })
+	if len(copied) != 1 || copied[0] != "https://x.com/i/web/status/1900000000000000101" {
+		t.Fatalf("feed copied = %v", copied)
+	}
+
+	// 2. Open photo/text post detail: header shows visible 复制链接 button.
+	env.a.pluginOpenCardFor(p, plugin.CatalogCard{ID: "1900000000000000202", ContentKind: plugin.ContentKindGallery})
+	env.wait(t, "detail and reply rendered", func() bool {
+		return env.tt.HasText("Detailed Twitter post body for copy link testing") &&
+			env.tt.HasText("Reply body for context menu link copy") &&
+			env.tt.HasText("复制链接")
+	})
+	if err := env.tt.Click("复制链接"); err != nil {
+		t.Fatal(err)
+	}
+	env.wait(t, "detail button copy toast", func() bool { return env.tt.HasText("已复制帖子链接") })
+	if len(copied) != 2 || copied[1] != "https://x.com/OpenAI/status/1900000000000000202" {
+		t.Fatalf("detail header copied = %v", copied)
+	}
+
+	// 3. Right-click focal post opens menu with 复制帖子链接 & 在浏览器中打开.
+	if err := env.tt.RightClick("2026-12-22"); err != nil {
+		t.Fatal(err)
+	}
+	env.tt.Frame()
+	if err := env.tt.ChooseMenuItem("在浏览器中打开"); err != nil {
+		t.Fatal(err)
+	}
+	env.tt.Frame()
+	if len(opened) != 1 || opened[0] != "https://x.com/OpenAI/status/1900000000000000202" {
+		t.Fatalf("opened URLs = %v", opened)
+	}
+
+	// 4. Right-click a reply row copies that reply's own post URL.
+	if err := env.tt.RightClick("Reply body for context menu link copy"); err != nil {
+		t.Fatal(err)
+	}
+	env.tt.Frame()
+	if err := env.tt.ChooseMenuItem("复制帖子链接"); err != nil {
+		t.Fatal(err)
+	}
+	env.tt.Frame()
+	if len(copied) != 3 || copied[2] != "https://x.com/alice_dev/status/1900000000000000404" {
+		t.Fatalf("reply copied = %v", copied)
+	}
+
+	// 5. Video post detail also exposes the header 复制链接 button.
+	env.a.pluginPopFor(p)
+	env.a.pluginOpenCardFor(p, plugin.CatalogCard{
+		ID:           "1900000000000000303",
+		Title:        "Video tweet headline",
+		Playable:     true,
+		PosterAspect: 16.0 / 9.0,
+	})
+	env.wait(t, "video detail rendered", func() bool {
+		return env.tt.HasText("Video post body for copy link testing") && env.tt.HasText("复制链接")
+	})
+	if err := env.tt.Click("复制链接"); err != nil {
+		t.Fatal(err)
+	}
+	env.tt.Frame()
+	if len(copied) != 4 || copied[3] != "https://x.com/demo/status/1900000000000000303" {
+		t.Fatalf("video detail copied = %v", copied)
+	}
+}
+
+// The timeline's photos stay while a post is open: on the way back they show
+// at once rather than being downloaded again.
+func TestTimelineKeepsPhotosWhilePostIsOpen(t *testing.T) {
+	t.Parallel()
+	env := newPluginTestEnv(t)
+	fake := &fakeTimelinePlugin{signedIn: true, cardsByKey: map[string][]plugin.CatalogCard{}}
+	const posts = 14
+	for i := range posts {
+		id := fmt.Sprintf("photo-%d", i)
+		fake.cardsByKey["home:home"] = append(fake.cardsByKey["home:home"], plugin.CatalogCard{
+			ID: id, Title: id, Description: id, ContentKind: plugin.ContentKindGallery, Actors: []string{"NASA"},
+			Media: []plugin.GalleryImage{{URL: "https://example.org/" + id, Width: 1600, Height: 1200}},
+		})
+	}
+	registerFakeTimelineTwitter(t, env.a, fake)
+	env.tt.SetSize(1280, 1200)
+	env.a.switchMode(pluginMode("twitter"))
+	p := env.a.activePlugin()
+	raw := testPNGBytes(t, 1600, 1200)
+	var mu sync.Mutex
+	fetched := map[string]int{}
+	p.img.fetch = func(u string) ([]byte, error) {
+		mu.Lock()
+		fetched[u]++
+		mu.Unlock()
+		return raw, nil
+	}
+	loaded := func() bool {
+		for i := range posts {
+			if pic := p.img.m[fmt.Sprintf("@tlfull:https://example.org/photo-%d", i)]; pic == nil || pic.bmp == nil {
+				return false
+			}
+		}
+		return true
+	}
+	env.wait(t, "the timeline's photos", loaded)
+	env.a.pluginOpenCardFor(p, fake.cardsByKey["home:home"][0])
+	for range 3 {
+		env.tt.Frame()
+	}
+	if p.top() == nil || p.top().kind != pluginPageGallery {
+		t.Fatal("the post did not open")
+	}
+	env.a.pluginPopFor(p)
+	env.tt.Frame()
+	if !loaded() {
+		t.Error("photos of the timeline went while the post was open")
+	}
+	env.wait(t, "the photos again", loaded)
+	mu.Lock()
+	defer mu.Unlock()
+	for u, n := range fetched {
+		if n > 1 {
+			t.Errorf("%s was downloaded %d times", u, n)
+		}
+	}
+}
+
+// A reply is a post: it shows what it quotes, has the whole action bar, and
+// names whom it answers only where the line above does not say.
+func TestTimelineRepliesReadAsPosts(t *testing.T) {
+	t.Parallel()
+	env := newPluginTestEnv(t)
+	post := plugin.CatalogCard{ID: "post", Title: "The post", Description: "The post", ContentKind: plugin.ContentKindGallery, Actors: []string{"NASA"}, AuthorHandle: "@nasa"}
+	reply := func(id, handle, text string) plugin.CommentItem {
+		return plugin.CommentItem{ID: id, Author: handle, AuthorHandle: "@" + handle, AuthorID: handle, Text: text}
+	}
+	root := reply("r1", "tom", "Look at this")
+	root.Card = &plugin.CatalogCard{
+		ID: "r1", Description: "Look at this", ContentKind: plugin.ContentKindGallery, ReplyTo: "@nasa", AuthorHandle: "@tom",
+		Quoted: &plugin.QuotedPost{ID: "q1", AuthorName: "Quoted One", Text: "The quoted words"},
+		Social: &plugin.NoteSocial{Shares: 31},
+	}
+	root.Replies = []plugin.CommentReplyItem{
+		{CommentItem: reply("r2", "nasa", "Thanks Tom"), ReplyTo: "@tom"},
+		{CommentItem: reply("r3", "eve", "I agree with Tom"), ReplyTo: "@tom"},
+	}
+	fake := &fakeTimelinePlugin{
+		signedIn:   true,
+		cardsByKey: map[string][]plugin.CatalogCard{"home:home": {post}},
+		comments:   map[string]plugin.CommentsPage{"post": {Comments: []plugin.CommentItem{root}}},
+	}
+	registerFakeTimelineTwitter(t, env.a, fake)
+	env.tt.SetSize(1280, 1400)
+	env.a.switchMode(pluginMode("twitter"))
+	p := env.a.activePlugin()
+	env.wait(t, "the timeline", func() bool { return env.tt.HasText("The post") })
+	env.a.pluginOpenCardFor(p, post)
+	env.wait(t, "the replies", func() bool { return env.tt.HasText("I agree with Tom") })
+	for _, want := range []string{"The quoted words", "31"} {
+		if !env.tt.HasText(want) {
+			t.Errorf("the reply does not show %q: %q", want, env.tt.Texts())
+		}
+	}
+	// tom answers the post and nasa the reply right above; only eve's has a
+	// line between the name and the words.
+	gap := func(name, text string) float32 {
+		n, ok1 := env.tt.Find(name)
+		w, ok2 := env.tt.Find(text)
+		if !ok1 || !ok2 {
+			t.Fatalf("no reply %q by %s: %q", text, name, env.tt.Texts())
+		}
+		return w.Y - n.Y
+	}
+	tom, nasa, eve := gap("tom", "Look at this"), gap("nasa", "Thanks Tom"), gap("eve", "I agree with Tom")
+	if max(tom, nasa)-min(tom, nasa) > 0.01 || eve < tom+12 { // where a row stands rounds its floats
+		t.Errorf("words stand %v, %v and %v below the names; want only the third to say whom it answers", tom, nasa, eve)
+	}
+}
+
+// #1631: beside the list, the post open has a 回到顶部 of its own, each button
+// scrolling its own side alone.
+func TestTimelinePostBackToTop1631(t *testing.T) {
+	t.Parallel()
+	env := newPluginTestEnv(t)
+	fake := &fakeTimelinePlugin{signedIn: true, cardsByKey: map[string][]plugin.CatalogCard{}}
+	for i := range 30 {
+		fake.cardsByKey["home:home"] = append(fake.cardsByKey["home:home"], plugin.CatalogCard{
+			ID: fmt.Sprintf("p%d", i), Description: fmt.Sprintf("第%d条", i) + strings.Repeat("很长的正文。", 600), ContentKind: plugin.ContentKindGallery, Actors: []string{"NASA"},
+		})
+	}
+	registerFakeTimelineTwitter(t, env.a, fake)
+	env.tt.SetSize(1280, 900)
+	env.a.switchMode(pluginMode("twitter"))
+	p := env.a.activePlugin()
+	env.wait(t, "timeline", func() bool { return p.wf.scroll.MaxY > 900 })
+	env.a.pluginOpenCardFor(p, fake.cardsByKey["home:home"][3])
+	env.wait(t, "post beside the list", func() bool { return p.tl.detailScroll.MaxY > 700 })
+	listRight := p.tl.wheel.feedBox.X + p.tl.wheel.feedBox.W
+
+	button := func(ofPost bool) (at ui.Rect, ok bool) {
+		for _, in := range env.tt.AccessAll() {
+			if in.Name == "回到顶部" && (in.Bounds.X > listRight) == ofPost {
+				return in.Bounds, true
+			}
+		}
+		return ui.Rect{}, false
+	}
+	scroll := func(list, post float32) {
+		p.wf.scroll.Y, p.tl.detailScroll.Y = list, post
+		settleDockFrames(env.tt)
+	}
+	press := func(ofPost bool) {
+		t.Helper()
+		at, ok := button(ofPost)
+		if !ok {
+			t.Fatalf("no 回到顶部 (the post's: %v)", ofPost)
+		}
+		env.tt.ClickAt(at.X+at.W/2, at.Y+at.H/2)
+		env.tt.Advance(time.Second)
+		settleDockFrames(env.tt)
+	}
+
+	scroll(600, 0)
+	if _, ok := button(true); ok {
+		t.Fatal("a post at its top offers 回到顶部")
+	}
+	scroll(600, 700)
+	shot(t, env.tt, "twitter-post-to-top.png")
+	press(true)
+	if p.tl.detailScroll.Y >= 1 || p.wf.scroll.Y != 600 || p.top().openPost() != "p3" {
+		t.Fatalf("the post's button: post at %v, list at %v, open %q", p.tl.detailScroll.Y, p.wf.scroll.Y, p.top().openPost())
+	}
+	if _, ok := button(true); ok {
+		t.Fatal("back at its top the post still offers 回到顶部")
+	}
+	scroll(600, 700)
+	press(false)
+	if p.wf.scroll.Y >= 1 || p.tl.detailScroll.Y != 700 || p.top().openPost() != "p3" {
+		t.Fatalf("the list's button: list at %v, post at %v, open %q", p.wf.scroll.Y, p.tl.detailScroll.Y, p.top().openPost())
+	}
+}
+
+// Beside a wide page's list a post opens without moving it: the next one takes
+// its place, the channel's own entry refreshes the list and leaves the post,
+// and closing it leaves the list where it was. A narrow page shows one at a time.
+func TestTimelinePostOpensBesideTheList(t *testing.T) {
+	t.Parallel()
+	env := newPluginTestEnv(t)
+	fake := &fakeTimelinePlugin{signedIn: true, cardsByKey: map[string][]plugin.CatalogCard{}}
+	for i := range 30 {
+		fake.cardsByKey["home:home"] = append(fake.cardsByKey["home:home"], plugin.CatalogCard{
+			ID: fmt.Sprintf("p%d", i), Description: fmt.Sprintf("第%d条正文", i), ContentKind: plugin.ContentKindGallery, Actors: []string{"NASA"},
+		})
+	}
+	registerFakeTimelineTwitter(t, env.a, fake)
+	env.tt.SetSize(1280, 900)
+	env.a.switchMode(pluginMode("twitter"))
+	p := env.a.activePlugin()
+	env.wait(t, "timeline", func() bool { return p.wf.scroll.MaxY > 900 })
+	p.wf.scroll.Y = 600
+	env.tt.Frame()
+	var shown []string
+	for i := range 30 {
+		text := fmt.Sprintf("第%d条正文", i)
+		if r, ok := env.tt.Find(text); ok && r.H > 0 && r.Y > 200 && r.Y < 700 {
+			shown = append(shown, text)
+		}
+	}
+	if len(shown) < 2 {
+		t.Fatalf("posts in view: %q", shown)
+	}
+	count := func(text string) (n int) {
+		for _, s := range env.tt.Texts() {
+			if s == text {
+				n++
+			}
+		}
+		return n
+	}
+	for _, text := range shown[:2] {
+		if err := env.tt.Click(text); err != nil {
+			t.Fatal(err)
+		}
+		env.wait(t, "post beside the list", func() bool { return count(text) == 2 })
+		if len(p.stack) != 1 || p.wf.scroll.Y != 600 {
+			t.Fatalf("opening %s: %d pages, list at %v", text, len(p.stack), p.wf.scroll.Y)
+		}
+	}
+	asked := func() int { fake.mu.Lock(); defer fake.mu.Unlock(); return len(fake.queries) }
+	before := asked()
+	if err := env.tt.Click("主页"); err != nil {
+		t.Fatal(err)
+	}
+	env.wait(t, "list refreshed", func() bool { return asked() > before && p.wf.scroll.Y == 0 })
+	if p.top().openPost() == "" {
+		t.Fatal("refreshing the list closed the post")
+	}
+	env.tt.SetSize(800, 900)
+	env.tt.Frame()
+	env.tt.Frame()
+	if env.tt.HasText("第0条正文") || !env.tt.HasText(shown[1]) {
+		t.Fatalf("a narrow page should show the post alone: %q", env.tt.Texts())
+	}
+	if err := env.tt.Click("返回"); err != nil {
+		t.Fatal(err)
+	}
+	env.wait(t, "the list again", func() bool { return len(p.stack) == 0 && env.tt.HasText("第0条正文") })
 }

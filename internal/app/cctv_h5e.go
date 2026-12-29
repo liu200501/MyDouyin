@@ -33,7 +33,8 @@ var cctvPageRules = sync.OnceValues(func() (*mygo.ContentRules, error) {
 	// CNTVModule for H5E slice decryption.
 	return mygo.CompileContentRules("mydouyin-cctv-h5e", `[
 		{"trigger":{"url-filter":".*","resource-type":["media"]},"action":{"type":"block"}},
-		{"trigger":{"url-filter":"\\.ts([?#]|$)"},"action":{"type":"block"}}
+		{"trigger":{"url-filter":"\\.ts$"},"action":{"type":"block"}},
+		{"trigger":{"url-filter":"\\.ts[?#]"},"action":{"type":"block"}}
 	]`)
 })
 
@@ -61,8 +62,9 @@ type mygoCCTVH5EView struct {
 	v *mygo.WebView
 }
 
-func (w mygoCCTVH5EView) Page() cctvH5EPage { return w.v.Page() }
-func (w mygoCCTVH5EView) Destroy()          { w.v.Destroy() }
+func (w mygoCCTVH5EView) Page() cctvH5EPage      { return w.v.Page() }
+func (w mygoCCTVH5EView) Destroy()               { w.v.Destroy() }
+func (w mygoCCTVH5EView) LoadURL(u string) error { return w.v.Page().LoadURL(u) }
 
 type cctvH5EState struct {
 	opMu sync.Mutex
@@ -104,7 +106,7 @@ func openCCTVH5EView(a *app) (cctvH5EView, error) {
 	if rules, err := cctvPageRules(); err == nil && rules != nil {
 		opts.ContentRules = []*mygo.ContentRules{rules}
 	}
-	v, err := a.win.NewWebView(mygo.WebViewOptions{
+	v, err := newWebView(a.win, mygo.WebViewOptions{
 		URL:  "https://tv.cctv.com/live/cctv13/",
 		Page: opts,
 	})

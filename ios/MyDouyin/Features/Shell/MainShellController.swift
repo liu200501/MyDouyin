@@ -19,7 +19,7 @@ enum AppTab: Int, CaseIterable, Sendable {
         switch self {
         case .discover: return "sparkles.rectangle.stack"
         case .search: return "magnifyingglass"
-        case .library: return "play.square.stack"
+        case .library: return compatSymbol("play.square.stack", fallback: "rectangle.stack.badge.play")
         case .settings: return "gearshape"
         }
     }
@@ -28,7 +28,7 @@ enum AppTab: Int, CaseIterable, Sendable {
         switch self {
         case .discover: return "sparkles.rectangle.stack.fill"
         case .search: return "magnifyingglass"
-        case .library: return "play.square.stack.fill"
+        case .library: return compatSymbol("play.square.stack.fill", fallback: "rectangle.stack.badge.play.fill")
         case .settings: return "gearshape.fill"
         }
     }
@@ -53,6 +53,9 @@ final class MainShellController: UIViewController {
     var showsSidebarRevealButton: Bool {
         isRegularLayout == true && isSidebarCollapsed
     }
+
+    /// The bottom tab bar is there, and with it 发现 (re-tapped, the mode deck) and 搜索.
+    var hasBottomTabBar: Bool { isRegularLayout == false }
 
     private var selectedTab: AppTab = .discover
     private var isRegularLayout: Bool?
@@ -162,7 +165,7 @@ final class MainShellController: UIViewController {
     override var keyCommands: [UIKeyCommand]? {
         var commands: [UIKeyCommand] = [
             makeKeyCommand(title: "短视频", input: "1", action: #selector(handleModeGroup1)),
-            makeKeyCommand(title: "红果短剧", input: "2", action: #selector(handleModeGroup2)),
+            makeKeyCommand(title: "红果", input: "2", action: #selector(handleModeGroup2)),
             makeKeyCommand(title: "视频社区", input: "3", action: #selector(handleModeGroup3)),
             makeKeyCommand(title: "影视剧集", input: "4", action: #selector(handleModeGroup4)),
             makeKeyCommand(title: "聚合直播", input: "5", action: #selector(handleModeGroup5)),
@@ -245,7 +248,7 @@ final class MainShellController: UIViewController {
             activeNavigationController.popToRootViewController(animated: true)
             if tab == .discover {
                 if wasAtRoot && triggerReselectAction {
-                    handleReselectDiscoverAtRoot()
+                    discoverBrowseController?.refreshActiveFeedAndScrollToTop()
                 } else {
                     discoverBrowseController?.syncWithStoreIfNeeded()
                 }
@@ -318,7 +321,7 @@ final class MainShellController: UIViewController {
             }
             root.navigationItem.leftBarButtonItems = items.isEmpty ? nil : items
         }
-        discoverBrowseController?.refreshSidebarRevealButton()
+        discoverBrowseController?.refreshShellButtons()
     }
 
     /// Switches the root shell chrome (compact Tab Bar / regular left sidebar / status bar)
@@ -946,6 +949,9 @@ final class MainShellController: UIViewController {
         unifiedBottomDock.onSelectTab = { [weak self] tab in
             self?.selectTab(tab)
         }
+        unifiedBottomDock.onHoldDiscover = { [weak self] in
+            self?.presentModeDeckFromHold()
+        }
         unifiedBottomDock.onTapAudio = { [weak self] in
             guard let self else { return }
             self.router.openAudioPlayer(from: self)
@@ -1227,29 +1233,21 @@ final class MainShellController: UIViewController {
         setSidebarCollapsed(false, animated: true)
     }
 
-    /// One-handed source switcher on compact iPhone: re-tapping the leftmost "发现" tab at root
-    /// opens the Mode Deck sheet without reaching the top-left corner (#1269). Regular iPad layout
-    /// already shows the mode groups in the sidebar and keeps scroll-to-top/refresh.
-    private func handleReselectDiscoverAtRoot() {
-        if isRegularLayout == false {
-            guard presentedViewController == nil else { return }
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            router.presentModeDeck(from: self)
-            return
-        }
-        discoverBrowseController?.scrollToTopOrRefreshActiveFeed()
-    }
-
-    /// One-handed platform switcher: long-press on the leftmost "发现" tab opens the Mode Deck sheet.
+    /// One-handed platform switcher: long-press on the leftmost "发现" tab opens the Mode Deck sheet. A tap
+    /// there while Discover shows reloads it from the top (#1755).
     @objc private func handleTabBarLongPress(_ gesture: UILongPressGestureRecognizer) {
         guard gesture.state == .began else { return }
-        guard presentedViewController == nil else { return }
         let tabBar = compactTabBarController.tabBar
         guard !tabBar.isHidden, tabBar.alpha > 0.1 else { return }
         let width = max(tabBar.bounds.width, 1)
         let location = gesture.location(in: tabBar)
         let tabCount = CGFloat(AppTab.allCases.count)
         guard location.x >= 0, location.x <= width / tabCount else { return }
+        presentModeDeckFromHold()
+    }
+
+    private func presentModeDeckFromHold() {
+        guard presentedViewController == nil else { return }
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         router.presentModeDeck(from: self)
     }
@@ -1291,7 +1289,7 @@ extension MainShellController: UITabBarControllerDelegate, UINavigationControlle
             unifiedBottomDock.updateSelection(tab: tab, accent: Theme.accent(for: store.activeMode))
             applyImmersiveChromeStyle()
             if reselectedDiscoverAtRoot {
-                handleReselectDiscoverAtRoot()
+                discoverBrowseController?.refreshActiveFeedAndScrollToTop()
             }
         }
     }

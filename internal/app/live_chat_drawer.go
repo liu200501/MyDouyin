@@ -83,9 +83,6 @@ func (a *app) liveChatDrawer(c *ui.Context, spec liveChatDrawerSpec) {
 	if key == "" {
 		key = "live-chat-drawer"
 	}
-	if a.liveHideGifts { // 屏蔽直播礼物消息 (#1137)
-		spec.Items = slices.DeleteFunc(slices.Clone(spec.Items), func(m liveChatItem) bool { return m.Kind == liveChatGift })
-	}
 	width := spec.Width
 	if width <= 0 {
 		width = 332
@@ -112,7 +109,7 @@ func (a *app) liveChatDrawer(c *ui.Context, spec liveChatDrawerSpec) {
 				closeLabel = "收起互动栏"
 			}
 			ui.Row(c.Key(key + "-head")).Height(44).PaddingX(14).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, tl(title)).FontSize(14).FontWeight(700).TextColor(pal.strong).SingleLine()
+				ui.Text(c, tl(title)).FontSize(14).FontWeight(boldWeight(700)).TextColor(pal.strong).SingleLine()
 				ui.Box(c).Size(6, 6).Radius(3).Background(dotColor)
 				ui.Text(c, tl(statusText)).FontSize(11.5).TextColor(pal.faint).SingleLine()
 				if spec.OnlineLabel != "" {
@@ -131,80 +128,89 @@ func (a *app) liveChatDrawer(c *ui.Context, spec liveChatDrawerSpec) {
 		}
 		ui.Box(c).Height(1).Background(pal.hairline)
 
-		if len(spec.Items) == 0 || spec.List == nil {
-			emptyOnline := spec.EmptyOnlineText
-			if emptyOnline == "" {
-				emptyOnline = "等待直播间实时弹幕…"
-			}
-			emptyConnecting := spec.EmptyConnectingText
-			if emptyConnecting == "" {
-				emptyConnecting = "正在连接直播弹幕服务器…"
-			}
-			ui.Column(c).Grow(1).Center().Padding(20).Children(func() {
-				ui.Text(c, tl(onOff(spec.Connected, emptyOnline, emptyConnecting))).FontSize(12.5).TextColor(pal.faint)
-			})
-		} else {
-			items := spec.Items
-			spec.List.FollowEnd = true
-			spec.List.KeepOffset = false
-			spec.List.Key = func(row int) any {
-				if row >= 0 && row < len(items) && items[row].Key != nil {
-					return items[row].Key
-				}
-				return row
-			}
-			ui.List(c.Key(key+"-list"), spec.List, len(items), func(row int) {
-				liveChatRow(c, items[row])
-			}).Grow(1)
-		}
+		a.liveChatBody(c, key, spec)
+	})
+}
 
-		canSend := spec.OnSend != nil && spec.Draft != nil && (spec.CanSend == nil || spec.CanSend())
-		switch {
-		case canSend:
-			placeholder := spec.Placeholder
-			if placeholder == "" {
-				placeholder = "发一条直播弹幕…"
+// liveChatBody is the drawer under its header: the lines, which follow the
+// newest, and the composer or the read-only hint.
+func (a *app) liveChatBody(c *ui.Context, key string, spec liveChatDrawerSpec) {
+	if a.liveHideGifts { // 屏蔽直播礼物消息 (#1137)
+		spec.Items = slices.DeleteFunc(slices.Clone(spec.Items), func(m liveChatItem) bool { return m.Kind == liveChatGift })
+	}
+	if len(spec.Items) == 0 || spec.List == nil {
+		emptyOnline := spec.EmptyOnlineText
+		if emptyOnline == "" {
+			emptyOnline = "等待直播间实时弹幕…"
+		}
+		emptyConnecting := spec.EmptyConnectingText
+		if emptyConnecting == "" {
+			emptyConnecting = "正在连接直播弹幕服务器…"
+		}
+		ui.Column(c).Grow(1).Center().Padding(20).Children(func() {
+			ui.Text(c, tl(onOff(spec.Connected, emptyOnline, emptyConnecting))).FontSize(12.5).TextColor(pal.faint)
+		})
+	} else {
+		items := spec.Items
+		spec.List.FollowEnd = true
+		spec.List.KeepOffset = false
+		spec.List.Key = func(row int) any {
+			if row >= 0 && row < len(items) && items[row].Key != nil {
+				return items[row].Key
 			}
-			ui.Box(c).Height(1).Background(pal.hairline)
-			ui.Row(c.Key(key+"-composer")).Padding(10, 12).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Row(c).Grow(1).MinWidth(0).Height(34).Radius(6).Clip().Background(pal.searchTint).Border(1, pal.searchBorder).AlignItems(ui.Center).Children(func() {
-					in := ui.TextInputBase(c.Key(key+"-input"), spec.Draft).Grow(1).MinWidth(0).
-						Padding(0, 8, 0, 10).Placeholder(tl(placeholder)).FontSize(12.5).Label(tl("直播弹幕输入框"))
-					if spec.Input != nil {
-						in.Bind(spec.Input)
-					}
-					if in.Submitted() {
-						spec.OnSend()
-					}
-				})
-				disabled := spec.Sending || strings.TrimSpace(*spec.Draft) == ""
-				sendBtn := ui.ButtonBase(c.Key(key + "-send")).Height(34).PaddingX(14).Radius(6).Center().
-					FocusRing(false).Disabled(disabled).Label(tl("发送"))
-				if disabled {
-					sendBtn.Background(pal.accent.Alpha(0.45))
-				} else {
-					sendBtn.Background(onOff(sendBtn.Hovered(), pal.accent.Alpha(0.88), pal.accent))
+			return row
+		}
+		ui.List(c.Key(key+"-list"), spec.List, len(items), func(row int) {
+			liveChatRow(c, items[row])
+		}).Grow(1)
+	}
+
+	canSend := spec.OnSend != nil && spec.Draft != nil && (spec.CanSend == nil || spec.CanSend())
+	switch {
+	case canSend:
+		placeholder := spec.Placeholder
+		if placeholder == "" {
+			placeholder = "发一条直播弹幕…"
+		}
+		ui.Box(c).Height(1).Background(pal.hairline)
+		ui.Row(c.Key(key+"-composer")).Padding(10, 12).Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Row(c).Grow(1).MinWidth(0).Height(34).Radius(6).Clip().Background(pal.searchTint).Border(1, pal.searchBorder).AlignItems(ui.Center).Children(func() {
+				in := ui.TextInputBase(c.Key(key+"-input"), spec.Draft).Grow(1).MinWidth(0).
+					Padding(0, 8, 0, 10).Placeholder(tl(placeholder)).FontSize(12.5).Label(tl("直播弹幕输入框"))
+				if spec.Input != nil {
+					in.Bind(spec.Input)
 				}
-				sendBtn.Children(func() {
-					ui.Text(c, tl(onOff(spec.Sending, "…", "发送"))).FontSize(12.5).FontWeight(600).TextColor(white).SingleLine()
-				})
-				if sendBtn.Clicked() {
+				if in.Submitted() {
 					spec.OnSend()
 				}
 			})
-		case spec.ReadOnlyHint != "":
-			ui.Box(c).Height(1).Background(pal.hairline)
-			ui.Row(c.Key(key + "-readonly")).Height(42).PaddingX(14).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, tl(spec.ReadOnlyHint)).FontSize(12).TextColor(pal.faint).SingleLine().Shrink(1).MinWidth(0)
-				if spec.ReadOnlyAction != nil {
-					ui.Spacer(c)
-					if ui.Button(c.Key(key+"-readonly-act"), tl(spec.ReadOnlyActionLabel)).Clicked() {
-						spec.ReadOnlyAction()
-					}
-				}
+			disabled := spec.Sending || strings.TrimSpace(*spec.Draft) == ""
+			sendBtn := ui.ButtonBase(c.Key(key + "-send")).Height(34).PaddingX(14).Radius(6).Center().
+				FocusRing(false).Disabled(disabled).Label(tl("发送"))
+			if disabled {
+				sendBtn.Background(pal.accent.Alpha(0.45))
+			} else {
+				sendBtn.Background(onOff(sendBtn.Hovered(), pal.accent.Alpha(0.88), pal.accent))
+			}
+			sendBtn.Children(func() {
+				ui.Text(c, tl(onOff(spec.Sending, "…", "发送"))).FontSize(12.5).FontWeight(boldWeight(600)).TextColor(white).SingleLine()
 			})
-		}
-	})
+			if sendBtn.Clicked() {
+				spec.OnSend()
+			}
+		})
+	case spec.ReadOnlyHint != "":
+		ui.Box(c).Height(1).Background(pal.hairline)
+		ui.Row(c.Key(key + "-readonly")).Height(42).PaddingX(14).Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, tl(spec.ReadOnlyHint)).FontSize(12).TextColor(pal.faint).SingleLine().Shrink(1).MinWidth(0)
+			if spec.ReadOnlyAction != nil {
+				ui.Spacer(c)
+				if ui.Button(c.Key(key+"-readonly-act"), tl(spec.ReadOnlyActionLabel)).Clicked() {
+					spec.ReadOnlyAction()
+				}
+			}
+		})
+	}
 }
 
 func liveChatRow(c *ui.Context, m liveChatItem) {
@@ -229,8 +235,8 @@ func liveChatRow(c *ui.Context, m liveChatItem) {
 			}
 			ui.Column(c).Padding(8, 10).Gap(3).Radius(8).Background(scColor.Alpha(0.18)).Border(1, scColor.Alpha(0.5)).Children(func() {
 				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, tl(m.User)).FontSize(12).FontWeight(700).TextColor(pal.strong).SingleLine().Grow(1)
-					ui.Text(c, tl(tag)).FontSize(11).FontWeight(700).TextColor(scColor).SingleLine()
+					ui.Text(c, tl(m.User)).FontSize(12).FontWeight(boldWeight(700)).TextColor(pal.strong).SingleLine().Grow(1)
+					ui.Text(c, tl(tag)).FontSize(11).FontWeight(boldWeight(700)).TextColor(scColor).SingleLine()
 				})
 				ui.Text(c, tl(body)).FontSize(12.5).TextColor(pal.text).MaxLines(4)
 			})
@@ -240,7 +246,7 @@ func liveChatRow(c *ui.Context, m liveChatItem) {
 				notice = fmt.Sprintf("%s 投喂了 %s ×%d", m.User, m.GiftName, max(1, m.GiftNum))
 			}
 			ui.Row(c).Padding(5, 8).Radius(6).Background(pal.accent.Alpha(0.12)).Children(func() {
-				ui.Text(c, tl(notice)).FontSize(12).FontWeight(600).TextColor(pal.accent).MaxLines(2)
+				ui.Text(c, tl(notice)).FontSize(12).FontWeight(boldWeight(600)).TextColor(pal.accent).MaxLines(2)
 			})
 		case liveChatNotice:
 			ui.Text(c, tl(strings.TrimSpace(m.User+" "+body))).FontSize(11.5).TextColor(pal.faint).MaxLines(2)
@@ -264,7 +270,7 @@ func liveChatRow(c *ui.Context, m liveChatItem) {
 					ui.Span{
 						Text:       badgeTxt,
 						Size:       11,
-						Weight:     700,
+						Weight:     boldWeight(700),
 						Color:      bc,
 						Background: bc.Alpha(0.16),
 						Radius:     4,
@@ -280,7 +286,7 @@ func liveChatRow(c *ui.Context, m liveChatItem) {
 				userTxt := tl(m.User + "：")
 				spans = append(spans, ui.Span{
 					Text:   userTxt,
-					Weight: onOff(userColor != 0, 600, 500),
+					Weight: boldWeight(onOff(userColor != 0, 600, 500)),
 					Color:  liveChatRGB(userColor, pal.text),
 				})
 				label.WriteString(userTxt)

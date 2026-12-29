@@ -23,11 +23,14 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"douyin/internal/comic"
 	"douyin/internal/companion"
+	"douyin/internal/davsync"
 	"douyin/internal/dy"
 	"douyin/internal/fq"
 	"douyin/internal/fq/tts"
-	"douyin/internal/hub"
+	"douyin/internal/plugin"
+	"douyin/internal/securestore"
 	"douyin/internal/tiktok"
 	"douyin/internal/tvbox"
 )
@@ -286,11 +289,9 @@ func (a *app) onCompanionClientStatus(client *companion.Client, runCtx context.C
 		if p, err := client.Ping(ctx); err == nil {
 			caps = append([]string(nil), p.Capabilities...)
 		}
-		var merged []hub.Item
+		var merged companion.HistorySync
 		if a.hub != nil {
-			if items, err := client.SyncHistory(ctx, a.hub.Recent(0)); err == nil {
-				merged = items
-			}
+			merged, _ = client.SyncHistory(ctx, companion.HistoryOf(a.hub))
 		}
 		a.post(func() {
 			if a.comp.cli.client != client {
@@ -304,9 +305,7 @@ func (a *app) onCompanionClientStatus(client *companion.Client, runCtx context.C
 				a.comp.cli.caps = caps
 				a.updatePCCompanionSnapshotCaps(targetID, caps)
 			}
-			if len(merged) > 0 {
-				a.mergeCompanionHubHistory(merged)
-			}
+			a.mergeCompanionHubHistory(merged)
 			a.tvSyncCompanionEngine()
 		})
 	}()
@@ -330,7 +329,7 @@ func (a *app) companionClientHistoryChanged() {
 	a.comp.cli.histTimer = time.AfterFunc(companionClientHistoryDelay, func() {
 		ctx, cancel := context.WithTimeout(context.Background(), companionClientHistTimeout)
 		defer cancel()
-		merged, err := client.SyncHistory(ctx, a.hub.Recent(0))
+		merged, err := client.SyncHistory(ctx, companion.HistoryOf(a.hub))
 		if err != nil {
 			return
 		}
@@ -343,19 +342,14 @@ func (a *app) companionClientHistoryChanged() {
 	})
 }
 
-func (a *app) mergeCompanionHubHistory(merged []hub.Item) int {
+func (a *app) mergeCompanionHubHistory(merged companion.HistorySync) int {
 	if a.hub == nil {
 		return 0
 	}
-	items := slices.DeleteFunc(append([]hub.Item(nil), merged...), func(it hub.Item) bool {
-		return it.WatchedAt.IsZero()
-	})
-	if len(items) > 0 {
-		a.hub.RecordBatch(items)
-		a.hubRev++
-		a.hgTakeSyncedHistory()
-	}
-	return len(merged)
+	merged.MergeInto(a.hub)
+	a.hubRev++
+	a.hgTakeSyncedHistory()
+	return len(merged.Items)
 }
 
 // parsePCCompanionAddr parses a companion host with an optional ":port".
@@ -462,10 +456,7 @@ func (a *app) companionClientStartPair() {
 	if probe == nil {
 		probe = companion.ProbeHost
 	}
-	var localHist []hub.Item
-	if a.hub != nil {
-		localHist = a.hub.Recent(0)
-	}
+	localHist := companion.HistoryOf(a.hub)
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), companionClientSyncTimeout)
 		defer cancel()
@@ -526,11 +517,11 @@ type fetchedCompanionBundle struct {
 	peer    companion.Peer
 	exp     companion.Export
 	caps    []string
-	history []hub.Item
+	history companion.HistorySync
 }
 
-func fetchCompanionBundle(ctx context.Context, client *companion.Client, peer companion.Peer, localHist []hub.Item) (fetchedCompanionBundle, error) {
-	exp, err := client.Export(ctx, companion.PartConfig, companion.PartSessions)
+func fetchCompanionBundle(ctx context.Context, client *companion.Client, peer companion.Peer, localHist companion.HistorySync) (fetchedCompanionBundle, error) {
+	exp, err := client.Export(ctx, companion.PartConfig, companion.PartSessions, companion.PartComic)
 	if err != nil {
 		return fetchedCompanionBundle{}, err
 	}
@@ -541,10 +532,7 @@ func fetchCompanionBundle(ctx context.Context, client *companion.Client, peer co
 	if p, perr := client.Ping(ctx); perr == nil {
 		caps = append([]string(nil), p.Capabilities...)
 	}
-	var merged []hub.Item
-	if items, herr := client.SyncHistory(ctx, localHist); herr == nil {
-		merged = items
-	}
+	merged, _ := client.SyncHistory(ctx, localHist) // what of it failed waits for the next sync
 	return fetchedCompanionBundle{
 		peer:    peer,
 		exp:     exp,
@@ -563,10 +551,7 @@ func (a *app) companionClientSyncOnce(ctx context.Context) (companionClientSyncR
 	if !paired {
 		return companionClientSyncResult{}, companion.ErrNotPaired
 	}
-	var localHist []hub.Item
-	if a.hub != nil {
-		localHist = a.hub.Recent(0)
-	}
+	localHist := companion.HistoryOf(a.hub)
 	fetched, err := fetchCompanionBundle(ctx, client, peer, localHist)
 	if err != nil {
 		a.comp.cli.lastErr = err.Error()
@@ -596,10 +581,7 @@ func (a *app) companionClientSyncNow() {
 	a.comp.cli.lastErr = ""
 	a.comp.cli.syncSeq++
 	seq := a.comp.cli.syncSeq
-	var localHist []hub.Item
-	if a.hub != nil {
-		localHist = a.hub.Recent(0)
-	}
+	localHist := companion.HistoryOf(a.hub)
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), companionClientSyncTimeout)
 		defer cancel()
@@ -698,10 +680,7 @@ func (a *app) companionClientActivate(peerID string) (companionClientActivateRes
 	if runCtx == nil {
 		runCtx = context.Background()
 	}
-	var localHist []hub.Item
-	if a.hub != nil {
-		localHist = a.hub.Recent(0)
-	}
+	localHist := companion.HistoryOf(a.hub)
 	go func() {
 		ctx, cancel := context.WithTimeout(runCtx, companionClientSwitchTimeout)
 		defer cancel()
@@ -771,7 +750,7 @@ func (a *app) companionSelfPeerID() string {
 	if dir == "" {
 		return ""
 	}
-	raw, err := os.ReadFile(filepath.Join(dir, "companion.json"))
+	raw, err := securestore.ReadFile(filepath.Join(dir, "companion.json"))
 	if err != nil {
 		return ""
 	}
@@ -903,7 +882,7 @@ func (a *app) loadPCAppliedManifest() pcAppliedCompanionManifest {
 	if p == "" {
 		return pcAppliedCompanionManifest{}
 	}
-	raw, err := os.ReadFile(p)
+	raw, err := securestore.ReadFile(p)
 	if err != nil {
 		return pcAppliedCompanionManifest{}
 	}
@@ -931,7 +910,7 @@ func (a *app) loadPCCompanionSnapshot(peerID string) (pcCompanionSnapshot, bool)
 	if p == "" {
 		return pcCompanionSnapshot{}, false
 	}
-	raw, err := os.ReadFile(p)
+	raw, err := securestore.ReadFile(p)
 	if err != nil {
 		return pcCompanionSnapshot{}, false
 	}
@@ -1011,7 +990,7 @@ func isPCAdditiveOrSettingsPath(rel string) bool {
 		companionTVBoxStatePath:
 		return true
 	}
-	return false
+	return davsync.IsAccountList(rel) || companion.IsPluginAuthOrStatePath(rel) || comic.IsSyncPath(rel)
 }
 
 func parsePCRemoteSettings(raw []byte) (pcCompanionSettings, error) {
@@ -1127,13 +1106,13 @@ func classifyPCTouchedPath(rel string, tm *pcTouchedModes) {
 		tm.hg = true
 	case strings.HasPrefix(rel, "Douyin/ximalaya"), rel == "Douyin/ximalaya-session.json":
 		tm.xm = true
-	case rel == "Douyin/huya-cookies.json", rel == "Douyin/douyu-cookies.json":
+	case rel == "Douyin/huya-cookies.json", rel == "Douyin/douyu-cookies.json", rel == "Douyin/twitch-cookies.json", rel == "Douyin/soop-cookies.json":
 		tm.live = true
 	case strings.HasPrefix(rel, "Douyin/tvbox/"):
 		tm.tv = true
 	case strings.HasPrefix(rel, "Douyin/plugins/"):
 		tm.plugins = true
-	case strings.HasPrefix(rel, "Douyin/") && (strings.HasSuffix(rel, "-session.json") || strings.HasSuffix(rel, "-history.json")):
+	case companion.IsPluginAuthOrStatePath(rel), comic.IsSyncPath(rel):
 		tm.plugins = true
 	}
 }
@@ -1193,6 +1172,16 @@ func (a *app) importPCCompanionFilesWithCleanup(files []companion.File, ds pcCom
 		}
 		a.plugins = nil
 	}
+	if touched.plugins && a.pluginReg != nil {
+		// Its open plugins would go on with the settings and keys they read
+		// before, and save them over the synced ones.
+		_ = a.pluginReg.Close()
+	}
+
+	valid = davsync.MergeAccountLists(valid, func(rel string) []byte {
+		b, _ := securestore.ReadFile(filepath.Join(profileDir, filepath.FromSlash(strings.TrimPrefix(rel, "Douyin/"))))
+		return b
+	})
 
 	// Clean stale managed files removed when switching companions.
 	for _, rel := range staleManaged {
@@ -1281,6 +1270,12 @@ func (a *app) importPCCompanionFilesWithCleanup(files []companion.File, ds pcCom
 					log.Printf("companion-client: reload douyin cookies: %v", err)
 				} else {
 					a.signedIn = a.c.SignedIn()
+					if cs := a.c.CurrentCookies(); dy.LoggedIn(cs) {
+						if err := dyPasteWriteWebCookiesFn(a, a.accounts.Current, dyToMygoCookies(cs)); err != nil {
+							log.Printf("companion-client: douyin login not in the page (%T)", err)
+						}
+						a.web.destroy() // the page open is the login's before
+					}
 				}
 			}
 			managed = append(managed, rel)
@@ -1295,10 +1290,36 @@ func (a *app) importPCCompanionFilesWithCleanup(files []companion.File, ds pcCom
 		default:
 			if rest, ok := strings.CutPrefix(rel, "Douyin/"); ok {
 				dest := filepath.Join(profileDir, filepath.FromSlash(rest))
+				if comic.IsSyncPath(rel) {
+					if err := comic.MergeSyncFile(profileDir, f); err != nil {
+						return n, managed, setProxy, setTTS, err
+					}
+					n++
+					continue
+				}
+				if done, err := mergePulledPluginFile(rel, dest, f.Data); err != nil { // one bad file does not stop the rest
+					log.Printf("companion-client: merge %s: %v", rel, err)
+					continue
+				} else if done {
+					n++
+					continue
+				}
+				if pluginID, ok := companion.PluginSessionIDFromPath(rel); ok {
+					if !companion.InspectPluginSession(pluginID, f.Data).LoggedIn {
+						continue
+					}
+					if err := writeCompanionFileAtomic(dest, f.Data); err != nil {
+						return n, managed, setProxy, setTTS, err
+					}
+					n++
+					continue
+				}
 				if err := writeCompanionFileAtomic(dest, f.Data); err != nil {
 					return n, managed, setProxy, setTTS, err
 				}
-				managed = append(managed, rel)
+				if !isPCAdditiveOrSettingsPath(rel) {
+					managed = append(managed, rel)
+				}
 				n++
 			}
 		}
@@ -1320,6 +1341,21 @@ func (a *app) importPCCompanionFilesWithCleanup(files []companion.File, ds pcCom
 	}
 	a.tvSyncCompanionEngine()
 	return n, managed, setProxy, setTTS, nil
+}
+
+// mergePulledPluginFile joins the companion's copy of a plugin's settings,
+// keys or history to this computer's at dest. The companion's wins where both
+// have an item. It reports whether rel is such a file.
+func mergePulledPluginFile(rel, dest string, in []byte) (bool, error) {
+	if companion.IsPluginAuthOrStatePath(rel) && strings.HasSuffix(rel, "-history.json") {
+		return true, plugin.MergeHistoryFile(dest, in)
+	}
+	kept, _ := securestore.ReadFile(dest)
+	out, ok, err := companion.MergePluginState(rel, kept, in)
+	if !ok || err != nil {
+		return ok, err
+	}
+	return true, writeCompanionFileAtomic(dest, out)
 }
 
 func (a *app) applyPCRemoteSettings(ds pcCompanionSettings, clearManagedProxy, clearManagedTTS bool) (bool, bool, error) {
@@ -1527,7 +1563,7 @@ func writePCSyncedTVBoxState(dest string, raw []byte) error {
 	if err := json.Unmarshal(raw, &incoming); err != nil {
 		return writeCompanionFileAtomic(dest, raw)
 	}
-	if existingRaw, err := os.ReadFile(dest); err == nil {
+	if existingRaw, err := securestore.ReadFile(dest); err == nil {
 		var existing tvbox.State
 		if json.Unmarshal(existingRaw, &existing) == nil {
 			incoming.CompanionDir = existing.CompanionDir
@@ -1544,22 +1580,7 @@ func writePCSyncedTVBoxState(dest string, raw []byte) error {
 }
 
 func writeCompanionFileAtomic(dest string, data []byte) error {
-	if err := os.MkdirAll(filepath.Dir(dest), 0o700); err != nil {
-		return err
-	}
-	tmp := dest + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		return err
-	}
-	if err := os.Chmod(tmp, 0o600); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	if err := os.Rename(tmp, dest); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	return nil
+	return securestore.WriteFile(dest, data)
 }
 
 // --- Settings UI (Client Mode) ---
@@ -1609,6 +1630,18 @@ func (a *app) companionClientRows(c *ui.Context, row func(label, note string, co
 				}
 			})
 		})
+		if slices.Contains(a.comp.cli.caps, companion.CapImport) {
+			row("推送到 NAS 伴侣", "把这台电脑的插件、插件设置、漫源、平台登录、订阅与共享设置合并到伴侣，相同的项目以这台电脑为准，不删除伴侣上已有的。双向同步会再把合并结果取回来", func() {
+				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+					if ui.Button(c.Key("companion-client-push"), tl("推送到伴侣")).Disabled(a.comp.cli.syncing).Clicked() {
+						a.companionClientPush(false)
+					}
+					if ui.Button(c.Key("companion-client-both"), tl("双向同步")).Disabled(a.comp.cli.syncing).Clicked() {
+						a.companionClientPush(true)
+					}
+				})
+			})
+		}
 	} else {
 		row("未连接外部伴侣", "从下方局域网发现选择，或手动输入伴侣地址与 6 位配对码", nil)
 	}

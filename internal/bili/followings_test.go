@@ -45,7 +45,7 @@ func TestFollowingsPaginationAndParsing(t *testing.T) {
 	c.SetSession(Session{SESSDATA: "s", BiliJCT: "j", DedeUserID: "77", Account: Account{MID: 77}})
 	ctx := context.Background()
 
-	page, err := c.Followings(ctx, 1, 2, "desc")
+	page, err := c.FollowingList(ctx, 1, 2, "desc")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,7 +69,7 @@ func TestFollowingsPaginationAndParsing(t *testing.T) {
 		t.Fatalf("followings asked %v", q1)
 	}
 
-	second, err := c.Followings(ctx, 2, 2, "asc")
+	second, err := c.FollowingList(ctx, 2, 2, "asc")
 	if err != nil || len(second.Items) != 0 || second.HasMore || second.Total != 2 {
 		t.Fatalf("second page: %+v, %v", second, err)
 	}
@@ -84,7 +84,7 @@ func TestFollowingsPaginationAndParsing(t *testing.T) {
 func TestFollowingsNeedsLogin(t *testing.T) {
 	t.Parallel()
 	c := New(Config{})
-	if _, err := c.Followings(context.Background(), 1, 20, "desc"); err == nil || !strings.Contains(err.Error(), "登录") {
+	if _, err := c.FollowingList(context.Background(), 1, 20, "desc"); err == nil || !strings.Contains(err.Error(), "登录") {
 		t.Fatalf("Followings without a session: %v", err)
 	}
 }
@@ -107,7 +107,7 @@ func TestFollowingsHasMoreWithoutTotal(t *testing.T) {
 	defer srv.Close()
 	c := New(Config{BaseURL: srv.URL, HTTPClient: srv.Client()})
 	c.SetSession(Session{SESSDATA: "s", BiliJCT: "j", DedeUserID: "77", Account: Account{MID: 77}})
-	page, err := c.Followings(context.Background(), 1, 2, "desc")
+	page, err := c.FollowingList(context.Background(), 1, 2, "desc")
 	if err != nil || len(page.Items) != 2 || !page.HasMore {
 		t.Fatalf("full page without total: %+v, %v", page, err)
 	}

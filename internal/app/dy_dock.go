@@ -8,19 +8,22 @@ import (
 )
 
 const (
-	dyDockHist       = "hist"
-	dyDockDownloads  = "downloads"
-	dyDockHome       = "home"
-	dyDockPicks      = "picks"
-	dyDockFeed       = "feed"
-	dyDockFollow     = "follow"
-	dyDockFriends    = "friends"
-	dyDockLive       = "live"
-	dyDockDrama      = "drama"
-	dyDockLikes      = "likes"
-	dyDockSaves      = "saves"
+	dyDockHist      = "hist"
+	dyDockLocalFav  = "local-fav"
+	dyDockDownloads = "downloads"
+	dyDockHome      = "home"
+	dyDockPicks     = "picks"
+	dyDockFeed      = "feed"
+	dyDockApp       = "app"
+	dyDockNearby    = "nearby"
+	dyDockFollow    = "follow"
+	dyDockFriends   = "friends"
+	dyDockLive      = "live"
+	dyDockDrama     = "drama"
+	dyDockLikes     = "likes"
+	dyDockSaves     = "saves"
 	dyDockRecommends = "recommends"
-	dyDockLocal      = "local"
+	dyDockLocal     = "local"
 )
 
 type dyDockGroup int
@@ -34,6 +37,11 @@ const (
 	dyDockGroupLocal
 )
 
+const (
+	dyDockResetNote   = "恢复抖音左侧栏默认顺序与显示状态，至少保留一个页面入口"
+	biliDockResetNote = "恢复 B 站侧栏的默认顺序并显示所有入口"
+)
+
 type dockSpec struct {
 	id     string
 	label  string
@@ -41,15 +49,18 @@ type dockSpec struct {
 	icon   *ui.SVG
 	group  dyDockGroup
 	isPage bool
-	root   biliRootKind
+	root   int // the mode's own root kind
 }
 
 var dyDockCatalog = newDockCatalog([]dockSpec{
 	{id: dyDockHist, label: "历史", note: "观看历史记录浮窗", icon: iconHistory, group: dyDockGroupUtil},
+	{id: dyDockLocalFav, label: "本地收藏", note: "点星标保存在本机的内容，无需登录", icon: iconStar, group: dyDockGroupUtil},
 	{id: dyDockDownloads, label: "下载列表", note: "离线缓存与下载队列", icon: iconDownload, group: dyDockGroupUtil},
 	{id: dyDockHome, label: "引力场", note: "围绕搜索框的视频封面星环", icon: iconOrbit, group: dyDockGroupExplore, isPage: true},
 	{id: dyDockPicks, label: "精选", note: "分类精选视频网格", icon: iconCompass, group: dyDockGroupExplore, isPage: true},
 	{id: dyDockFeed, label: "推荐", note: "个性化推荐视频流", icon: iconSpark, group: dyDockGroupExplore, isPage: true},
+	{id: dyDockApp, label: "App 推荐", note: "抖音 App 端个性化推荐，视频与图文混排", icon: iconAppFeed, group: dyDockGroupExplore, isPage: true},
+	{id: dyDockNearby, label: "同城", note: "当地的抖音作品，默认按网络定位城市，可切换", icon: iconLocationPin, group: dyDockGroupExplore, isPage: true},
 	{id: dyDockFollow, label: "关注", note: "已关注账号的最新动态", icon: iconFollow, group: dyDockGroupSocial, isPage: true},
 	{id: dyDockFriends, label: "朋友", note: "朋友分享与互动视频", icon: iconFriends, group: dyDockGroupSocial, isPage: true},
 	{id: dyDockLive, label: "直播", note: "正在直播的关注与热门直播间", icon: iconLive, group: dyDockGroupMedia, isPage: true},
@@ -204,7 +215,9 @@ func (l *dockLayout) reset() {
 
 func (l dockLayout) names() (order, hidden []string) {
 	ord := l.ordered()
-	if !slices.Equal(ord, l.defaults().order) {
+	// 历史 hidden with 本地收藏 shown is saved with the order, which names
+	// 本地收藏: parse takes a file that does not for one from before #1512.
+	if !slices.Equal(ord, l.defaults().order) || l.hidden[dyDockHist] && !l.hidden[dyDockLocalFav] {
 		order = ord
 	}
 	for _, id := range ord {
@@ -236,9 +249,14 @@ func (c *dockCatalog) parse(order, hidden []string) dockLayout {
 		}
 	}
 	for _, id := range c.order {
-		if !seen[id] {
-			l.order = append(l.order, id)
+		if seen[id] {
+			continue
 		}
+		if i := slices.Index(l.order, dyDockHist); id == dyDockLocalFav && i >= 0 {
+			l.order = slices.Insert(l.order, i+1, id) // where it was drawn before it had a place of its own (#1512)
+			continue
+		}
+		l.order = append(l.order, id)
 	}
 	if slices.Equal(l.order, c.order) {
 		l.order = nil
@@ -251,6 +269,9 @@ func (c *dockCatalog) parse(order, hidden []string) dockLayout {
 			}
 			l.hidden[id] = true
 		}
+	}
+	if l.hidden[dyDockHist] && !seen[dyDockLocalFav] {
+		l.hidden[dyDockLocalFav] = true // 历史 took 本地收藏 along when hidden, before #1512
 	}
 	if len(l.hidden) > 0 {
 		pages := l.effectivePages(nil)
@@ -279,6 +300,10 @@ func (a *app) dyDockPage(id string) *page {
 		return a.picks
 	case dyDockFeed:
 		return a.feed
+	case dyDockApp:
+		return a.appFeed
+	case dyDockNearby:
+		return a.nearby
 	case dyDockFollow:
 		return a.follow
 	case dyDockFriends:
@@ -296,7 +321,7 @@ func (a *app) dyDockPage(id string) *page {
 
 func (a *app) dyDockEntryAvailable(id string) bool {
 	switch id {
-	case dyDockHist, dyDockDownloads:
+	case dyDockHist, dyDockLocalFav, dyDockDownloads:
 		return true
 	case dyDockLikes, dyDockSaves, dyDockRecommends:
 		// Visible signed out for discovery and signed in once mine tabs exist;
@@ -342,6 +367,10 @@ func (a *app) openDyMineFromDock(tab, signedOutToast string) {
 		a.toast = "正在载入账号数据，请稍候"
 		return
 	}
+	if tab == "收藏" && len(a.dyMusicState().local) > 0 {
+		a.openLocalMusic()
+		return
+	}
 	a.toast = signedOutToast
 	if a.openLoginFn != nil {
 		a.openLoginFn()
@@ -374,6 +403,9 @@ func (a *app) dyDockRenderItems() (items []dyDockRenderItem, divs int) {
 		case dyDockHist:
 			it.active = a.hubUI.open && a.hubUI.mode != hubPanelBookmarks
 			it.onClick = a.openHubHistory
+		case dyDockLocalFav:
+			it.active = a.hubUI.open && a.hubUI.mode == hubPanelBookmarks
+			it.onClick = a.openHubBookmarks
 		case dyDockDownloads:
 			it.active = a.dl.open
 			it.onClick = func() { a.dl.open = true }
@@ -427,11 +459,7 @@ func (a *app) renderDouyinDock(c *ui.Context, h float32) {
 		return
 	}
 	items, divs := a.dyDockRenderItems()
-	rows := len(items)
-	if hubHasDockID(items, dyDockHist) {
-		rows++
-	}
-	dock, look := a.dockFrame(c, "dock", h, rows, divs)
+	dock, look := a.dockFrame(c, "dock", h, len(items), divs)
 	dock.Children(func() {
 		for i, it := range items {
 			if i > 0 && items[i-1].spec.group != it.spec.group {
@@ -439,11 +467,6 @@ func (a *app) renderDouyinDock(c *ui.Context, h float32) {
 			}
 			if dockRow(c, "dock:"+it.spec.id, it.spec.icon, it.spec.label, it.active, pal.strong, look, "") && it.onClick != nil {
 				it.onClick()
-			}
-			if it.spec.id == dyDockHist {
-				if dockRow(c, "dock:local-fav", iconStar, "本地收藏", a.hubUI.open && a.hubUI.mode == hubPanelBookmarks, pal.strong, look, "") {
-					a.openHubBookmarks()
-				}
 			}
 		}
 	})
@@ -466,41 +489,43 @@ func dockMoveButton(c *ui.Context, key string, icon *ui.SVG, label string, disab
 }
 
 func (a *app) dyDockSettings(c *ui.Context, s *settingsUI) {
-	a.dyDock.settings(c, s, "dy-dock", "抖音侧栏", "恢复抖音左侧栏默认顺序与显示状态，至少保留一个页面入口", a.dyDockAvailablePages(), a.leaveHiddenDockPage)
+	a.dyDock.settings(c, s, "dy-dock", "抖音侧栏", dyDockResetNote, a.dyDockAvailablePages(), a.leaveHiddenDockPage)
 }
 
 func (l *dockLayout) settings(c *ui.Context, s *settingsUI, key, title, note string, availPages []string, leaveHidden func(string)) {
-	s.group(title, func() {
-		ord := l.ordered()
-		lastPageShown := l.visiblePageCount(availPages) <= 1
-		for i, id := range ord {
-			sp := l.defaults().byID[id]
-			s.row(sp.label, sp.note, func() {
-				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-					if dockMoveButton(c, key+"-up:"+id, iconChevronUp, sp.label+" 上移", i == 0) {
-						l.move(id, -1)
+	s.group(title, func() { l.rows(c, s, key, note, availPages, leaveHidden) })
+}
+
+func (l *dockLayout) rows(c *ui.Context, s *settingsUI, key, note string, availPages []string, leaveHidden func(string)) {
+	ord := l.ordered()
+	lastPageShown := l.visiblePageCount(availPages) <= 1
+	for i, id := range ord {
+		sp := l.defaults().byID[id]
+		s.row(sp.label, sp.note, func() {
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				if dockMoveButton(c, key+"-up:"+id, iconChevronUp, sp.label+" 上移", i == 0) {
+					l.move(id, -1)
+				}
+				if dockMoveButton(c, key+"-down:"+id, iconChevronDown, sp.label+" 下移", i == len(ord)-1) {
+					l.move(id, 1)
+				}
+				shown := !l.isHidden(id, availPages)
+				disabled := shown && sp.isPage && lastPageShown && (availPages == nil || slices.Contains(availPages, id))
+				sw := ui.Switch(c.Key(key+"-shown:"+id), &shown).Label(tl("显示 " + sp.label)).Disabled(disabled)
+				if sw.Changed() {
+					l.hide(id, !shown, availPages)
+					if !shown {
+						leaveHidden(id)
 					}
-					if dockMoveButton(c, key+"-down:"+id, iconChevronDown, sp.label+" 下移", i == len(ord)-1) {
-						l.move(id, 1)
-					}
-					shown := !l.isHidden(id, availPages)
-					disabled := shown && sp.isPage && lastPageShown && (availPages == nil || slices.Contains(availPages, id))
-					sw := ui.Switch(c.Key(key+"-shown:"+id), &shown).Label(tl("显示 " + sp.label)).Disabled(disabled)
-					if sw.Changed() {
-						l.hide(id, !shown, availPages)
-						if !shown {
-							leaveHidden(id)
-						}
-					}
-				})
-			})
-		}
-		if order, hidden := l.names(); order != nil || hidden != nil {
-			s.row("重置侧栏", note, func() {
-				if ui.Button(c.Key(key+"-reset"), tl("恢复默认")).Clicked() {
-					l.reset()
 				}
 			})
-		}
-	})
+		})
+	}
+	if order, hidden := l.names(); order != nil || hidden != nil {
+		s.row("重置侧栏", note, func() {
+			if ui.Button(c.Key(key+"-reset"), tl("恢复默认")).Clicked() {
+				l.reset()
+			}
+		})
+	}
 }

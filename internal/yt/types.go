@@ -38,6 +38,11 @@ type Config struct {
 	// SponsorBlockURL is the SponsorBlock server SkipSegments asks, ""
 	// for DefaultSponsorBlockURL.
 	SponsorBlockURL string
+	// PureWeb uses browser-cookie sign-in on WEB for browsing and account
+	// actions, plays through MWEB's preroll-free playback context (falling
+	// back to WEB), and never routes requests or playback to TVHTML5 or TV
+	// OAuth. Sign-in requires web cookies, not the TV device token.
+	PureWeb bool
 }
 
 // TopicChannel defines a built-in YouTube topic channel that works reliably
@@ -125,6 +130,7 @@ type Format struct {
 	AudioIsAutoDubbed bool
 	IsHDR             bool
 	IsDRC             bool
+	IsVoiceBoost      bool // its voices made louder, as xtags vb=1 says
 	IsVideo           bool
 	IsAudio           bool
 	URL               string
@@ -208,18 +214,24 @@ type WatchSession struct {
 	HLSManifestURL  string
 	TVClient        bool // the stream is the TV client's, as the TV login gets it: SABR client 7, no poToken
 	SignedIn        bool // the answer is the web sign-in's
-	Formats         []Format
-	Subtitles       []SubtitleTrack
-	ClientVersion   string
-	PlayerJSURL     string
-	VisitorData     string
-	YTCfgRaw        string
-	BgChallenge     *BotGuardChallenge
-	IsLive          bool
-	PlayabilityErr  string
-	NeedSignIn      bool               // YouTube wants a sign-in and no web sign-in got past it
-	Loudness        media.LoudnessMeta // the track's integrated loudness from playerConfig.audioConfig
-	Frames          *media.Frames      // the seek preview's frames (storyboards), if the player gave them
+	// SABRClientID overrides SABRClient's default when non-zero (e.g. 2 for
+	// MWEB streams). StreamUA and StreamOrigin, when set, give the matching
+	// media request headers for a non-desktop client.
+	SABRClientID   int
+	StreamUA       string
+	StreamOrigin   string
+	Formats        []Format
+	Subtitles      []SubtitleTrack
+	ClientVersion  string
+	PlayerJSURL    string
+	VisitorData    string
+	YTCfgRaw       string
+	BgChallenge    *BotGuardChallenge
+	IsLive         bool
+	PlayabilityErr string
+	NeedSignIn     bool               // YouTube wants a sign-in and no web sign-in got past it
+	Loudness       media.LoudnessMeta // the track's integrated loudness from playerConfig.audioConfig
+	Frames         *media.Frames      // the seek preview's frames (storyboards), if the player gave them
 
 	preroll bool      // YouTube will hold the video back for an ad
 	fetched time.Time // when an account's answer came, see Renew
@@ -227,6 +239,9 @@ type WatchSession struct {
 
 // SABRClient is the client s's stream was given to, as SABR numbers them.
 func (s *WatchSession) SABRClient() int {
+	if s.SABRClientID > 0 {
+		return s.SABRClientID
+	}
 	if s.TVClient {
 		return 7
 	}
@@ -464,13 +479,14 @@ func isCompatibleVideo(f Format, allowAV1 bool) bool {
 	return false
 }
 
-// isCompatibleAudio checks whether f is MP4 AAC audio (mp4a).
+// isCompatibleAudio checks whether f is MP4 AAC audio (mp4a), of two channels
+// at most: SABR answers 5.1 AAC (256, 258) with sabr.no_audio_selected.
 func isCompatibleAudio(f Format) bool {
 	if !f.IsAudio || f.Itag <= 0 {
 		return false
 	}
 	low := strings.ToLower(f.Codecs + " " + f.MimeType)
-	return strings.Contains(low, "mp4a")
+	return strings.Contains(low, "mp4a") && f.AudioChannels <= 2
 }
 
 // AvailableHeights returns sorted descending playable video heights.
@@ -496,6 +512,37 @@ func AvailableHeights(formats []Format, allowAV1 bool) []int {
 func AV1OnlyHeights(formats []Format) []int {
 	avc := AvailableHeights(formats, false)
 	return slices.DeleteFunc(AvailableHeights(formats, true), func(h int) bool { return slices.Contains(avc, h) })
+}
+
+// VP9OnlyLabels lists higher quality labels that exist only as VP9 / VP9.2
+// tracks (e.g. 4K60 or 4K60 HDR on some uploads), which the MP4 SABR bridge
+// cannot remux natively. Sorted highest first, labels like 4K60 / 2K.
+func VP9OnlyLabels(formats []Format) []string {
+	playable := AvailableHeights(formats, true)
+	fpsByH := map[int]int{}
+	for _, f := range formats {
+		low := strings.ToLower(f.MimeType + " " + f.Codecs)
+		if !f.IsVideo || !strings.Contains(low, "vp9") || isCompatibleVideo(f, true) {
+			continue
+		}
+		h := f.Res()
+		if h <= 0 || slices.Contains(playable, h) {
+			continue
+		}
+		if f.FPS > fpsByH[h] {
+			fpsByH[h] = f.FPS
+		}
+	}
+	hs := make([]int, 0, len(fpsByH))
+	for h := range fpsByH {
+		hs = append(hs, h)
+	}
+	sort.Slice(hs, func(i, j int) bool { return hs[i] > hs[j] })
+	out := make([]string, 0, len(hs))
+	for _, h := range hs {
+		out = append(out, QualityLabel(h, fpsByH[h]))
+	}
+	return out
 }
 
 // AvailableAudioTracks returns deduplicated compatible audio tracks with
@@ -539,6 +586,49 @@ func AvailableAudioTracks(formats []Format) []AudioTrack {
 		) < 0
 	})
 	return out
+}
+
+// PickSubtitleTrack is the caption track to show, translated when it is not
+// Chinese: a human Chinese one, a human English one, then the captions of the
+// language spoken, human before auto-generated, then any human one. An
+// auto-dubbed video lists auto-generated captions for every dub, in no useful
+// order (#1669). It is -1 without tracks.
+func PickSubtitleTrack(tracks []SubtitleTrack, formats []Format) int {
+	if len(tracks) == 0 {
+		return -1
+	}
+	spoken := spokenLang(tracks, formats)
+	for _, want := range []func(SubtitleTrack) bool{
+		func(t SubtitleTrack) bool { return !t.Auto && baseLang(t.Lang) == "zh" },
+		func(t SubtitleTrack) bool { return !t.Auto && baseLang(t.Lang) == "en" },
+		func(t SubtitleTrack) bool { return !t.Auto && baseLang(t.Lang) == spoken },
+		func(t SubtitleTrack) bool { return t.Auto && baseLang(t.Lang) == spoken },
+		func(t SubtitleTrack) bool { return !t.Auto },
+	} {
+		if i := slices.IndexFunc(tracks, want); i >= 0 {
+			return i
+		}
+	}
+	return 0
+}
+
+// spokenLang is the language of the original audio, whose track IDs read
+// "en-US.4". A video with one audio track names none, and its auto-generated
+// captions are in the language spoken.
+func spokenLang(tracks []SubtitleTrack, formats []Format) string {
+	if audio := AvailableAudioTracks(formats); len(audio) > 0 {
+		return baseLang(fallbackAudioTrackName(audio[0].ID))
+	}
+	if i := slices.IndexFunc(tracks, func(t SubtitleTrack) bool { return t.Auto }); i >= 0 {
+		return baseLang(tracks[i].Lang)
+	}
+	return ""
+}
+
+// baseLang is "en" for "en-US".
+func baseLang(lang string) string {
+	base, _, _ := strings.Cut(strings.ToLower(strings.TrimSpace(lang)), "-")
+	return base
 }
 
 func fallbackAudioTrackName(id string) string {
@@ -650,9 +740,10 @@ func PickFormatsWithAudio(formats []Format, wantHeight int, wantAudioTrackID str
 			); cmp != 0 {
 				return cmp < 0
 			}
-			// Prefer non-DRC standard stereo track with highest bitrate (itag 140/141).
-			if auds[i].IsDRC != auds[j].IsDRC {
-				return !auds[i].IsDRC
+			// Prefer the sound as uploaded, neither DRC nor voice boost, with
+			// the highest bitrate (itag 140/141).
+			if pi, pj := auds[i].IsDRC || auds[i].IsVoiceBoost, auds[j].IsDRC || auds[j].IsVoiceBoost; pi != pj {
+				return !pi
 			}
 			return auds[i].Bitrate > auds[j].Bitrate
 		})

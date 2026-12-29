@@ -12,23 +12,25 @@
 #   tvbox-engine-<ver>-source.tar.gz      the matching upstream source
 #   tvbox-engine.json                     per-platform url + sha256 (no-cache)
 #
-# Usage: scripts/publish-tvbox-engine.sh [--version 1.3.3] [--out DIR] [--no-upload]
-#        scripts/publish-tvbox-engine.sh --sync-r2-from-github [--version 1.3.3] [--out DIR] [--no-upload]
+# Usage: scripts/publish-tvbox-engine.sh [--version 1.6.1] [--out DIR] [--no-upload]
+#        scripts/publish-tvbox-engine.sh --sync-r2-from-github [--version 1.6.1] [--out DIR] [--no-upload]
 #        scripts/publish-tvbox-engine.sh --upload-only DIR
 set -euo pipefail
 
 repo=$(cd "$(dirname "$0")/.." && pwd)
 upstream=${TVBOX_ENGINE_UPSTREAM:-margbug01/xiugou-tv}
 win_runtime_repo=${TVBOX_ENGINE_WIN_RUNTIME_REPO:-qfw66/xiugou-tv}
-win_runtime_tag=${TVBOX_ENGINE_WIN_RUNTIME_TAG:-v1.3.0}
-version=1.3.3
+# The fork's releases are upstream's plus our fixes: 1.6.1 is v1.6.0 with them,
+# so its Windows runtime is that of v1.6.0.
+win_runtime_tag=${TVBOX_ENGINE_WIN_RUNTIME_TAG:-v1.6.0}
+version=1.6.1
 upload=1
 out=
 upload_only=
 sync_from_github=0
 bucket=${R2_BUCKET:-almago-releases}
 prefix=${R2_PREFIX:-mydouyin}
-public_url=${R2_PUBLIC_URL:-https://dl.imclawd.tech/mydouyin}
+public_url=${R2_PUBLIC_URL:-https://mydouyin.pages.dev/mydouyin}
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -69,6 +71,7 @@ upload_dir() { # packages first, so the manifest never points at a missing file
 }
 if [[ -n $upload_only ]]; then
   upload_dir "$upload_only"
+  "$repo/scripts/publish-release-index.sh"
   exit 0
 fi
 
@@ -165,4 +168,5 @@ cat "$out/tvbox-engine.json"
 
 if [[ $upload -eq 1 ]]; then
   upload_dir "$out"
+  "$repo/scripts/publish-release-index.sh" # apps take the engine's manifest from a mirror only as listed there
 fi

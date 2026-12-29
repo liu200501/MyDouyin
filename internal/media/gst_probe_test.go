@@ -29,6 +29,7 @@ func TestGstRegistryFindsHardwareDecoders(t *testing.T) {
 	}{
 		{"VA-API HEVC and AV1", fakeGstRegistry("playbin", "vah265dec", "vah264dec", "vaav1dec"), hwDecoders{hevc: true, av1: true}},
 		{"NVDEC HEVC", fakeGstRegistry("nvh265dec", "avdec_h265"), hwDecoders{hevc: true}},
+		{"older vaapi plugin", fakeGstRegistry("vaapih265dec", "vaapiav1dec"), hwDecoders{hevc: true, av1: true}},
 		{"software only", fakeGstRegistry("avdec_h265", "dav1ddec", "vah264dec"), hwDecoders{}},
 		// A longer name holding a decoder's is not the decoder.
 		{"names within names", fakeGstRegistry("xvah265dec", "my-vaav1dec"), hwDecoders{}},
@@ -37,6 +38,21 @@ func TestGstRegistryFindsHardwareDecoders(t *testing.T) {
 	} {
 		if got := hwDecodersFrom(gstRegistryHas(tc.registry)); got != tc.want {
 			t.Errorf("%s: %+v, want %+v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// Vulkan's decoders count only once the user ranks them up for playbin.
+func TestGstVulkanDecodersNeedARank(t *testing.T) {
+	has := gstRegistryHas(fakeGstRegistry("vulkanh265dec", "vulkanav1dec"))
+	for ranks, want := range map[string]hwDecoders{
+		"":                                    {},
+		"vulkanh265dec:MAX, vulkanav1dec:0":   {hevc: true},
+		"vulkanh265dec:none,vulkanav1dec:300": {av1: true},
+	} {
+		t.Setenv("GST_PLUGIN_FEATURE_RANK", ranks)
+		if got := hwDecodersFrom(has); got != want {
+			t.Errorf("ranks %q: %+v, want %+v", ranks, got, want)
 		}
 	}
 }
@@ -68,6 +84,24 @@ func TestGstRegistryPathFollowsGStreamer(t *testing.T) {
 	} {
 		if got := gstRegistryPath(env(tc.env), tc.goarch); got != tc.want {
 			t.Errorf("gstRegistryPath(%v, %s) = %q, want %q", tc.env, tc.goarch, got, tc.want)
+		}
+	}
+}
+
+func TestGstInspectHEVCSink(t *testing.T) {
+	const sink = "  SINK template: 'sink'\n    Availability: Always\n    Capabilities:\n      video/x-h264\n"
+	for _, tc := range []struct {
+		out  string
+		want bool
+	}{
+		{sink + "      video/x-h265\n", true},
+		{sink, false},
+		{sink + "      video/x-h265-extra\n", false},
+		{sink + "  SRC template: 'src'\n    Capabilities:\n      video/x-h265\n", false},
+		{"mppvideodec: Rockchip MPP video decoder\n", false},
+	} {
+		if got := gstInspectHEVCSink(tc.out); got != tc.want {
+			t.Errorf("gstInspectHEVCSink(%q) = %v, want %v", tc.out, got, tc.want)
 		}
 	}
 }

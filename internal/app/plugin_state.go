@@ -28,6 +28,7 @@ import (
 	"douyin/internal/hub"
 	"douyin/internal/netproxy"
 	"douyin/internal/plugin"
+	"douyin/internal/yt"
 )
 
 const (
@@ -149,7 +150,7 @@ func decodePluginLogoBitmap(raw []byte) *ui.Bitmap {
 		if existing != nil {
 			return existing
 		}
-		if bmp, err := ui.DecodeBitmap(raw); err == nil && bmp != nil {
+		if bmp, err := ui.DecodeBitmap(plugin.NormalizeIconPNG(raw)); err == nil && bmp != nil {
 			pluginModesMu.Lock()
 			if cur := pluginBitmapsByHash[sum]; cur != nil {
 				pluginModesMu.Unlock()
@@ -291,6 +292,9 @@ func (a *app) initPluginRegistryForSettingsFile(file, proxyURL string) *plugin.R
 func (a *app) ensurePluginRegistry() *plugin.Registry {
 	if a == nil {
 		return defaultPluginReg
+	}
+	if a.pluginReg == nil && a.host != nil {
+		a.pluginReg = a.host.ensurePluginRegistry()
 	}
 	if a.pluginReg == nil {
 		reg, err := plugin.NewRegistry(plugin.RegistryOptions{
@@ -602,9 +606,11 @@ type pluginApp struct {
 	id       string
 	manifest plugin.Manifest
 	inst     plugin.Instance
+	openErr  string // why inst is nil
 	hist     *plugin.HistoryStore
 	proxyURL string
 	img      *images
+	posters  plugin.PosterStore
 
 	bookSource *pluginBookSource // a reader plugin's books in MyFanqie's reader
 	comic      pluginComicState  // comic reader prefs & source manager state (plugin_comic*.go)
@@ -616,9 +622,11 @@ type pluginApp struct {
 	wf            pluginWaterfall
 	feed          pluginFeed
 	tl            pluginTimeline
+	video         pluginVideoState
 	ui            pluginUIScale
 	noteSegsCache noteSegCache
 
+	historyPage   int
 	homeSections  []plugin.FeedSection
 	homeSecIndex  map[string]int
 	homeBatch     map[string]int  // a "batch" section's first card shown (换一批)
@@ -678,6 +686,7 @@ type pluginApp struct {
 
 	authChecked bool
 	authLoading bool
+	authGen     int // counts the sign-ins and sign-outs: a check asked before one lands nowhere
 	authInfo    plugin.AuthInfo
 	webSession  *mygo.Session
 	webLogin    *pluginWebLogin
@@ -793,6 +802,9 @@ func (p *pluginApp) availableRoots() []pluginRootKind {
 	}
 	if pluginIsTimeline(p) {
 		return []pluginRootKind{pluginRootTimeline}
+	}
+	if pluginIsVideo(p) {
+		return []pluginRootKind{pluginRootHome}
 	}
 	var out []pluginRootKind
 	for _, entry := range []struct {
@@ -992,6 +1004,14 @@ func (p *pluginApp) searchPlaceholder() string {
 	return "输入片名或关键词搜索…"
 }
 
+func (p *pluginApp) bindPoster(card plugin.CatalogCard) plugin.CatalogCard {
+	if p != nil && card.PosterTransform != nil {
+		card.PosterURL = p.posters.Bind(p.id, card)
+		card.PosterTransform = nil
+	}
+	return card
+}
+
 func (p *pluginApp) initImages(a *app) {
 	if p == nil {
 		return
@@ -1011,15 +1031,25 @@ func (p *pluginApp) initImages(a *app) {
 		Transport: tr,
 		Timeout:   15 * time.Second,
 	}
+	if pluginIsRedditTimeline(p) && !testing.Testing() {
+		p.tl.host.svc = yt.New(yt.Config{HTTPClient: hc})
+	}
 	referer := strings.TrimSpace(p.manifest.Network.ImageReferer)
 	pid := p.id
-	im := newImages(func(rawURL string) ([]byte, error) {
+	im := newImages(func(ref string) ([]byte, error) {
+		rawURL, t, err := p.posters.Resolve(pid, ref)
+		if err != nil {
+			return nil, err
+		}
 		if fetcher, ok := p.inst.(plugin.ImageFetcher); ok {
 			ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 			data, _, handled, err := fetcher.FetchImage(ctx, rawURL)
 			cancel()
 			if handled {
-				return data, err
+				if err != nil {
+					return nil, err
+				}
+				return t.Decode(data)
 			}
 		}
 		u, err := url.Parse(strings.TrimSpace(rawURL))
@@ -1031,6 +1061,10 @@ func (p *pluginApp) initImages(a *app) {
 			if host != "127.0.0.1" && host != "localhost" && host != "::1" {
 				return nil, fmt.Errorf("plugin %s: external image disabled in unit test", pid)
 			}
+		}
+		referer := referer
+		if hostMatchesDomain(strings.ToLower(u.Hostname()), "hdslb.com") {
+			referer = "" // Bilibili's pictures, in a link's card, refuse another site's
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
@@ -1075,7 +1109,7 @@ func (p *pluginApp) initImages(a *app) {
 		if len(data) > pluginImageMaxBytes {
 			return nil, fmt.Errorf("plugin %s: image too large", pid)
 		}
-		return data, nil
+		return t.Decode(data)
 	}, a.post)
 	if a.cacheDir != "" {
 		im.cacheDir = filepath.Join(a.cacheDir, "plugin-covers", p.id)
@@ -1107,9 +1141,17 @@ func (a *app) ensurePlugin(id string) *pluginApp {
 		return nil
 	}
 	internPluginManifest(m)
+	if a.host != nil && a.plugins[id] == nil {
+		if a.plugins == nil {
+			a.plugins = map[string]*pluginApp{}
+		}
+		a.plugins[id] = a.browserNewPluginInstance(id)
+		return a.plugins[id]
+	}
 	inst, err := reg.Open(id)
+	openErr := ""
 	if err != nil {
-		inst = nil
+		inst, openErr = nil, err.Error()
 	}
 	var hist *plugin.HistoryStore
 	if inst != nil {
@@ -1122,7 +1164,7 @@ func (a *app) ensurePlugin(id string) *pluginApp {
 		a.plugins = map[string]*pluginApp{}
 	}
 	if existing := a.plugins[id]; existing != nil {
-		existing.manifest = m
+		existing.manifest, existing.openErr = m, openErr
 		if inst != nil && existing.inst != inst {
 			if existing.webSession != nil {
 				existing.closeWebLogin()
@@ -1136,6 +1178,8 @@ func (a *app) ensurePlugin(id string) *pluginApp {
 		return existing
 	}
 	p := newPluginApp(id, m, inst, hist, a.proxyURL)
+	p.openErr = openErr
+	a.startInstance(p)
 	p.initImages(a)
 	a.plugins[id] = p
 	return p
@@ -1192,6 +1236,7 @@ func (a *app) pluginSuspend(id string) {
 			top.readerBook = a.fq.reader.bookID
 			a.pluginCloseReader(p)
 		}
+		a.pluginStopHoverPreview(p)
 		if pl := p.player; pl != nil {
 			if pl.pl.vp != nil && !pl.finished {
 				pl.resume = pl.currentPos()
@@ -1249,6 +1294,9 @@ func (p *pluginApp) inputFocused(c *ui.Context) bool {
 			return true
 		}
 		if top.player != nil && top.player.comments != nil && c.Focused(top.player.comments.inputBox) {
+			return true
+		}
+		if top.comicReader != nil && c.Focused(top.comicReader.pageBox) {
 			return true
 		}
 	}
@@ -1326,13 +1374,6 @@ func (a *app) pluginEscape() bool {
 		a.pluginStopWebSign(p)
 		return true
 	}
-	if a.theater || a.fullScreen() {
-		a.setFullScreen(false)
-		return true
-	}
-	if a.fqHosted() {
-		return a.fqEscape() // its drawers and popovers first, then out of the book
-	}
 	if p != nil {
 		if top := p.top(); top != nil && top.kind == pluginPageComicReader && top.comicReader != nil {
 			if top.comicReader.widthMenuOpen {
@@ -1344,6 +1385,13 @@ func (a *app) pluginEscape() bool {
 				return true
 			}
 		}
+	}
+	if a.enlarged() {
+		a.setFullScreen(false)
+		return true
+	}
+	if a.fqHosted() {
+		return a.fqEscape() // its drawers and popovers first, then out of the book
 	}
 	if a.pluginFeedEscape(p) {
 		return true
@@ -1391,6 +1439,10 @@ func (a *app) pluginRefreshRootFor(p *pluginApp) bool {
 			return true
 		}
 	case pluginRootHome:
+		if pluginIsVideo(p) {
+			a.pluginVideoLoad(p, pluginVideoCurrentChannel(p), false)
+			return true
+		}
 		did := false
 		if p.hasCap(plugin.CapHome) {
 			a.pluginLoadHomeFor(p, false)
@@ -1478,6 +1530,10 @@ func (a *app) pluginEnsureLoadedFor(p *pluginApp) {
 	case pluginRootFeed:
 		a.pluginFeedEnsure(p)
 	case pluginRootHome:
+		if pluginIsVideo(p) {
+			a.pluginVideoEnsure(p)
+			return
+		}
 		if p.hasCap(plugin.CapHome) && !p.homeLoaded && !p.homeLoading && p.homeErr == "" {
 			a.pluginLoadHomeFor(p, false)
 		}
@@ -1576,11 +1632,11 @@ func (a *app) pluginLoadHomeFor(p *pluginApp, more bool) {
 				}
 			}
 			before := len(p.homePreload.seen)
-			addedComicCards := 0
+			addedCards := 0
 			for _, sec := range feed.Sections {
 				key := strings.TrimSpace(sec.ID)
 				idx, exists := p.homeSecIndex[key]
-				if exists && (!more || (!p.manifest.HomePreload && comicMgr == nil)) {
+				if exists && !more {
 					continue
 				}
 				if p.manifest.HomePreload {
@@ -1591,24 +1647,25 @@ func (a *app) pluginLoadHomeFor(p *pluginApp, more bool) {
 				}
 				if exists {
 					dst := &p.homeSections[idx]
-					if comicMgr != nil {
-						var added int
-						dst.Cards, added = appendUniqueComicCards(dst.Cards, sec.Cards)
-						addedComicCards += added
-					} else {
+					if p.manifest.HomePreload { // seen already leaves out the repeats
 						dst.Cards = append(dst.Cards, sec.Cards...)
+					} else {
+						var added int
+						dst.Cards, added = appendUniqueCards(dst.Cards, sec.Cards)
+						addedCards += added
 					}
 					continue
 				}
 				if key != "" {
 					p.homeSecIndex[key] = len(p.homeSections)
 				}
-				addedComicCards += len(sec.Cards)
+				addedCards += len(sec.Cards)
 				p.homeSections = append(p.homeSections, sec)
 			}
 			p.homeCursor = strings.TrimSpace(feed.NextCursor)
 			p.homeHasMore = feed.HasMore && p.homeCursor != ""
-			if comicMgr != nil && more && addedComicCards == 0 {
+			// Nothing new, and for a plugin the cursor that led here again: the end.
+			if more && !p.manifest.HomePreload && addedCards == 0 && (comicMgr != nil || p.homeCursor == cursor) {
 				p.homeHasMore = false
 			}
 			p.homePreload.stalled = p.manifest.HomePreload && more &&
@@ -1856,6 +1913,7 @@ func (a *app) pluginSearchFor(p *pluginApp, raw string) {
 	if p == nil || q == "" {
 		return
 	}
+	p.cancelSuggest()
 	p.searchQuery = q
 	if itemID, rawURL, sq, ok := p.manifest.MatchOpen(q); ok {
 		if itemID != "" && (rawURL != "" || itemID == q) {
@@ -1878,6 +1936,9 @@ func (a *app) pluginSearchFor(p *pluginApp, raw string) {
 	if top := p.top(); top != nil && top.kind == pluginPageSearch && top.list == "" {
 		top.query = q
 		top.title = q
+		if pluginIsTimeline(p) && top.sort == "" {
+			top.sort = pluginTimelineDefaultSearchSort(p)
+		}
 		if top.search == nil {
 			top.search = newPluginCardList()
 		}
@@ -1888,7 +1949,7 @@ func (a *app) pluginSearchFor(p *pluginApp, raw string) {
 		kind:   pluginPageSearch,
 		title:  q,
 		query:  q,
-		sort:   onOff(pluginIsTimeline(p), "Top", ""),
+		sort:   onOff(pluginIsTimeline(p), pluginTimelineDefaultSearchSort(p), ""),
 		search: newPluginCardList(),
 	}
 	p.push(pg)
@@ -1935,7 +1996,11 @@ func (a *app) pluginLoadSearchPage(p *pluginApp, pg *pluginPage, more bool) {
 				bq.Limit = pluginCatalogPageLimit
 			}
 		} else if list != "" {
-			bq = plugin.BrowseQuery{Page: reqPage, Limit: pluginCatalogPageLimit, Filters: map[string]string{"list": list}}
+			listSort := sort
+			if listSort == "" && strings.HasPrefix(list, "sub:") {
+				listSort = "hot"
+			}
+			bq = plugin.BrowseQuery{Sort: listSort, Page: reqPage, Limit: pluginCatalogPageLimit, Filters: map[string]string{"list": list}}
 		}
 		res, err := inst.BrowseCatalog(ctx, bq)
 		cancel()
@@ -1963,15 +2028,20 @@ func (a *app) pluginLoadSearchPage(p *pluginApp, pg *pluginPage, more bool) {
 	}()
 }
 
-func (a *app) pluginSuggestFor(p *pluginApp) {
-	if p == nil || p.inst == nil || !p.hasCap(plugin.CapSuggest) {
-		return
-	}
+// cancelSuggest drops the suggestions asked for and not yet in.
+func (p *pluginApp) cancelSuggest() {
 	p.sugSeq++
 	if p.sugTimer != nil {
 		p.sugTimer.Stop()
 		p.sugTimer = nil
 	}
+}
+
+func (a *app) pluginSuggestFor(p *pluginApp) {
+	if p == nil || p.inst == nil || !p.hasCap(plugin.CapSuggest) {
+		return
+	}
+	p.cancelSuggest()
 	q := strings.TrimSpace(p.searchQuery)
 	if q == "" || q == p.sugFor {
 		return
@@ -2086,18 +2156,25 @@ func (a *app) pluginCancelAISearchFor(p *pluginApp) {
 	p.ai.loading = false
 }
 
+// authTurned drops the check of the sign-in on its way, as the user signs in
+// or out: it saw the account before, and would put it back.
+func (p *pluginApp) authTurned() {
+	p.authGen++
+	p.authLoading = false
+}
+
 func (a *app) pluginRefreshAuthFor(p *pluginApp) {
 	if p == nil || p.inst == nil || p.authLoading || !p.hasCap(plugin.CapCookieAuth) {
 		return
 	}
 	p.authLoading = true
-	inst := p.inst
+	inst, gen := p.inst, p.authGen
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		info, err := inst.AuthStatus(ctx)
 		cancel()
 		a.post(func() {
-			if !a.pluginAlive(p) {
+			if !a.pluginAlive(p) || p.authGen != gen {
 				return
 			}
 			p.authLoading = false
@@ -2110,11 +2187,7 @@ func (a *app) pluginRefreshAuthFor(p *pluginApp) {
 }
 
 var (
-	curlCookieHeaderSingleRe = regexp.MustCompile(`(?i)(?:-H|--header)\s+'cookie:\s*([^']+)'`)
-	curlCookieHeaderDoubleRe = regexp.MustCompile(`(?i)(?:-H|--header)\s+"cookie:\s*([^"]+)"`)
-	curlCookieFlagSingleRe   = regexp.MustCompile(`(?i)(?:-b|--cookie)\s+'([^']+)'`)
-	curlCookieFlagDoubleRe   = regexp.MustCompile(`(?i)(?:-b|--cookie)\s+"([^"]+)"`)
-	fetchCookieKeyRe         = regexp.MustCompile(`(?i)(?:["']cookie["']|\bcookie)\s*:\s*`)
+	fetchCookieKeyRe = regexp.MustCompile(`(?i)(?:["']cookie["']|\bcookie)\s*:\s*`)
 )
 
 type pluginCookieJSONItem struct {
@@ -2208,6 +2281,14 @@ func parseNetscapeCookies(s string, nowUnix int64) (string, bool) {
 		if len(fields) < 7 {
 			continue
 		}
+		// Netscape cookies.txt columns 1 and 3 are always TRUE/FALSE; avoid
+		// misreading Chrome DevTools Application->Cookies TSV rows as Netscape.
+		flag1 := strings.TrimSpace(fields[1])
+		flag3 := strings.TrimSpace(fields[3])
+		if (!strings.EqualFold(flag1, "true") && !strings.EqualFold(flag1, "false")) ||
+			(!strings.EqualFold(flag3, "true") && !strings.EqualFold(flag3, "false")) {
+			continue
+		}
 		recognized = true
 		if expStr := strings.TrimSpace(fields[4]); expStr != "" {
 			if expFloat, err := strconv.ParseFloat(expStr, 64); err == nil {
@@ -2245,38 +2326,13 @@ func pluginCookieFromInput(raw string) string {
 
 	// 1. Copy as cURL (bash or Windows cmd)
 	if strings.HasPrefix(low, "curl ") || strings.HasPrefix(low, "curl.exe ") {
-		flat := strings.ReplaceAll(s, "\\\r\n", " ")
-		flat = strings.ReplaceAll(flat, "\\\n", " ")
-		flat = strings.ReplaceAll(flat, "^\r\n", " ")
-		flat = strings.ReplaceAll(flat, "^\n", " ")
-		if strings.Contains(flat, `^"`) || strings.HasPrefix(low, "curl.exe ") {
-			flat = strings.NewReplacer(`^"`, `"`, `^&`, `&`, `^;`, `;`, `^=`, `=`, `^|`, `|`, `^^`, `^`).Replace(flat)
-		}
-		for _, re := range []*regexp.Regexp{
-			curlCookieFlagSingleRe,
-			curlCookieFlagDoubleRe,
-			curlCookieHeaderSingleRe,
-			curlCookieHeaderDoubleRe,
-		} {
-			if m := re.FindStringSubmatch(flat); len(m) > 1 {
-				return strings.TrimSpace(m[1])
-			}
-		}
-		for _, line := range strings.Split(s, "\n") {
-			l := strings.TrimSpace(line)
-			if strings.Contains(l, `^"`) {
-				l = strings.NewReplacer(`^"`, `"`, `^&`, `&`, `^;`, `;`, `^=`, `=`, `^|`, `|`, `^^`, `^`).Replace(l)
-			}
-			if idx := strings.Index(strings.ToLower(l), "cookie:"); idx >= 0 {
-				val := strings.TrimSpace(l[idx+len("cookie:"):])
-				val = strings.TrimRight(val, `\"'^ `)
-				val = strings.TrimLeft(val, `"' `)
-				if val != "" {
-					return val
-				}
-			}
-		}
-		return ""
+		return extractCurlCookie(s)
+	}
+
+	// 1b. Copy as PowerShell (Windows Chrome/Edge DevTools)
+	if strings.Contains(low, "invoke-webrequest") || strings.Contains(low, "invoke-restmethod") ||
+		strings.Contains(low, "system.net.cookie") || strings.Contains(low, "webrequestsession") {
+		return extractPowerShellCookie(s)
 	}
 
 	// 2. Copy as fetch / Node.js fetch
@@ -2293,20 +2349,40 @@ func pluginCookieFromInput(raw string) string {
 	} else if strings.HasPrefix(s, "{") {
 		var wrap struct {
 			Cookies []pluginCookieJSONItem `json:"cookies"`
+			Cookie  string                 `json:"cookie"`
 		}
-		if err := json.Unmarshal([]byte(s), &wrap); err == nil && wrap.Cookies != nil {
-			return joinOrderedCookiePairs(wrap.Cookies)
+		if err := json.Unmarshal([]byte(s), &wrap); err == nil {
+			if wrap.Cookies != nil {
+				return joinOrderedCookiePairs(wrap.Cookies)
+			}
+			if c := strings.TrimSpace(wrap.Cookie); c != "" {
+				return c
+			}
 		}
 	}
 
-	// 4. Netscape cookies.txt
+	// 4. Netscape cookies.txt or DevTools Application->Cookies TSV
 	if parsed, ok := parseNetscapeCookies(s, time.Now().Unix()); ok {
 		return parsed
 	}
+	if parsed, ok := parseDevToolsCookiesTSV(s); ok {
+		return parsed
+	}
 
-	// 5. Raw Cookie header or k=v; ...
+	// 5. Multi-line HTTP Request Headers block (e.g. DevTools Headers copy)
+	if strings.Contains(s, "\n") {
+		if h := extractMultilineHeaderCookie(s); h != "" {
+			return h
+		}
+	}
+
+	// 6. Raw Cookie header or k=v; ...
 	if len(s) >= len("cookie:") && strings.EqualFold(s[:len("cookie:")], "cookie:") {
-		return strings.TrimSpace(s[len("cookie:"):])
+		s = strings.TrimSpace(s[len("cookie:"):])
+	}
+	if (strings.HasPrefix(s, `"`) && strings.HasSuffix(s, `"`)) ||
+		(strings.HasPrefix(s, `'`) && strings.HasSuffix(s, `'`)) {
+		s = strings.TrimSpace(s[1 : len(s)-1])
 	}
 	return s
 }
@@ -2346,6 +2422,7 @@ func (a *app) pluginReloadAfterAuth(p *pluginApp) {
 		p.tl.transFetched = nil
 		p.tl.transBusy = nil
 		p.tl.transErr = nil
+		p.tl.host.queue = nil
 	} else if p.catalog != nil {
 		p.catalog.reset()
 	}
@@ -2432,6 +2509,7 @@ func (a *app) pluginImportCookieFor(p *pluginApp, raw string) {
 				return
 			}
 			p.cookieDraft = ""
+			p.authTurned()
 			p.authChecked = true
 			if statusErr == nil {
 				p.authInfo = info
@@ -2496,7 +2574,7 @@ func (a *app) pluginLogoutFor(p *pluginApp) {
 	if pluginWebSignCapable(p) {
 		_, webDomain, _ = pluginWebSignSpec(p.manifest)
 	}
-	proxySess := a.overseas.session
+	proxySess := a.hostApp().overseas.session
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		err := inst.Logout(ctx)
@@ -2516,6 +2594,7 @@ func (a *app) pluginLogoutFor(p *pluginApp) {
 				p.authErr = err.Error()
 				return
 			}
+			p.authTurned()
 			p.authInfo = plugin.AuthInfo{}
 			p.authChecked = true
 			p.authOpen = false
@@ -2596,12 +2675,22 @@ func pluginFirstNonEmpty(vals ...string) string {
 	return ""
 }
 
+// pluginCardKindLabel is the type a card shows: the plugin's own word for it,
+// or its content kind's.
+func pluginCardKindLabel(card plugin.CatalogCard) string {
+	return pluginFirstNonEmpty(card.KindLabel, pluginKindLabel(card.ContentKind))
+}
+
 func pluginKindLabel(kind string) string {
 	switch strings.ToLower(strings.TrimSpace(kind)) {
 	case "movie":
 		return "电影"
 	case "series":
 		return "剧集"
+	case plugin.ContentKindEpisode:
+		return "电视剧"
+	case "boxset":
+		return "合集"
 	case "anime":
 		return "动漫"
 	case "variety":

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"log"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -19,18 +18,37 @@ import (
 // Validates via dy.Client.CheckLogin before persisting and never logs raw cookie values.
 
 var (
-	dyPasteMu     sync.Mutex
-	dyPasteStates = map[*app]*dyPasteSessionState{}
-
 	dyPasteCheckLoginFn      = func(c *dy.Client, cs []dy.Cookie) (bool, error) { return c.CheckLogin(cs) }
 	dyPasteReadClipboardFn   = func() string { return mygo.Clipboard.ReadText() }
 	dyPasteWriteWebCookiesFn = func(a *app, session string, cs []mygo.Cookie) error {
 		if a == nil || a.win == nil || !mygo.WebViewAvailable() {
 			return nil
 		}
-		return writeWebCookies(douyinSession(session), cs)
+		return replaceDouyinWebLogin(douyinSession(session), cs)
 	}
 )
+
+// replaceDouyinWebLogin puts cs, a login from elsewhere, in the page of s in
+// place of the one it holds. That one goes first: WebKit keeps an HttpOnly
+// cookie over one without the mark, and a pasted login has none. A login left
+// in the page comes back over the new one in cookies.json at the next read
+// through the page (dy.Client.SyncCookies), or, being over, has the next
+// launch sign the new one out (#1590).
+func replaceDouyinWebLogin(s *mygo.Session, cs []mygo.Cookie) error {
+	held, err := readDouyinWebCookies(s)
+	if err != nil {
+		return err
+	}
+	for _, ck := range held {
+		if !douyinWriteCookie(ck.Name) {
+			continue
+		}
+		if err := deleteOverseasCookie(s.Cookies, ck); err != nil {
+			return err
+		}
+	}
+	return writeWebCookies(s, cs)
+}
 
 type dyPasteSessionState struct {
 	open, inLogin, newAccount, busy bool
@@ -40,21 +58,9 @@ type dyPasteSessionState struct {
 
 func (st *dyPasteSessionState) wipe() { *st = dyPasteSessionState{} }
 
-func (a *app) dyPasteState() *dyPasteSessionState {
-	dyPasteMu.Lock()
-	defer dyPasteMu.Unlock()
-	if dyPasteStates[a] == nil {
-		dyPasteStates[a] = &dyPasteSessionState{}
-	}
-	return dyPasteStates[a]
-}
+func (a *app) dyPasteState() *dyPasteSessionState { return &a.dyPaste }
 
-func (a *app) dyPasteInLoginActive() bool {
-	dyPasteMu.Lock()
-	st := dyPasteStates[a]
-	dyPasteMu.Unlock()
-	return st != nil && st.inLogin
-}
+func (a *app) dyPasteInLoginActive() bool { return a.dyPaste.inLogin }
 
 func (a *app) clearDyPasteInLogin() {
 	if a.dyPasteInLoginActive() {
@@ -359,7 +365,7 @@ func (a *app) dyPasteForm(c *ui.Context, st *dyPasteSessionState, inLogin bool) 
 	}
 	ui.Column(c.Key("dy-paste-form")).FillWidth().Gap(12).Children(func() {
 		ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-			ui.Text(c, tl("Cookie 登录抖音")).FontSize(16).FontWeight(700).TextColor(pal.strong).Grow(1)
+			ui.Text(c, tl("Cookie 登录抖音")).FontSize(16).FontWeight(boldWeight(700)).TextColor(pal.strong).Grow(1)
 			if iconButton(c.Key("dy-paste-close"), iconClose, 15, pal.muted, "关闭").Clicked() {
 				closeForm()
 			}
@@ -381,13 +387,14 @@ func (a *app) dyPasteForm(c *ui.Context, st *dyPasteSessionState, inLogin bool) 
 			})
 		}
 		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
-			if ui.Button(c.Key("dy-paste-clip"), tl("从剪贴板粘贴")).Disabled(st.busy).Clicked() {
-				if clip := strings.TrimSpace(dyPasteReadClipboardFn()); clip == "" {
+			paste := ui.Button(c.Key("dy-paste-clip"), tl("从剪贴板粘贴")).Disabled(st.busy)
+			a.pasteButton(paste, dyPasteReadClipboardFn, func(raw string) {
+				if clip := strings.TrimSpace(raw); clip == "" {
 					st.errText = "剪贴板里没有内容"
 				} else {
 					st.draft, st.errText = clip, ""
 				}
-			}
+			})
 			if inLogin && ui.Button(c.Key("dy-paste-back-qr"), tl("返回扫码")).Disabled(st.busy).Clicked() {
 				a.leaveDyPasteInLogin()
 			}

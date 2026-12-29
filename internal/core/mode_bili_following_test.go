@@ -19,7 +19,7 @@ type followingBili struct {
 }
 
 func (f *followingBili) LoggedIn() bool { return f.logged }
-func (f *followingBili) Followings(_ context.Context, page, ps int, order string) (bili.FollowingPage, error) {
+func (f *followingBili) FollowingList(_ context.Context, page, ps int, order string) (bili.FollowingPage, error) {
 	f.gotPage, f.gotPS, f.gotOrder = page, ps, order
 	return f.pageReply, nil
 }

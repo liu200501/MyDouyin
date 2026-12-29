@@ -1,10 +1,12 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -18,6 +20,7 @@ import (
 	"douyin/internal/hub"
 	livepkg "douyin/internal/live"
 	"douyin/internal/media"
+	"douyin/internal/plugin"
 	"douyin/internal/rr"
 	"douyin/internal/yt"
 
@@ -36,15 +39,54 @@ func (a *app) openHubLog() {
 		log.Printf("douyin: hub history: %v", err)
 		l, _ = hub.OpenLog("")
 	}
-	l.SetPaused(a.incognito)
+	l.SetPause(a.incognitoPause())
 	l.SetSearchRetentionDays(a.effectiveSearchRetentionDays())
 	a.hub = l
+}
+
+// incognitoPause is where 无痕模式 is on, as the settings have it.
+func (a *app) incognitoPause() hub.Pause {
+	return hub.Pause{All: a.incognito, Sources: a.incognitoSources}
+}
+
+// incognitoFor is whether 无痕模式 is on for src.
+func (a *app) incognitoFor(src hub.Source) bool { return a.incognitoPause().For(src) }
+
+// setIncognitoFor switches 无痕模式 for src alone (#1603). Back at the main
+// switch's state, src follows that again.
+func (a *app) setIncognitoFor(src hub.Source, on bool) {
+	sources := maps.Clone(a.incognitoSources) // the log reads the old one
+	if on == a.incognito {
+		delete(sources, src)
+	} else {
+		if sources == nil {
+			sources = map[hub.Source]bool{}
+		}
+		sources[src] = on
+	}
+	a.incognitoSources = sources
+	a.applyIncognito()
 }
 
 // applyIncognito pauses or resumes the log as 无痕模式 was just switched,
 // and has the open 观看记录 read it again (#1151).
 func (a *app) applyIncognito() {
-	a.hub.SetPaused(a.incognito)
+	was, now := a.hub.Pause(), a.incognitoPause()
+	// What the open book was read to just now goes by the mode it was read in.
+	if f := a.fq; f != nil {
+		src := fqHubSource(f.reader.sourceID)
+		if was.For(src) != now.For(src) && (was.For(src) || f.reader.dirtyProgress || f.progressSync.idleDirty) {
+			a.incognito, a.incognitoSources = was.All, was.Sources
+			a.fqReaderCheckpoint()
+			a.incognito, a.incognitoSources = now.All, now.Sources
+		}
+	}
+	a.hub.SetPause(now)
+	if was.For(hub.Live) != now.For(hub.Live) {
+		for _, w := range a.allWindows() {
+			w.liveReconnectDouyin()
+		}
+	}
 	a.hubRev++
 	a.hubUI.items = a.hub.Visible(a.hubUI.items)
 	a.hubUI.itemsRev++
@@ -53,12 +95,18 @@ func (a *app) applyIncognito() {
 
 // recordItem puts one played video or series on the cross-mode timeline.
 func (a *app) recordItem(it hub.Item) {
-	if a.hub == nil || it.ID == "" || a.hub.Paused() {
+	if a.hub == nil || it.ID == "" || a.hub.Pause().For(it.Source) || (it.Source == hub.Live && a.liveAnonymous) {
 		return
 	}
 	a.hub.Record(it)
 	a.hubRev++
 	a.hubLast = it
+	a.companionHistoryChanged()
+	a.syncChanged()
+}
+
+// companionHistoryChanged has the paired devices sync the timeline.
+func (a *app) companionHistoryChanged() {
 	a.companionClientHistoryChanged()
 	if a.comp.srv != nil {
 		a.comp.srv.HistoryChanged()
@@ -67,12 +115,12 @@ func (a *app) recordItem(it hub.Item) {
 
 // hgTakeSyncedHistory moves each drama on to where a paired device's record
 // on the shared timeline has it, so a 历史 card plays from where it says
-// (#1156).
+// (#1156), and takes out of 最近观看 what the device deleted (#1679).
 func (a *app) hgTakeSyncedHistory() {
 	if a.hg == nil || a.hg.hist == nil || a.hub == nil {
 		return
 	}
-	if a.hg.hist.MergeSynced(a.hub.Recent(0)) > 0 {
+	if a.hg.hist.MergeSynced(a.hub.Recent(0), a.hub.Forgotten()) > 0 {
 		a.hg.trackRev++
 	}
 }
@@ -149,7 +197,10 @@ func (a *app) hubSourceLabel(src hub.Source) string {
 	if m, ok := a.lookupPluginManifest(string(src)); ok {
 		return pluginDisplayLabel(m)
 	}
-	return src.Label()
+	if label := src.Label(); label != string(src) {
+		return label
+	}
+	return cmp.Or(marketPluginLabels()[string(src)], string(src))
 }
 
 // shortVideoSource is whose feed the shared short-video surface is showing.
@@ -160,15 +211,17 @@ func (a *app) shortVideoSource() hub.Source {
 	return hub.Douyin
 }
 
-// hgRecordWatch puts a drama episode on the cross-mode timeline.
+// hgRecordWatch puts a drama episode on the cross-mode timeline, with when
+// the drama was taken back here, which paired devices then keep to (#1705).
 func (a *app) hgRecordWatch(series hg.Series, ep hg.Episode, pos, dur time.Duration) {
 	if dur <= 0 {
 		dur = ep.Duration
 	}
+	last, _ := a.hg.hist.Get(series.ID)
 	a.recordItem(hub.Item{
 		Source: hub.Hongguo, ID: series.ID, Episode: ep.Index,
 		Title: series.Title, Cover: series.CoverURL,
-		Duration: dur, Progress: pos,
+		Duration: dur, Progress: pos, RewoundAt: last.RewoundAt,
 	})
 }
 
@@ -260,7 +313,7 @@ func (a *app) hubRecentRows(c *ui.Context, history hub.SearchHistory, pick func(
 	}
 
 	ui.Row(c.Key("hub-recent-head")).Margin(2, 8, 2, 8).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, tl("搜索历史")).FontSize(12).FontWeight(600).TextColor(pal.faint).Grow(1)
+		ui.Text(c, tl("搜索历史")).FontSize(12).FontWeight(boldWeight(600)).TextColor(pal.faint).Grow(1)
 		isolated := a.isolatedSearch[history.Source]
 		hubPressText(c, "hub-recent-isolate", onOff(isolated, "本模式独立", "跨模式共享"), onOff(isolated, "关闭独立搜索历史", "开启独立搜索历史"), func() {
 			a.toggleSearchIsolation(history.Source)
@@ -372,6 +425,11 @@ type hubUIState struct {
 	bookmarkFilter hub.Source // "" lists every source in 本地收藏
 	bookmarkQuery  string
 	bookmarkList   ui.ListState
+	bookmarkKind   bookmarkKind
+	bookmarkFolder string // the 收藏夹 shown, "" for every bookmark
+	folderEdit     bookmarkFolderEdit
+	folderName     string
+	folderErr      string
 	items          []hub.Item // the merged timeline
 	itemsRev     uint64
 	counts       hubFilterCounts
@@ -387,6 +445,7 @@ type hubUIState struct {
 
 	recentExpanded bool
 	isolationOpen  bool
+	incognitoOpen  bool // 按平台单独设置 under 无痕模式 (#1603)
 
 	query     string
 	sections  []hub.Section       // one per source searched, in hub.Sources order
@@ -456,6 +515,7 @@ func (a *app) forgetHubItem(it hub.Item) {
 	if a.hub == nil || !a.hub.Forget(it.Source, it.ID) {
 		return
 	}
+	a.companionHistoryChanged()
 	a.hubRev++
 	a.hubUI.items = a.hub.Visible(a.hubUI.items)
 	a.hubUI.itemsRev++
@@ -690,6 +750,9 @@ func (a *app) hubCover(src hub.Source, url string, edge int) *ui.Bitmap {
 // keeps no play address, and one would have expired.
 func (a *app) hubOpenItem(it hub.Item) {
 	if it.ID == "" && !(it.Source == hub.Douyin && it.Live) {
+		return
+	}
+	if a.hubSourceMissing(it) {
 		return
 	}
 	a.hubUI.open = false
@@ -940,7 +1003,7 @@ func (a *app) hubOverlay(c *ui.Context) {
 					head = iconStar
 				}
 				ui.Icon(c, head).Size(18, 18).TextColor(onOff(a.hubUI.mode == hubPanelBookmarks, starColor, pal.muted))
-				ui.Text(c, tl(title)).FontSize(16).FontWeight(700).TextColor(pal.strong).SingleLine().Shrink(1).MinWidth(0)
+				ui.Text(c, tl(title)).FontSize(16).FontWeight(boldWeight(700)).TextColor(pal.strong).SingleLine().Shrink(1).MinWidth(0)
 				if a.hubUI.mode != hubPanelSearch {
 					a.hubModeSwitcher(c)
 				}
@@ -993,7 +1056,7 @@ func (a *app) hubClearControl(c *ui.Context) {
 	hubPressText(c, "hub-clear-no", "取消", "取消", func() { u.clearAsk = false })
 	b := ui.ButtonBase(c.Key("hub-clear-yes")).Height(26).PaddingX(10).Radius(7).Center().FocusRing(false).Label(tl("确认清空"))
 	b.Background(onOff(b.Hovered(), pal.hover, ui.Transparent)).Border(1, pal.accent).Children(func() {
-		ui.Text(c, tl("确认清空")).FontSize(12).FontWeight(600).TextColor(pal.accent).SingleLine()
+		ui.Text(c, tl("确认清空")).FontSize(12).FontWeight(boldWeight(600)).TextColor(pal.accent).SingleLine()
 	})
 	if b.Clicked() {
 		u.clearAsk = false
@@ -1089,7 +1152,7 @@ func (a *app) hubFilters(c *ui.Context) {
 				if n > 0 {
 					text = fmt.Sprintf("%s %d", label, n)
 				}
-				ui.Text(c, tl(text)).FontSize(12.5).FontWeight(onOff(on, 600, 500)).TextColor(tc).SingleLine()
+				ui.Text(c, tl(text)).FontSize(12.5).FontWeight(boldWeight(onOff(on, 600, 500))).TextColor(tc).SingleLine()
 			})
 			if b.Clicked() {
 				act()
@@ -1242,16 +1305,16 @@ func (a *app) hubHistoryBody(c *ui.Context, panelW float32, cols int) {
 	when := func(it hub.Item) string { return hubWhen(it.WatchedAt, now) }
 	if len(lines) == 0 {
 		ui.Column(c).Gap(4).Padding(20, 22).Children(func() {
-			if a.incognito {
-				ui.Text(c, tl("无痕模式已开启")).FontSize(14).FontWeight(600).TextColor(pal.muted)
+			if a.incognitoFor(u.filter) {
+				ui.Text(c, tl("无痕模式已开启")).FontSize(14).FontWeight(boldWeight(600)).TextColor(pal.muted)
 				ui.Text(c, tl("不再记录观看进度，已有记录暂时隐藏，在设置 → 观看记录里关闭后恢复显示。")).FontSize(12.5).TextColor(pal.faint)
 			} else if key.query != "" {
-				ui.Text(c, tl("没有匹配的观看记录")).FontSize(14).FontWeight(600).TextColor(pal.muted)
+				ui.Text(c, tl("没有匹配的观看记录")).FontSize(14).FontWeight(boldWeight(600)).TextColor(pal.muted)
 			} else if a.hubUI.unfinished {
-				ui.Text(c, tl("没有未看完的记录")).FontSize(14).FontWeight(600).TextColor(pal.muted)
+				ui.Text(c, tl("没有未看完的记录")).FontSize(14).FontWeight(boldWeight(600)).TextColor(pal.muted)
 				ui.Text(c, tl("播到一半的视频和剧集会出现在这里，方便接着上次的位置继续看。")).FontSize(12.5).TextColor(pal.faint)
 			} else {
-				ui.Text(c, tl("还没有观看记录")).FontSize(14).FontWeight(600).TextColor(pal.muted)
+				ui.Text(c, tl("还没有观看记录")).FontSize(14).FontWeight(boldWeight(600)).TextColor(pal.muted)
 				ui.Text(c, tl("在任一模式里播放过的视频和剧集会出现在这里，登录后还会并进各站自己的历史。")).FontSize(12.5).TextColor(pal.faint)
 			}
 		})
@@ -1273,7 +1336,7 @@ func (a *app) hubHistoryBody(c *ui.Context, panelW float32, cols int) {
 		}
 		l := lines[row]
 		if l.day != "" {
-			ui.Text(c, tl(l.day)).FontSize(13).FontWeight(700).TextColor(pal.strong).Padding(14, 22, 6, 22)
+			ui.Text(c, tl(l.day)).FontSize(13).FontWeight(boldWeight(700)).TextColor(pal.strong).Padding(14, 22, 6, 22)
 			return
 		}
 		a.hubEntries(c, "hub-line:"+l.items[0].Key(), l.items, colW, when, a.forgetHubItem)
@@ -1291,7 +1354,7 @@ func (a *app) hubSearchBody(c *ui.Context, panelW float32, cols int) {
 			ui.Row(c.Key("hub-sec:"+string(sec.Source))).Height(40).Padding(8, 22, 0, 22).Gap(8).AlignItems(ui.Center).Children(func() {
 				srcLabel := a.hubSourceLabel(sec.Source)
 				a.hubSourceDot(c, sec.Source)
-				ui.Text(c, tl(srcLabel)).FontSize(13.5).FontWeight(700).TextColor(pal.strong)
+				ui.Text(c, tl(srcLabel)).FontSize(13.5).FontWeight(boldWeight(700)).TextColor(pal.strong)
 				switch {
 				case pending:
 					ui.Text(c, tl("搜索中…")).FontSize(12).TextColor(pal.faint)
@@ -1327,7 +1390,7 @@ func (a *app) hubSearchBody(c *ui.Context, panelW float32, cols int) {
 		}
 		if !found && len(a.hubUI.pending) == 0 && len(a.hubUI.sections) > 0 {
 			ui.Column(c).Gap(4).Padding(16, 22).Children(func() {
-				ui.Text(c, tl("没有找到相关内容")).FontSize(14).FontWeight(600).TextColor(pal.muted)
+				ui.Text(c, tl("没有找到相关内容")).FontSize(14).FontWeight(boldWeight(600)).TextColor(pal.muted)
 				ui.Text(c, tl("试试别的关键词，或者在某个模式里用它自己的搜索页。")).FontSize(12.5).TextColor(pal.faint)
 			})
 		}
@@ -1422,6 +1485,9 @@ func (a *app) hubRow(c *ui.Context, key string, it hub.Item, when string, onForg
 		b := ui.ButtonBase(c.Key(key)).Row().Padding(8, 10).Gap(14).Radius(12).
 			AlignItems(ui.Center).Justify(ui.Start).FocusRing(false).Label(tl(title))
 		openInTab := func(bg bool) {
+			if a.hubSourceMissing(it) {
+				return
+			}
 			if !bg {
 				a.hubUI.open = false
 			}
@@ -1434,12 +1500,12 @@ func (a *app) hubRow(c *ui.Context, key string, it hub.Item, when string, onForg
 		b.Children(func() {
 			a.hubThumb(c, it)
 			ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(6).AlignItems(ui.Stretch).Children(func() {
-				t := ui.Text(c, tl(title)).FontSize(14).FontWeight(600).TextColor(pal.text).MaxLines(2)
+				t := ui.Text(c, tl(title)).FontSize(14).FontWeight(boldWeight(600)).TextColor(pal.text).MaxLines(2)
 				switch {
 				case onForget != nil && a.hub != nil:
-					t.Padding(0, 46, 0, 0)
+					t.Padding(0, 68, 0, 0)
 				case onForget != nil || a.hub != nil:
-					t.Padding(0, 22, 0, 0)
+					t.Padding(0, onOff(a.hub != nil, float32(44), 22), 0, 0)
 				}
 				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 					a.hubSourceDot(c, it.Source)
@@ -1448,6 +1514,9 @@ func (a *app) hubRow(c *ui.Context, key string, it hub.Item, when string, onForg
 						meta += " · " + sub
 					}
 					ui.Text(c, tl(meta)).FontSize(12).TextColor(pal.muted).SingleLine().Shrink(1).MinWidth(0)
+					if !a.hubSourceReady(it.Source) {
+						ui.Text(c, tl("插件未启用")).FontSize(12).TextColor(pal.faint).SingleLine().Shrink(0)
+					}
 				})
 				p := hubProgressText(it)
 				if p == "" && when == "" {
@@ -1479,7 +1548,7 @@ func (a *app) hubRow(c *ui.Context, key string, it hub.Item, when string, onForg
 			}
 			star.HandleInput(func(ev ui.InputEvent) bool {
 				if ev.Kind == ui.InputPointerDown && ev.Button == 0 {
-					a.toggleLocalBookmark(it)
+					a.toast = onOff(a.toggleLocalBookmark(it), "已加入本地收藏", "已取消本地收藏")
 					return true
 				}
 				return false
@@ -1487,11 +1556,33 @@ func (a *app) hubRow(c *ui.Context, key string, it hub.Item, when string, onForg
 			star.Children(func() {
 				ui.Icon(c, onOff(saved, iconStar, iconStarLine)).Size(12, 12).TextColor(onOff(saved, starColor, pal.muted))
 			})
+			filed := saved && a.hub.InFolder(it)
+			folder := ui.Box(c.Key("hub-bookmark-folder:" + it.Key())).Absolute().Top(6).Right(starRight + 22).
+				Width(20).Height(20).Radius(10).Center().Cursor(ui.CursorPointer).
+				Label(tl("选择本地收藏夹 " + title)).
+				Opacity(onOff(filed || hovered, float32(1), 0))
+			if folder.Hovered() {
+				folder.Background(pal.tabHoverBg)
+			}
+			folder.HandleInput(func(ev ui.InputEvent) bool {
+				if ev.Kind == ui.InputPointerDown && ev.Button == 0 {
+					a.openBookmarkPicker(it, nil)
+					return true
+				}
+				return false
+			})
+			folder.Children(func() {
+				ui.Icon(c, iconFolder).Size(12, 12).TextColor(onOff(filed, starColor, pal.muted))
+			})
 		}
 		if onForget != nil {
+			forget := "删除 " + title
+			if a.hubUI.mode == hubPanelBookmarks && a.hubUI.bookmarkFolder != "" {
+				forget = "移出收藏夹 " + title
+			}
 			x := ui.Box(c.Key("hub-forget-item:" + it.Key())).Absolute().Top(6).Right(6).
 				Width(20).Height(20).Radius(10).Center().Cursor(ui.CursorPointer).
-				Label(tl("删除 " + title)).Opacity(onOff(hovered, float32(1), 0))
+				Label(tl(forget)).Opacity(onOff(hovered, float32(1), 0))
 			if x.Hovered() {
 				x.Background(pal.tabHoverBg)
 			}
@@ -1527,10 +1618,7 @@ func (a *app) hubThumb(c *ui.Context, it hub.Item) {
 				})
 			}
 			if it.Progress > 0 && it.Duration > 0 && !it.Live {
-				frac := min(1, float32(it.Progress)/float32(it.Duration))
-				ui.Box(c).Absolute().Left(0).Right(0).Bottom(0).Height(3).Background(ui.RGBA(255, 255, 255, 0.3)).Children(func() {
-					ui.Box(c).Absolute().Left(0).Top(0).Bottom(0).Width(hubThumbW * frac).Background(a.hubSourceColor(it.Source))
-				})
+				a.watchBar(c, watchedFrac(it, 0), a.hubSourceColor(it.Source))
 			}
 		}
 	})
@@ -1551,10 +1639,13 @@ func hubItemTitle(it hub.Item) string {
 // series.
 func hubItemSub(it hub.Item) string {
 	var parts []string
-	if s := strings.TrimSpace(it.Author); s != "" && s != strings.TrimSpace(it.Title) {
-		parts = append(parts, s)
+	author, episode := hubItemEpisode(it)
+	if author != "" && author != strings.TrimSpace(it.Title) {
+		parts = append(parts, author)
 	}
-	if it.Episode > 0 {
+	if episode != "" {
+		parts = append(parts, episode)
+	} else if it.Episode > 0 && it.ContentKind != "movie" {
 		if it.Source == hub.Fanqie || it.Source == hub.Weread {
 			parts = append(parts, fmt.Sprintf("第 %d 章", it.Episode))
 		} else {
@@ -1562,6 +1653,20 @@ func hubItemSub(it hub.Item) string {
 		}
 	}
 	return strings.Join(parts, " · ")
+}
+
+// hubItemEpisode is an entry's author and, when its season is known, its
+// episode: Episode alone counts from 1 in every season. Earlier versions kept
+// that episode in Author.
+func hubItemEpisode(it hub.Item) (author, episode string) {
+	author = strings.TrimSpace(it.Author)
+	if e, ok := plugin.ParseEpisodeRef(author); ok && e.Season != plugin.NoSeason {
+		author, episode = "", e.String()
+	}
+	if e, ok := plugin.ParseEpisodeRef(it.EpisodeTitle); ok && e.Season != plugin.NoSeason {
+		episode = e.String()
+	}
+	return author, episode
 }
 
 // hubProgressText says how far an entry was watched, as B站's history does.

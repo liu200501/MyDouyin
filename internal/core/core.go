@@ -28,6 +28,7 @@ import (
 	"douyin/internal/media"
 	"douyin/internal/netproxy"
 	"douyin/internal/plugin"
+	"douyin/internal/securestore"
 	"douyin/internal/tvbox"
 )
 
@@ -43,9 +44,12 @@ type Config struct {
 	NoHEVC          bool   `json:"noHevc"` // the device has no HEVC decoder, hardware or software
 	// UTCOffsetSec is the device's time zone, in seconds east of UTC. Go takes
 	// the local zone of Android and iOS for UTC, so their apps send it (#1467).
-	UTCOffsetSec int              `json:"utcOffsetSec"`
-	ConfigDir    string           `json:"-"`
-	Plugins      *plugin.Registry `json:"-"`
+	UTCOffsetSec int `json:"utcOffsetSec"`
+	// SecretKey seals the login files (securestore), from the Android Keystore
+	// or the iOS Keychain. Empty leaves them as they are.
+	SecretKey []byte           `json:"secretKey"`
+	ConfigDir string           `json:"-"`
+	Plugins   *plugin.Registry `json:"-"`
 }
 
 // Info is what startCore returns.
@@ -94,9 +98,11 @@ type Core struct {
 	// remoteKey is the phone remote's secret, in the URL its QR code holds.
 	remoteKey string
 	comp      *companionState
+	sync      *webdavSync
 	hidden    *hiddenStore
 	update    tvUpdater
 	downloads *downloads
+	cast      caster
 
 	resumeMu sync.Mutex
 	mu       sync.Mutex
@@ -123,8 +129,9 @@ func maxKeepSessions() int {
 }
 
 // maxMultiLiveSessions is how many live sessions a KeepLive play keeps
-// pulling at once: the iOS app's 1+2 and 2x2 live grids.
-const maxMultiLiveSessions = 4
+// pulling at once: the four rooms of the phone apps' 2x2 live grid, and the
+// one a pane is leaving, which closes only once its next room has come (#1508).
+const maxMultiLiveSessions = 5
 
 // Start starts a core over dataDir and cacheDir. It points the process's
 // config, cache and temp directories there, as the packages find their
@@ -156,6 +163,10 @@ func Start(dataDir, cacheDir string, cfg Config) (*Core, error) {
 	if cfg.UTCOffsetSec != 0 {
 		time.Local = time.FixedZone("", cfg.UTCOffsetSec)
 	}
+	if key := cfg.SecretKey; len(key) > 0 {
+		securestore.Use(securestore.NewKey(func() ([]byte, error) { return key, nil }))
+		cfg.SecretKey = nil
+	}
 	media.SetHEVC(!cfg.NoHEVC)
 	if err := netproxy.SetRuntimeSystemProxy(cfg.SystemProxy); err != nil {
 		return nil, err
@@ -174,7 +185,7 @@ func Start(dataDir, cacheDir string, cfg Config) (*Core, error) {
 		return nil, err
 	}
 	settings := openSettings(filepath.Join(dataDir, "tv-settings.json"))
-	log.SetPaused(settings.Get().Incognito)
+	log.SetPause(settings.Get().incognitoPause())
 	netproxy.SetReleaseSource(settings.Get().ReleaseSource)
 	reg := cfg.Plugins
 	ownsPlugins := false
@@ -197,6 +208,7 @@ func Start(dataDir, cacheDir string, cfg Config) (*Core, error) {
 		pluginModes: map[Mode]plugin.Manifest{},
 		remoteKey:   randHex(6),
 		hidden:      openHidden(filepath.Join(dataDir, "hub-hidden.json")),
+		cast:        caster{discover: tvbox.DiscoverCastDevices},
 	}
 	c.env = &env{
 		dataDir:    dataDir,
@@ -223,11 +235,13 @@ func Start(dataDir, cacheDir string, cfg Config) (*Core, error) {
 	c.downloads = openDownloads(c)
 	c.localStore = newLocalStore(dataDir)
 	c.olStore = newLocalOLStore(dataDir)
+	c.sync = newWebDAVSync(c)
 	if err := c.listen(); err != nil {
 		c.Stop()
 		return nil, err
 	}
 	c.comp = newCompanionState(c)
+	c.sync.start()
 	return c, nil
 }
 
@@ -513,6 +527,7 @@ func (c *Core) Stop() {
 	if c.comp != nil {
 		c.comp.close()
 	}
+	c.sync.auto.SetOn(false, 0)
 	c.mu.Lock()
 	c.stopped = true
 	apiSrv := c.api
@@ -530,6 +545,7 @@ func (c *Core) Stop() {
 	if apiLn != nil {
 		_ = apiLn.Close()
 	}
+	c.cast.stop()
 	if c.downloads != nil {
 		c.downloads.close()
 	}

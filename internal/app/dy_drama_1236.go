@@ -2,7 +2,6 @@ package app
 
 import (
 	"fmt"
-	"strings"
 
 	"github.com/egoist/mygo/ui"
 
@@ -23,6 +22,7 @@ type dyDramaList struct {
 	msg, emptyText string
 	gen            int
 	gridList       ui.ListState
+	creatorMixes   bool // the 合集 tab of an author's page, beside 短剧 (#1470)
 	collectedMode  bool // true for 我的收藏短剧 & 我的收藏→合集收藏 (#1189)
 	episodeGrid    bool // true for mix/drama episode page with watched contrast (#1189)
 	syncedRev      int  // last dyMixStore revision merged into items (#1189)
@@ -71,13 +71,19 @@ func (a *app) moreDramas(p *page) {
 	}()
 }
 
-func (a *app) openCreatorDramas(p *page) {
+// openCreatorDramas lists an author's 短剧, or with mixes their 合集 (#1470).
+func (a *app) openCreatorDramas(p *page, mixes bool) {
 	if a.c == nil || p == nil || p.authorID == "" {
 		return
 	}
 	client, secUID := a.c, p.authorID
+	list, empty := client.CreatorDramas, "该作者暂无短剧"
+	if mixes {
+		list, empty = client.CreatorMixes, "该作者暂无合集"
+	}
 	dp := &page{title: p.title, authorID: p.authorID, user: p.user, grid: true, covers: portraitCovers,
-		dramas: newDyDramaList(func() dy.Pager[dy.Drama] { return client.CreatorDramas(secUID) }, false, "该作者暂无短剧")}
+		dramas: newDyDramaList(func() dy.Pager[dy.Drama] { return list(secUID) }, false, empty)}
+	dp.dramas.creatorMixes = mixes
 	a.open(dp)
 	a.moreDramas(dp)
 }
@@ -161,22 +167,35 @@ func (a *app) dyDramaEpisodeHeader(c *ui.Context, p *page) {
 	ui.Row(c.Key("dy-drama-ep-head")).Padding(0, 24, 12, 24).Gap(14).AlignItems(ui.Center).Children(func() {
 		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(4).Children(func() {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, rawStr(firstNonEmptyStr(d.Title, d.ID))).FontSize(17).FontWeight(700).TextColor(pal.strong).SingleLine().Shrink(1).MinWidth(0)
+				ui.Text(c, rawStr(firstNonEmptyStr(d.Title, d.ID))).FontSize(17).FontWeight(boldWeight(700)).TextColor(pal.strong).SingleLine().Shrink(1).MinWidth(0)
 				ui.Box(c).Padding(2, 7).Radius(6).Background(pal.pillBg).Border(1, pal.pillBorder).Children(func() {
 					ui.Text(c, tl(dramaEpisodeBadge(*d))).FontSize(11.5).TextColor(pal.muted).SingleLine()
 				})
 				if st.Total > 0 {
 					if st.Unwatched > 0 {
-						ui.Text(c, tl(fmt.Sprintf("还有 %d 集未观看", st.Unwatched))).FontSize(12).FontWeight(600).TextColor(pal.accent).SingleLine()
+						ui.Text(c, tl(fmt.Sprintf("还有 %d 集未观看", st.Unwatched))).FontSize(12).FontWeight(boldWeight(600)).TextColor(pal.accent).SingleLine()
 					} else {
 						ui.Text(c, tl("已全部看完")).FontSize(12).TextColor(pal.faint).SingleLine()
 					}
 				}
 			})
-			meta := strings.Trim(strings.Join([]string{onOff(d.Author != "", "@"+d.Author, ""), onOff(d.Plays > 0, count(int(d.Plays))+" 播放", "")}, " · "), " ·")
-			if meta != "" {
-				ui.Text(c, rawStr(meta)).FontSize(12).TextColor(pal.faint).SingleLine()
-			}
+			ui.Row(c).AlignItems(ui.Center).Children(func() {
+				plays := onOff(d.Plays > 0, count(int(d.Plays))+" 播放", "")
+				if d.Author != "" {
+					name := tl("@"+d.Author) + a.remark(d.AuthorID)
+					b := ui.ButtonBase(c.Key("author")).FocusRing(false).Label(rawStr(name)).Shrink(1).MinWidth(0).Disabled(d.AuthorID == "")
+					b.Children(func() {
+						ui.Text(c, rawStr(name)).FontSize(12).TextColor(onOff(b.Hovered(), pal.accent, pal.faint)).SingleLine()
+					})
+					if b.Clicked() {
+						a.openAuthor(p, d.Author, d.AuthorID)
+					}
+					plays = onOff(plays != "", " · "+plays, "")
+				}
+				if plays != "" {
+					ui.Text(c, tl(plays)).FontSize(12).TextColor(pal.faint).SingleLine().Shrink(0)
+				}
+			})
 		})
 		a.mixCollectButton(c, "dy-drama-collect", d.ID, func() { a.toggleMixCollectFromDrama(*d) })
 		if len(p.list) > 0 && ui.Button(c.Key("dy-drama-play-first"), tl("从第 1 集播放")).Clicked() {
@@ -213,16 +232,20 @@ func (a *app) dyDramaGrid(c *ui.Context, p *page) {
 		inner -= 360 + 16
 	}
 	cols := max(2, int((inner+16)/(portraitCovers.minWidth()+16)))
-	nRows := (len(dl.items) + cols - 1) / cols
+	n := p.find.count(len(dl.items))
+	nRows := (n + cols - 1) / cols
 	a.registerBackToTopList(&dl.gridList)
 	dl.gridList.KeepOffset = true
 	ui.List(c.Key("dy-drama-grid:"+p.title), &dl.gridList, nRows+1, func(row int) {
-		if row >= nRows-1 && !dl.done && dl.msg == "" {
+		if p.find.hits == nil && row >= nRows-1 && !dl.done && dl.msg == "" {
 			a.moreDramas(p)
 		}
 		if row == nRows {
 			ui.Row(c.Key("dy-drama-foot")).Padding(24, 0, 32, 0).Justify(ui.Center).Gap(10).AlignItems(ui.Center).Children(func() {
 				text := onOff(dl.fetching, "载入中…", onOff(dl.done, onOff(len(dl.items) == 0, firstNonEmptyStr(dl.emptyText, "暂无短剧"), "没有更多了"), ""))
+				if p.find.hits != nil && n == 0 && !dl.fetching {
+					text = "已加载的内容中没有匹配结果"
+				}
 				if dl.msg != "" {
 					text = dl.msg
 					if ui.Button(c.Key("retry-dramas"), tl("重试")).Clicked() {
@@ -238,10 +261,10 @@ func (a *app) dyDramaGrid(c *ui.Context, p *page) {
 		}
 		ui.Row(c).Padding(0, barGutter, 24, 24).Gap(16).AlignItems(ui.Start).Children(func() {
 			for j := range cols {
-				if idx := row*cols + j; idx >= len(dl.items) {
+				if idx := row*cols + j; idx >= n {
 					ui.Box(c).Grow(1).Basis(0).MinWidth(0)
 				} else {
-					a.dyDramaCard(c, dl.items[idx], dl.collectedMode)
+					a.dyDramaCard(c, dl.items[p.find.index(idx)], dl.collectedMode)
 				}
 			}
 		})
@@ -316,13 +339,13 @@ func (a *app) dyDramaEpisodeCard(c *ui.Context, p *page, idx int, s *slot) {
 			if v.Mix.Episode > 0 {
 				ui.Row(c).Absolute().Top(8).Left(8).Height(20).PaddingX(7).Radius(5).AlignItems(ui.Center).
 					Background(ui.RGBA(0, 0, 0, 0.65)).Children(func() {
-					ui.Text(c, tl(fmt.Sprintf("第 %d 集", v.Mix.Episode))).FontSize(11).FontWeight(600).TextColor(white)
+					ui.Text(c, tl(fmt.Sprintf("第 %d 集", v.Mix.Episode))).FontSize(11).FontWeight(boldWeight(600)).TextColor(white)
 				})
 			}
 			if !watched {
 				ui.Row(c).Absolute().Top(8).Right(8).Height(20).PaddingX(7).Radius(5).AlignItems(ui.Center).
 					Background(pal.accent).Children(func() {
-					ui.Text(c, tl("未看")).FontSize(11).FontWeight(700).TextColor(white)
+					ui.Text(c, tl("未看")).FontSize(11).FontWeight(boldWeight(700)).TextColor(white)
 				})
 			} else {
 				ui.Row(c).Absolute().Top(8).Right(8).Height(20).PaddingX(7).Radius(5).AlignItems(ui.Center).
@@ -337,7 +360,7 @@ func (a *app) dyDramaEpisodeCard(c *ui.Context, p *page, idx int, s *slot) {
 				ui.Text(c, tl(lengthLabel(v))).FontSize(12).FontWeight(500).TextColor(white)
 			})
 		})
-		ui.Text(c, rawStr(v.Desc)).FontSize(14).FontWeight(fw).TextColor(tc).MaxLines(2)
+		ui.Text(c, rawStr(v.Desc)).FontSize(14).FontWeight(boldWeight(fw)).TextColor(tc).MaxLines(2)
 	})
 	if b.Hovered() {
 		a.img.get(v.Poster)
@@ -370,12 +393,12 @@ func (a *app) dyDramaCard(c *ui.Context, d dy.Drama, collectedMode bool) {
 			}
 			ui.Row(c).Absolute().Top(8).Left(8).Height(20).PaddingX(7).Radius(5).AlignItems(ui.Center).
 				Background(ui.RGBA(0, 0, 0, 0.65)).Children(func() {
-				ui.Text(c, tl(dramaEpisodeBadge(d))).FontSize(11).FontWeight(600).TextColor(white)
+				ui.Text(c, tl(dramaEpisodeBadge(d))).FontSize(11).FontWeight(boldWeight(600)).TextColor(white)
 			})
 			if collectedMode && st.HasUpdate {
 				ui.Row(c).Absolute().Top(8).Right(8).Height(20).PaddingX(7).Radius(5).AlignItems(ui.Center).
 					Background(pal.accent).Children(func() {
-					ui.Text(c, tl(fmt.Sprintf("更新 +%d 集", st.NewEpisodes))).FontSize(11).FontWeight(700).TextColor(white)
+					ui.Text(c, tl(fmt.Sprintf("更新 +%d 集", st.NewEpisodes))).FontSize(11).FontWeight(boldWeight(700)).TextColor(white)
 				})
 			}
 			if d.Plays > 0 {
@@ -390,12 +413,12 @@ func (a *app) dyDramaCard(c *ui.Context, d dy.Drama, collectedMode bool) {
 		if collectedMode {
 			titleColor, titleWeight = mixCardTitleStyle(st)
 		}
-		ui.Text(c, rawStr(label)).FontSize(14).FontWeight(titleWeight).TextColor(titleColor).MaxLines(2)
+		ui.Text(c, rawStr(label)).FontSize(14).FontWeight(boldWeight(titleWeight)).TextColor(titleColor).MaxLines(2)
 		if collectedMode && st.Total > 0 {
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 				if st.Unwatched > 0 {
 					ui.Box(c).Padding(2, 6).Radius(4).Background(pal.accent.Alpha(0.14)).Children(func() {
-						ui.Text(c, tl(fmt.Sprintf("还有 %d 集未观看", st.Unwatched))).FontSize(11).FontWeight(600).TextColor(pal.accent).SingleLine()
+						ui.Text(c, tl(fmt.Sprintf("还有 %d 集未观看", st.Unwatched))).FontSize(11).FontWeight(boldWeight(600)).TextColor(pal.accent).SingleLine()
 					})
 				} else {
 					ui.Box(c).Padding(2, 6).Radius(4).Background(pal.pillBg).Children(func() {

@@ -1,12 +1,37 @@
 import Foundation
 import UIKit
 
+/// A Douyin friend or group chat offered by Douyin's in-app share panel.
+struct DouyinShareFriendItem: Identifiable, Hashable, Sendable {
+    let id: String
+    let uid: String
+    let name: String
+    let nickname: String
+    let avatarURL: URL?
+    let rawAvatarURL: String
+    let isGroup: Bool
+    let artworkMood: ArtworkMood
+
+    var cacheKey: String {
+        (isGroup ? "g:" : "u:") + id
+    }
+}
+
+/// Outcome of sending a Douyin video share card to a friend or group chat.
+struct DouyinShareSendResult: Hashable, Sendable {
+    let ok: Bool
+    let unconfirmed: Bool
+    let noteError: String
+    let message: String
+}
+
 /// The app's data, fetched from the Go core: the async counterpart of `MediaRepository`.
 protocol AsyncMediaRepository: Sendable {
     func modeStatuses() async throws -> [ModeID: ModeStatusInfo]
     func channels(for mode: ModeID) async throws -> [ChannelTab]
     func feed(mode: ModeID, channelId: String, cursor: String, filter: [String: String]) async throws -> PagedFeedResult
     func detail(for card: MediaCard) async throws -> MediaDetailData
+    func detail(for card: MediaCard, refresh: Bool) async throws -> MediaDetailData
     /// The episodes and where to resume, as a player needs them: no wait on what only the detail
     /// page shows (#1148).
     func playerDetail(for card: MediaCard) async throws -> MediaDetailData
@@ -21,10 +46,11 @@ protocol AsyncMediaRepository: Sendable {
     func emotePanel(for card: MediaCard) async throws -> [EmotePackageItem]
     /// An empty `itemId` opens where the book was left.
     func chapter(mode: ModeID, bookId: String, itemId: String) async throws -> ReadChapterData
+    func chapter(mode: ModeID, bookId: String, itemId: String, refresh: Bool) async throws -> ReadChapterData
     func search(query: String, mode: ModeID?, cursor: String) async throws -> [SearchSectionData]
     func hotKeywords(for mode: ModeID) async throws -> [String]
     func history(limit: Int) async throws -> [MediaCard]
-    func play(_ card: MediaCard, routeId: String, episodeIndex: Int, episodeId: String, quality: String, audioQuality: String, audioTrack: String, keepLive: Bool) async throws -> PlaySessionData
+    func play(_ card: MediaCard, routeId: String, episodeIndex: Int, episodeId: String, quality: String, wantQuality: String, audioQuality: String, audioTrack: String, keepLive: Bool) async throws -> PlaySessionData
     func tvboxSources() async throws -> [TvboxSourceItem]
     func liveGroups() async throws -> [LiveGroupItem]
     func diskList(sourceId: String, path: String) async throws -> [DiskEntryItem]
@@ -32,6 +58,26 @@ protocol AsyncMediaRepository: Sendable {
     /// The core's settings over `local`, which keeps what only the iOS app has (appearance, reader).
     func settings(local: AppSettings) async throws -> AppSettings
     func saveSettings(_ settings: AppSettings) async throws -> AppSettings
+    func douyinShareFriends() async throws -> [DouyinShareFriendItem]
+    func shareDouyinVideo(videoId: String, to friend: DouyinShareFriendItem, note: String) async throws -> DouyinShareSendResult
+}
+
+extension AsyncMediaRepository {
+    func detail(for card: MediaCard, refresh: Bool) async throws -> MediaDetailData {
+        try await detail(for: card)
+    }
+
+    func chapter(mode: ModeID, bookId: String, itemId: String, refresh: Bool) async throws -> ReadChapterData {
+        try await chapter(mode: mode, bookId: bookId, itemId: itemId)
+    }
+
+    func douyinShareFriends() async throws -> [DouyinShareFriendItem] {
+        await MainActor.run { MockMediaRepository.shared.douyinShareFriends() }
+    }
+
+    func shareDouyinVideo(videoId: String, to friend: DouyinShareFriendItem, note: String) async throws -> DouyinShareSendResult {
+        DouyinShareSendResult(ok: true, unconfirmed: false, noteError: "", message: "")
+    }
 }
 
 /// `AsyncMediaRepository` over `CoreClient`: wire DTOs in, domain models out.
@@ -69,7 +115,11 @@ final class CoreMediaRepository: AsyncMediaRepository {
     }
 
     func detail(for card: MediaCard) async throws -> MediaDetailData {
-        detail(try await client.detail(card: wireCard(card)))
+        try await detail(for: card, refresh: false)
+    }
+
+    func detail(for card: MediaCard, refresh: Bool) async throws -> MediaDetailData {
+        detail(try await client.detail(card: wireCard(card), refresh: refresh))
     }
 
     func playerDetail(for card: MediaCard) async throws -> MediaDetailData {
@@ -101,6 +151,8 @@ final class CoreMediaRepository: AsyncMediaRepository {
         if card.source == .hongguo, !ep.isEmpty {
             return "\(card.id):\(ep)"
         }
+        // A Bilibili post's comments are filed under its own thread, not under its `dyn:` id (#1134).
+        if let thread = card.extra["commentTarget"]?.stringValue, !thread.isEmpty { return thread }
         return card.id
     }
 
@@ -120,6 +172,10 @@ final class CoreMediaRepository: AsyncMediaRepository {
         )
     }
 
+    func translateTexts(_ texts: [String], source: ModeID) async throws -> [String] {
+        try await client.translateTexts(mode: source, texts: texts)
+    }
+
     func emotePanel(for card: MediaCard) async throws -> [EmotePackageItem] {
         let source = card.source
         return try await client.emotePanel(mode: source).packages.map { pkg in
@@ -133,7 +189,11 @@ final class CoreMediaRepository: AsyncMediaRepository {
     }
 
     func chapter(mode: ModeID, bookId: String, itemId: String) async throws -> ReadChapterData {
-        chapter(try await client.readChapter(mode: mode, book: bookId, item: itemId), source: mode)
+        try await chapter(mode: mode, bookId: bookId, itemId: itemId, refresh: false)
+    }
+
+    func chapter(mode: ModeID, bookId: String, itemId: String, refresh: Bool) async throws -> ReadChapterData {
+        chapter(try await client.readChapter(mode: mode, book: bookId, item: itemId, refresh: refresh), source: mode)
     }
 
     // MARK: - Comic
@@ -257,12 +317,25 @@ final class CoreMediaRepository: AsyncMediaRepository {
         try await client.history(limit: limit).map(card)
     }
 
+    func localHistory(limit: Int) async throws -> [MediaCard] {
+        try await client.history(limit: limit, remote: false).map(card)
+    }
+
+    func bookmarks() async throws -> [MediaCard] {
+        try await client.bookmarks().map(card)
+    }
+
+    func setBookmark(_ card: MediaCard, saved: Bool) async throws {
+        try await client.setBookmark(wireCard(card), saved: saved)
+    }
+
     func play(
         _ card: MediaCard,
         routeId: String = "",
         episodeIndex: Int = 0,
         episodeId: String = "",
         quality: String = "",
+        wantQuality: String = "",
         audioQuality: String = "",
         audioTrack: String = "",
         keepLive: Bool = false
@@ -270,7 +343,7 @@ final class CoreMediaRepository: AsyncMediaRepository {
         let wire = wireCard(card)
         let request = CorePlayRequest(
             source: wire.source, id: card.id, routeId: routeId, episodeIndex: episodeIndex,
-            episodeId: episodeId, quality: quality, audioQuality: audioQuality, audioTrack: audioTrack, extra: card.extra,
+            episodeId: episodeId, quality: quality, wantQuality: wantQuality, audioQuality: audioQuality, audioTrack: audioTrack, extra: card.extra,
             keepLive: keepLive ? true : nil
         )
         return playSession(try await client.play(request: request))
@@ -313,6 +386,43 @@ final class CoreMediaRepository: AsyncMediaRepository {
         let base = try await client.settings()
         let saved = try await client.saveSettings(Self.coreSettings(from: settings, base: base))
         return Self.appSettings(from: saved, local: settings)
+    }
+
+    func douyinShareFriends() async throws -> [DouyinShareFriendItem] {
+        try await client.douyinShareFriends().map(douyinShareFriend)
+    }
+
+    func shareDouyinVideo(videoId: String, to friend: DouyinShareFriendItem, note: String) async throws -> DouyinShareSendResult {
+        let avatar = friend.rawAvatarURL.isEmpty ? client.rawImageURL(friend.avatarURL) : friend.rawAvatarURL
+        let result = try await client.shareDouyinVideo(CoreDouyinShareRequest(
+            videoId: videoId,
+            targetId: friend.id,
+            name: friend.name,
+            avatar: avatar,
+            group: friend.isGroup,
+            note: note
+        ))
+        return DouyinShareSendResult(
+            ok: result.ok,
+            unconfirmed: result.unconfirmed,
+            noteError: result.noteError,
+            message: result.message
+        )
+    }
+
+    func douyinShareFriend(_ wire: CoreDouyinShareFriend) -> DouyinShareFriendItem {
+        let avatarURL = resolveCardImageURL(wire.avatar, source: ModeID.douyin.rawValue)
+        let rawAvatar = client.rawImageURL(avatarURL)
+        return DouyinShareFriendItem(
+            id: wire.id,
+            uid: wire.uid,
+            name: wire.name.isEmpty ? (wire.nickname.isEmpty ? "抖音用户" : wire.nickname) : wire.name,
+            nickname: wire.nickname,
+            avatarURL: avatarURL,
+            rawAvatarURL: rawAvatar,
+            isGroup: wire.group,
+            artworkMood: Self.mood(seed: "douyin-friend/\(wire.group ? "g" : "u")/\(wire.id)")
+        )
     }
 
     // MARK: - Cards
@@ -480,7 +590,9 @@ final class CoreMediaRepository: AsyncMediaRepository {
         // Hongguo's "recommend" (刷剧) swipes drama after drama, as Douyin's 推荐 does. The core lists it
         // as short_feed now and 推荐's posters as "discover" (#935); older cores listed it as a grid.
         let kind = mode == .hongguo && wire.id == "recommend" ? .dramaFeed : channelKind(wire.kind, mode: mode)
-        return ChannelTab(id: wire.id, title: wire.title, kind: kind)
+        // 推特's swipe tab, among tabs that are lists, says what it does (#1452).
+        let title = mode.isTimelineLayout && kind == .shortFeed && wire.title == "视频" ? "刷视频" : wire.title
+        return ChannelTab(id: wire.id, title: title, kind: kind)
     }
 
     static func channelKind(_ kind: String, mode: ModeID) -> ChannelKind {
@@ -524,7 +636,7 @@ final class CoreMediaRepository: AsyncMediaRepository {
             shelves: shelves,
             gridItems: gridItems
         )
-        return PagedFeedResult(snapshot: snapshot, filters: filters, nextCursor: page.nextCursor, hasMore: page.hasMore)
+        return PagedFeedResult(snapshot: snapshot, filters: filters, nextCursor: page.nextCursor, hasMore: page.hasMore, prevCursor: page.prevCursor, itemsError: page.itemsError)
     }
 
     func detail(_ wire: CoreDetail) -> MediaDetailData {
@@ -533,7 +645,8 @@ final class CoreMediaRepository: AsyncMediaRepository {
             MediaRoute(id: route.id, name: route.name, qualityHint: "", episodes: route.episodes.map { episode in
                 EpisodeItem(
                     index: episode.index, id: episode.id, title: episode.title, durationSec: episode.durationSec,
-                    isCurrent: route.id == wire.resumeRouteId && episode.index == wire.resumeEpisodeIndex, badge: ""
+                    isCurrent: route.id == wire.resumeRouteId && episode.index == wire.resumeEpisodeIndex, badge: "",
+                    label: episode.extra["episodeLabel"]?.stringValue ?? "", shortTitle: episode.extra["shortTitle"]?.stringValue ?? ""
                 )
             })
         }
@@ -558,11 +671,16 @@ final class CoreMediaRepository: AsyncMediaRepository {
             relatedCards = wire.related.map(card)
         }
 
+        let producer = wire.card.extra["producer"].flatMap { entry -> DetailProducer? in
+            guard let id = entry["id"]?.stringValue, let name = entry["name"]?.stringValue else { return nil }
+            return DetailProducer(id: id, name: name)
+        }
+
         return MediaDetailData(
             card: main,
             seriesTitle: main.title,
             seriesMeta: meta,
-            studioName: main.author,
+            studioName: producer?.name ?? (main.source == .hongguo ? "" : main.author),
             description: wire.description,
             year: wire.year,
             area: wire.area,
@@ -582,7 +700,8 @@ final class CoreMediaRepository: AsyncMediaRepository {
             followed: wire.followed,
             related: relatedCards,
             comments: [],
-            postBody: wire.postBody.map { postBody($0, source: wire.card.source.rawValue) }
+            postBody: wire.postBody.map { postBody($0, source: wire.card.source.rawValue) },
+            producer: producer
         )
     }
 
@@ -751,7 +870,7 @@ final class CoreMediaRepository: AsyncMediaRepository {
         PagedCommentResult(
             items: page.items.map { commentItem($0, source: source) },
             nextCursor: page.nextCursor, hasMore: page.hasMore, canPost: page.canPost,
-            totalCount: Int(clamping: page.total)
+            totalCount: Int(clamping: page.total), searchWord: page.searchWord
         )
     }
 
@@ -778,7 +897,8 @@ final class CoreMediaRepository: AsyncMediaRepository {
                     likeCount: Int(clamping: reply.likeCount),
                     liked: reply.liked,
                     imageURLs: reply.images.compactMap { client.imageURL(for: $0, source: source.rawValue) },
-                    segments: commentSegments(reply.segments, source: source)
+                    segments: commentSegments(reply.segments, source: source),
+                    translatable: reply.translatable
                 )
             },
             avatarMood: Self.mood(seed: comment.author),
@@ -790,7 +910,8 @@ final class CoreMediaRepository: AsyncMediaRepository {
             isAuthor: comment.isAuthor,
             replyTo: comment.replyTo,
             score: comment.score,
-            segments: commentSegments(comment.segments, source: source)
+            segments: commentSegments(comment.segments, source: source),
+            translatable: comment.translatable
         )
     }
 
@@ -839,7 +960,8 @@ final class CoreMediaRepository: AsyncMediaRepository {
             images: wire.images.compactMap { img in
                 guard let url = URL(string: img.url) else { return nil }
                 return ReadChapterImage(index: img.index, url: url, ratio: img.ratio)
-            }
+            },
+            bookStatus: wire.bookStatus
         )
     }
 
@@ -852,7 +974,9 @@ final class CoreMediaRepository: AsyncMediaRepository {
                 items: section.items.map(card),
                 errorMessage: section.error,
                 errorCode: section.errorCode,
-                nextCursor: section.nextCursor
+                verify: section.verify,
+                nextCursor: section.nextCursor,
+                restCursor: section.restCursor
             )
         }
     }
@@ -883,9 +1007,10 @@ final class CoreMediaRepository: AsyncMediaRepository {
             durationSec: wire.durationSec, progressSec: wire.resumePositionSec, episode: wire.currentEpisodeIndex + 1,
             totalEpisodes: wire.episodes.count, isLive: wire.isLive, isVertical: wire.isVertical,
             viewerCountText: "", likeCountText: MediaFormat.compactCount(Int(clamping: wire.actions.likeCount)),
-            commentCountText: MediaFormat.compactCount(Int(clamping: wire.actions.commentCount)), publishedText: "",
+            commentCountText: MediaFormat.compactCount(Int(clamping: wire.actions.commentCount)), publishedText: wire.pubTime,
             artworkMood: Self.mood(seed: source + "/" + wire.id), artworkMonogram: Self.monogram(wire.title),
             coverURL: client.imageURL(for: wire.cover, source: source),
+            extra: ["ipLabel": wire.ipLabel, "aiNotice": wire.aiNotice].filter { !$0.value.isEmpty }.mapValues { .string($0) },
             authorAvatarURL: client.imageURL(for: wire.authorAvatar, source: source)
         )
         let options = { (list: [CoreQuality]) in list.map { PlayOptionItem(id: $0.id, label: $0.label, active: $0.active) } }
@@ -903,14 +1028,16 @@ final class CoreMediaRepository: AsyncMediaRepository {
             resumePositionSec: wire.resumePositionSec,
             skipIntroSec: wire.skipIntroSec,
             skipOutroSec: wire.skipOutroSec,
+            canSetSkip: wire.canSetSkip,
             qualities: options(wire.qualities),
             audioQualities: options(wire.audioQualities),
             audioTracks: options(wire.audioTracks),
-            routes: wire.routes.map { PlayOptionItem(id: $0.id, label: $0.name, active: $0.active) },
+            routes: wire.routes.map { PlayOptionItem(id: $0.id, label: $0.name, active: $0.active, episode: $0.episode) },
             episodes: wire.episodes.map { episode in
                 EpisodeItem(
                     index: episode.index, id: episode.id, title: episode.title, durationSec: episode.durationSec,
-                    isCurrent: episode.index == wire.currentEpisodeIndex, badge: ""
+                    isCurrent: episode.index == wire.currentEpisodeIndex, badge: "",
+                    label: episode.extra["episodeLabel"]?.stringValue ?? "", shortTitle: episode.extra["shortTitle"]?.stringValue ?? ""
                 )
             },
             currentEpisodeIndex: wire.currentEpisodeIndex,
@@ -936,7 +1063,9 @@ final class CoreMediaRepository: AsyncMediaRepository {
                 shareCount: Int(clamping: wire.actions.shareCount),
                 commentCount: Int(clamping: wire.actions.commentCount)
             ),
-            nextCard: wire.nextCard.map(card)
+            nextCard: wire.nextCard.map(card),
+            photoURLs: wire.photos.compactMap { client.tokenizedURL($0.url) },
+            skipSegments: wire.skipSegments
         )
     }
 
@@ -960,7 +1089,8 @@ final class CoreMediaRepository: AsyncMediaRepository {
             streamKind: url.isFileURL ? .progressive : (PlayStreamKind(rawValue: item.streamType) ?? .hls),
             headers: [:], audioURL: nil, volumeGain: 1,
             aspectRatio: main.isVertical ? 9.0 / 16.0 : 16.0 / 9.0,
-            durationSec: 0, resumePositionSec: 0, skipIntroSec: 0, skipOutroSec: 0,
+            durationSec: 0, resumePositionSec: 0, skipIntroSec: item.skipIntroSec, skipOutroSec: item.skipOutroSec,
+            canSetSkip: item.canSetSkip || item.source == .tvbox, // MyTV downloads from before the core said so
             qualities: [], audioQualities: [], routes: [], episodes: [], currentEpisodeIndex: 0,
             chapters: [], subtitles: [],
             danmaku: DanmakuSourceInfo(supported: false, isLive: false, endpoint: "", wsEndpoint: ""),
@@ -1041,7 +1171,7 @@ final class CoreMediaRepository: AsyncMediaRepository {
         ("流畅 64K", "64k"),
     ]
 
-    private static let automaticQuality = "智能"
+    static let automaticQuality = "智能"
 
     static func appSettings(from core: CoreSettings, local: AppSettings) -> AppSettings {
         var app = local
@@ -1049,6 +1179,7 @@ final class CoreMediaRepository: AsyncMediaRepository {
         app.shortVideoScale = scaleIDs.first { $0.1 == core.shortVideoScale }?.0 ?? .fitCenter
         app.defaultMode = core.defaultMode.rawValue.isEmpty ? local.defaultMode : core.defaultMode
         app.autoplayNext = core.autoNext
+        app.autoNextShuffle = core.autoNextShuffle
         app.skipIntroOutro = core.skipIntroOutro
         app.loudnessNorm = core.loudnessNorm
         app.defaultSpeed = Float(core.defaultSpeed)
@@ -1057,13 +1188,27 @@ final class CoreMediaRepository: AsyncMediaRepository {
         app.danmakuFontScale = Float(core.danmakuSize)
         app.danmakuOpacity = Float(core.danmakuOpacity)
         app.danmakuArea = Float(core.danmakuArea)
+        app.danmakuBehindHeader = core.danmakuBehindHeader
+        app.showsAINotice = core.showAINotice
         app.subtitlesEnabled = core.subtitles
         app.subtitlesBilingual = core.subtitleBilingual
         app.subtitleFontScale = Float(core.subtitleSize)
         app.preferredQuality = core.preferredQuality.isEmpty ? automaticQuality : core.preferredQuality
         app.biliAudioTier = biliAudioTiers.first { $0.wire == core.biliAudioQuality }?.label ?? biliAudioTiers[0].label
+        app.biliSponsor = core.biliSponsor
+        app.biliSponsorServer = core.biliSponsorServer
+        app.biliSponsorPolicy = core.biliSponsorPolicy
+        app.youtubeSignedPlay = core.youtubeSignedPlay
+        app.autoTranslate = core.autoTranslate
+        app.incognito = core.incognito
+        app.incognitoSources = core.incognitoSources
         app.skipLiveInShortFeed = core.skipLive
-        app.hideDouyinPicks = core.hiddenDouyinChannels.contains("picks")
+        app.hiddenDouyinChannels = core.hiddenDouyinChannels
+        app.douyinBlockedAuthors = core.douyinFilter.blockedAuthors
+        app.douyinAds = DouyinAdRules(
+            skips: core.skipAds, enhanced: core.douyinFilter.skipCommerce, inPicks: core.douyinFilter.adsInPicks,
+            keywords: core.douyinFilter.keywords, skipsPhotos: core.douyinFilter.skipPhotos
+        )
         app.tiktokRegion = core.tiktokRegion
         app.overseasProxyURL = core.proxyUrl
         app.tvboxUseProxy = core.tvboxUseProxy
@@ -1085,6 +1230,7 @@ final class CoreMediaRepository: AsyncMediaRepository {
         core.shortVideoScale = scaleIDs.first { $0.0 == app.shortVideoScale }?.1 ?? "fit_center"
         core.defaultMode = app.defaultMode
         core.autoNext = app.autoplayNext
+        core.autoNextShuffle = app.autoNextShuffle
         core.skipIntroOutro = app.skipIntroOutro
         core.loudnessNorm = app.loudnessNorm
         core.defaultSpeed = keep(base.defaultSpeed, app.defaultSpeed)
@@ -1093,6 +1239,8 @@ final class CoreMediaRepository: AsyncMediaRepository {
         core.danmakuSize = keep(base.danmakuSize, app.danmakuFontScale)
         core.danmakuOpacity = keep(base.danmakuOpacity, app.danmakuOpacity)
         core.danmakuArea = keep(base.danmakuArea, app.danmakuArea)
+        core.danmakuBehindHeader = app.danmakuBehindHeader
+        core.showAINotice = app.showsAINotice
         core.subtitles = app.subtitlesEnabled
         core.subtitleBilingual = app.subtitlesBilingual
         core.subtitleSize = keep(base.subtitleSize, app.subtitleFontScale)
@@ -1100,9 +1248,21 @@ final class CoreMediaRepository: AsyncMediaRepository {
         if let tier = biliAudioTiers.first(where: { $0.label == app.biliAudioTier }) {
             core.biliAudioQuality = tier.wire
         }
+        core.biliSponsor = app.biliSponsor
+        core.biliSponsorServer = app.biliSponsorServer
+        core.biliSponsorPolicy = app.biliSponsorPolicy
+        core.youtubeSignedPlay = app.youtubeSignedPlay
+        core.autoTranslate = app.autoTranslate
+        core.incognito = app.incognito
+        core.incognitoSources = app.incognitoSources
         core.skipLive = app.skipLiveInShortFeed
-        core.hiddenDouyinChannels.removeAll { $0 == "picks" }
-        if app.hideDouyinPicks { core.hiddenDouyinChannels.append("picks") }
+        core.hiddenDouyinChannels = app.hiddenDouyinChannels
+        core.douyinFilter.blockedAuthors = app.douyinBlockedAuthors
+        core.skipAds = app.douyinAds.skips
+        core.douyinFilter.skipCommerce = app.douyinAds.enhanced
+        core.douyinFilter.adsInPicks = app.douyinAds.inPicks
+        core.douyinFilter.keywords = app.douyinAds.keywords
+        core.douyinFilter.skipPhotos = app.douyinAds.skipsPhotos
         core.tiktokRegion = app.tiktokRegion
         core.proxyUrl = app.overseasProxyURL
         core.tvboxUseProxy = app.tvboxUseProxy

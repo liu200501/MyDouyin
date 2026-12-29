@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"cmp"
 	"crypto/rand"
 	"crypto/sha256"
@@ -9,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"image"
 	"io/fs"
 	"log"
 	mrand "math/rand/v2"
@@ -24,6 +26,7 @@ import (
 	"time"
 
 	"douyin/internal/dy"
+	"douyin/internal/media"
 	"douyin/internal/tiktok"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -216,10 +219,13 @@ type localVideos struct {
 	counted    *slot // whose play was counted last: another plays before it counts again
 	picking    bool  // the folder dialog is open
 	files      localFileServer
+	saved      func(localStore) // has the other windows take the store
+	covers     *images          // the cards' pictures, by localCoverKey
 
-	trash    func(path string) error // to the system's trash; nil for mygo.Shell.TrashItem
-	confirm  *slot                   // the video asked to go to the trash, until confirmed
-	trashing bool                    // a file on its way there
+	frame    func(path string, edge int) ([]byte, error) // a picture of a video; nil for media.FileThumbnail
+	trash    func(path string) error                     // to the system's trash; nil for mygo.Shell.TrashItem
+	confirm  *slot                                       // the video asked to go to the trash, until confirmed
+	trashing bool                                        // a file on its way there
 
 	catOpen    bool      // the rail's 分类 menu
 	catName    string    // the new category typed there
@@ -275,6 +281,18 @@ func (a *app) loadLocalVideos() {
 	}
 	l.following = localFollowing{}
 	a.loadLocalFollowingCache()
+	l.saved = func(s localStore) {
+		for _, w := range a.allWindows() {
+			w.lv.store = s
+		}
+	}
+	l.covers = newImages(l.cover, a.post)
+	l.covers.slots = make(chan struct{}, 2) // the rest wait for a later frame, where they still show
+	l.covers.releasePixels = true
+	l.covers.keep, l.covers.budget = 96, 56<<20 // as 推荐's grid
+	if a.cacheDir != "" {
+		l.covers.cacheDir, l.covers.cacheKeep = filepath.Join(a.cacheDir, "local-covers"), localCoverFiles
+	}
 	p := &page{title: "本地", grid: true, covers: portraitCovers, local: &localPageState{kind: localPageRoot}}
 	p.restart = func() dy.Pager[dy.Video] { return a.localFollowingPager() }
 	p.next = p.restart()
@@ -285,6 +303,9 @@ func (a *app) loadLocalVideos() {
 }
 
 func (l *localVideos) save() {
+	if l.saved != nil {
+		l.saved(l.store)
+	}
 	if l.file == "" {
 		return
 	}
@@ -804,7 +825,7 @@ func localTab(c *ui.Context, key, label string, on bool) bool {
 		case b.Hovered():
 			color = pal.text
 		}
-		ui.Text(c, tl(label)).FontSize(15).FontWeight(onOff(on, 700, 500)).TextColor(color).SingleLine()
+		ui.Text(c, tl(label)).FontSize(15).FontWeight(boldWeight(onOff(on, 700, 500))).TextColor(color).SingleLine()
 		bar := ui.Box(c).Width(16).Height(3).Radius(2)
 		if on {
 			bar.Background(pal.accent)
@@ -889,7 +910,47 @@ func (a *app) localGrid(c *ui.Context, p *page) {
 	}).Grow(1).Padding(4, 0, 0, 0)
 }
 
-// localCardTints color a card by its folder: a file has no cover to show.
+// localCoverFiles is how many cards' pictures stay on disk, some 50 KB each.
+const localCoverFiles = 1000
+
+// localCoverKey names the picture of v's file as it is now: a changed file
+// has another.
+func localCoverKey(v dy.Video) string {
+	return fmt.Sprintf("%s|%d|%d", v.ID, v.Size, v.Created.UnixNano())
+}
+
+// cover is the picture of the video at path: the one saved beside it under
+// its name, as downloads save their covers, else one the system makes of it.
+func (l *localVideos) cover(path string) ([]byte, error) {
+	for _, ext := range []string{".jpg", ".jpeg", ".png", ".webp"} {
+		side := videoSidecarBase(path) + ext
+		if info, err := os.Stat(side); err != nil || !info.Mode().IsRegular() || info.Size() > 16<<20 {
+			continue
+		}
+		if raw, err := os.ReadFile(side); err == nil {
+			if _, _, err := image.DecodeConfig(bytes.NewReader(raw)); err == nil {
+				return raw, nil
+			}
+		}
+	}
+	if l.frame != nil {
+		return l.frame(path, coverEdge)
+	}
+	return media.FileThumbnail(path, coverEdge)
+}
+
+// localCover is the picture of v's card, nil while it has none. Only a card
+// on screen asks, and none is made while a video plays in a window beside:
+// it would share its decoder.
+func (a *app) localCover(v dy.Video) *ui.Bitmap {
+	im, key := a.lv.covers, localCoverKey(v)
+	if a.awake != nil && (im == nil || im.m[key] == nil) {
+		return nil
+	}
+	return im.getKeyed(key, localVideoPath(v), coverEdge)
+}
+
+// localCardTints color a card by its folder, under its cover.
 var localCardTints = [...][2]ui.Color{
 	{ui.Hex("#3a4a6b"), ui.Hex("#1d2538")},
 	{ui.Hex("#5b3a6b"), ui.Hex("#2b1d38")},
@@ -905,7 +966,7 @@ func localTint(dir string) [2]ui.Color {
 	return localCardTints[h.Sum32()%uint32(len(localCardTints))]
 }
 
-// localCard is a video of 本地's grid: its name over its folder's color,
+// localCard is a video of 本地's grid: its cover, else its folder's color,
 // how often it played, and whether it is liked or saved. A click flicks
 // through the list from it.
 func (a *app) localCard(c *ui.Context, p *page, i int, s *slot) ui.Element {
@@ -916,11 +977,14 @@ func (a *app) localCard(c *ui.Context, p *page, i int, s *slot) ui.Element {
 	b.Children(func() {
 		tint := localTint(filepath.Dir(path))
 		ui.Box(c).AspectRatio(portraitCovers.ratio()).Radius(10).Clip().Gradient(tint[0], tint[1], 160).Children(func() {
+			if bmp := a.localCover(s.v); bmp != nil {
+				ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover).Transition(coverFadeFor(bmp))
+			}
 			ui.Column(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().Children(func() {
 				ui.Icon(c, iconPlay).Size(30, 30).TextColor(white).Opacity(onOff[float32](b.Hovered(), 0.95, 0.6))
 			})
 			ui.Text(c, tl(strings.ToUpper(strings.TrimPrefix(filepath.Ext(path), ".")))).Absolute().Top(8).Left(10).
-				FontSize(11).FontWeight(700).TextColor(ui.RGBA(255, 255, 255, 0.7))
+				FontSize(11).FontWeight(boldWeight(700)).TextColor(ui.RGBA(255, 255, 255, 0.7)).TextShadow(0, 1, 2, ui.RGBA(0, 0, 0, 0.4))
 			ui.Row(c).Absolute().Left(0).Right(0).Bottom(0).Padding(18, 10, 7, 10).Gap(6).AlignItems(ui.Center).
 				Gradient(ui.RGBA(0, 0, 0, 0), ui.RGBA(0, 0, 0, 0.55), 180).Children(func() {
 				ui.Text(c, tl(fmt.Sprintf("播放 %d 次", st.Plays))).FontSize(12).FontWeight(500).TextColor(white).Grow(1)
@@ -1201,7 +1265,7 @@ func (a *app) localCategoryMenu(c *ui.Context, anchor ui.Element, s *slot) {
 			Border(1, vid.hairline).Shadow(0, 8, 24, -4, ui.RGBA(0, 0, 0, 0.35)).
 			Role(ui.RoleDialog).Label(tl("设置分类"))
 		ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-			ui.Text(c, tl("放进分类")).Grow(1).FontSize(14).FontWeight(600).TextColor(vid.text)
+			ui.Text(c, tl("放进分类")).Grow(1).FontSize(14).FontWeight(boldWeight(600)).TextColor(vid.text)
 			if menuItem(c, iconSettings, "管理").Clicked() {
 				u.catOpen, u.manageOpen = false, true
 			}
@@ -1213,7 +1277,7 @@ func (a *app) localCategoryMenu(c *ui.Context, anchor ui.Element, s *slot) {
 			checked := slices.Contains(in, name)
 			row := ui.CheckboxBase(c.Key("local-cat:"+name), &checked).Label(tl(name)).Height(34).PaddingX(8).Gap(8).Radius(7).AlignItems(ui.Center)
 			row.Background(onOff(row.Hovered() || row.FocusVisible(), vid.press, vid.raised)).Children(func() {
-				ui.Text(c, tl(onOff(i < 9, fmt.Sprint(i+1), ""))).FontSize(11.5).FontWeight(600).TextColor(vid.muted).Width(12)
+				ui.Text(c, tl(onOff(i < 9, fmt.Sprint(i+1), ""))).FontSize(11.5).FontWeight(boldWeight(600)).TextColor(vid.muted).Width(12)
 				ui.Text(c, tl(name)).FontSize(13).TextColor(vid.text).SingleLine().Grow(1).Shrink(1).MinWidth(0)
 				ink := onOff(checked, vid.accent, vid.muted)
 				ui.Box(c).Size(17, 17).Radius(4).Center().Border(1, ink).Background(onOff(checked, ink, ui.Transparent)).Children(func() {
@@ -1254,7 +1318,7 @@ func (a *app) localDialogs(c *ui.Context) {
 		ui.DialogBase(c.Key("local-trash"), &open, func(back, panel ui.Element) {
 			back.Background(ui.RGBA(0, 0, 0, 0.5))
 			panel.Width(min(440, w-32)).Radius(16).Padding(20).Gap(10).Background(pal.popover).Label(tl(title))
-			ui.Text(c, tl(title)).FontSize(17).FontWeight(700).TextColor(pal.strong)
+			ui.Text(c, tl(title)).FontSize(17).FontWeight(boldWeight(700)).TextColor(pal.strong)
 			ui.Text(c, tl(filepath.Base(localVideoPath(s.v)))).FontSize(13.5).TextColor(pal.text).MaxLines(3)
 			ui.Text(c, tl(onOff(runtime.GOOS == "darwin", "可以在废纸篓里恢复。再按一次删除快捷键也会移入。", "可以在回收站里恢复。再按一次删除快捷键也会移入。"))).FontSize(12.5).TextColor(pal.muted)
 			ui.Row(c).Gap(8).Justify(ui.End).Margin(8, 0, 0, 0).Children(func() {
@@ -1291,7 +1355,7 @@ func (a *app) localDialogs(c *ui.Context) {
 		back.Background(ui.RGBA(0, 0, 0, 0.5))
 		panel.Width(min(480, w-32)).MaxHeight(h - 32).Radius(16).Padding(20).Gap(10).Background(pal.popover).Label(tl("管理分类"))
 		ui.Row(c).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, tl("管理分类")).FontSize(17).FontWeight(700).TextColor(pal.strong).Grow(1)
+			ui.Text(c, tl("管理分类")).FontSize(17).FontWeight(boldWeight(700)).TextColor(pal.strong).Grow(1)
 			if iconButton(c.Key("local-manage-close"), iconClose, 16, pal.muted, "关闭").Clicked() {
 				u.manageOpen = false
 			}

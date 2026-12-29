@@ -91,7 +91,7 @@ func probeGStreamerHWDecoders() hwDecoders {
 	return hwDecoders{}
 }
 
-// probeGstInspect lists the va and nvcodec plugins; a plugin it does not find
+// probeGstInspect lists the plugins of the decoders; a plugin it does not find
 // is an answer, no decoders of its.
 func probeGstInspect() (hwDecoders, error) {
 	tool, err := exec.LookPath("gst-inspect-1.0")
@@ -101,7 +101,11 @@ func probeGstInspect() (hwDecoders, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), gstProbeWait)
 	defer cancel()
 	var listed strings.Builder
-	for _, plugin := range []string{"va", "nvcodec"} {
+	plugins := []string{"va", "vaapi", "nvcodec"}
+	if strings.Contains(os.Getenv("GST_PLUGIN_FEATURE_RANK"), "vulkan") { // counts only ranked up
+		plugins = append(plugins, "vulkan")
+	}
+	for _, plugin := range plugins {
 		out, err := exec.CommandContext(ctx, tool, plugin).Output()
 		var exit *exec.ExitError
 		if err != nil && (!errors.As(err, &exit) || ctx.Err() != nil) {
@@ -109,7 +113,16 @@ func probeGstInspect() (hwDecoders, error) {
 		}
 		listed.Write(out)
 	}
-	return hwDecodersFrom(gstInspectHas(listed.String())), nil
+	hw := hwDecodersFrom(gstInspectHas(listed.String()))
+	// Rockchip's mppvideodec handles several codecs. Its name alone
+	// doesn't tell us whether this build accepts HEVC.
+	if !hw.hevc {
+		cmd := exec.CommandContext(ctx, tool, "--no-colors", "mppvideodec")
+		cmd.Env = append(os.Environ(), "LC_ALL=C")
+		out, err := cmd.Output()
+		hw.hevc = err == nil && gstInspectHEVCSink(string(out))
+	}
+	return hw, nil
 }
 
 func probeGstRegistry() (hwDecoders, error) {
@@ -174,15 +187,15 @@ func probeGstLibrary() (hw hwDecoders, err error) {
 	}
 }
 
-// SupportsHEVCHardware reports whether the local GPU exposes a GStreamer VA-API
-// or NVDEC HEVC hardware decoder.
+// SupportsHEVCHardware reports whether the local GPU exposes a GStreamer
+// hardware decoder of HEVC.
 func SupportsHEVCHardware() bool {
 	probeLinuxHWCodecs()
 	return hwCodecs.hevc
 }
 
-// SupportsAV1Hardware reports whether the local GPU exposes a GStreamer VA-API
-// or NVDEC AV1 hardware decoder.
+// SupportsAV1Hardware reports whether the local GPU exposes a GStreamer
+// hardware decoder of AV1.
 func SupportsAV1Hardware() bool {
 	probeLinuxHWCodecs()
 	return hwCodecs.av1
@@ -249,7 +262,7 @@ func PreloadStream(ctx context.Context, source string, opts StreamOptions) *Warm
 	}
 	go func() {
 		defer close(w.done)
-		pu, rel, rerr := localProxy.registerOptions(wctx, norm, StreamOptions{Headers: hdrCopy, DecryptKey: keyCopy, Client: opts.Client}, true)
+		pu, rel, rerr := localProxy.registerOptions(wctx, norm, StreamOptions{Headers: hdrCopy, DecryptKey: keyCopy, Client: opts.Client, ResponseTransform: opts.ResponseTransform}, true)
 		w.mu.Lock()
 		if w.closed {
 			w.mu.Unlock()
@@ -610,7 +623,7 @@ func (l *Live) SetVolume(volume float64) {
 	if l.closed || l.vp == nil {
 		return
 	}
-	l.userVol = max(0, min(MaxVolumeGain, volume))
+	l.userVol = max(0, min(MaxVolumeBoost, volume))
 	l.applyVolumeLocked()
 }
 
@@ -695,6 +708,9 @@ func (l *Live) WaitReady() (int, int, error) {
 	return w, h, nil
 }
 
+// StoodStill is for AVPlayer's layer; the engine here tells its own stalls.
+func (l *Live) StoodStill() time.Duration { return 0 }
+
 func (l *Live) UntilEnd() time.Duration {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -731,7 +747,7 @@ func (l *Live) Close() error {
 		rel()
 	}
 	if vp != nil {
-		vp.Close()
+		closePlayer(vp)
 	}
 	return nil
 }

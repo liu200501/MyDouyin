@@ -58,6 +58,7 @@ import dev.margbug.mydouyin.tv.core.ErrorAction
 import dev.margbug.mydouyin.tv.core.INCOGNITO_HISTORY_NOTE
 import dev.margbug.mydouyin.tv.core.MediaCard
 import dev.margbug.mydouyin.tv.core.Mode
+import dev.margbug.mydouyin.tv.image.saveDownloads
 import dev.margbug.mydouyin.tv.ui.AppViewModel
 import dev.margbug.mydouyin.tv.ui.Cover
 import dev.margbug.mydouyin.tv.ui.cardMeta
@@ -193,19 +194,23 @@ internal fun PhoneLibraryScreen(vm: AppViewModel) {
     val shelves = remember(vm) { LibraryShelves(vm, scope) }
     var menu by remember { mutableStateOf<CardMenuTarget?>(null) }
     var deleting by remember { mutableStateOf<List<DownloadItem>?>(null) }
+    var exporting by remember { mutableStateOf<DownloadItem?>(null) }
     val context = LocalContext.current
     val trimmed = query.trim()
-    fun export(item: DownloadItem) {
+    fun share(item: DownloadItem) {
         scope.launch {
             if (exportDownloads(context, listOf(item)) == 0) vm.showToast("文件已不在本机或无法分享")
         }
+    }
+    fun export(item: DownloadItem) {
+        if (item.canSaveToPhone()) exporting = item else share(item)
     }
     DisposableEffect(trimmed, selectedTab, vm.historyFilter) {
         onDispose { vm.endHistoryPicks() }
     }
 
     fun refresh(tab: PhoneLibraryTab) = when (tab) {
-        PhoneLibraryTab.HISTORY -> vm.refreshHistory()
+        PhoneLibraryTab.HISTORY -> vm.refreshHistory(pulled = true)
         PhoneLibraryTab.COLLECTIONS -> shelves.load(LibraryShelfGroup.COLLECTIONS)
         PhoneLibraryTab.BOOKSHELF -> shelves.load(LibraryShelfGroup.BOOKSHELF)
         PhoneLibraryTab.SOURCES -> vm.refreshSources()
@@ -247,7 +252,7 @@ internal fun PhoneLibraryScreen(vm: AppViewModel) {
 
         val refreshing = when {
             trimmed.isNotEmpty() -> shelves.loading.values.any { it }
-            selectedTab == PhoneLibraryTab.HISTORY -> vm.history is Load.Loading
+            selectedTab == PhoneLibraryTab.HISTORY -> vm.history is Load.Loading || vm.historyPulled
             selectedTab == PhoneLibraryTab.COLLECTIONS -> shelves.loading[LibraryShelfGroup.COLLECTIONS] == true
             selectedTab == PhoneLibraryTab.BOOKSHELF -> shelves.loading[LibraryShelfGroup.BOOKSHELF] == true
             selectedTab == PhoneLibraryTab.SOURCES -> vm.sources is Load.Loading
@@ -276,6 +281,9 @@ internal fun PhoneLibraryScreen(vm: AppViewModel) {
         }
     }
     menu?.let { PhoneCardActionSheet(vm, it) { menu = null } }
+    exporting?.let { item ->
+        DownloadExportSheet(item, { vm.saveDownloads(listOf(item)) }, if (item.canExport()) ({ share(item) }) else null) { exporting = null }
+    }
     deleting?.let { items ->
         val (title, message) = downloadDeletePrompt(items)
         PhoneConfirmSheet(title = title, message = message, onConfirm = { vm.downloads.perform(DownloadAction.DELETE, items, wholeDrama = items.size > 1) }) { deleting = null }
@@ -456,7 +464,7 @@ private fun LazyListScope.historyRows(vm: AppViewModel, cards: List<MediaCard>, 
                 style = PhoneTypography.sectionTitle,
             )
             LibraryHistoryRow(vm, card,
-                onClick = { if (picked != null) vm.toggleHistoryPick(card) else vm.openCard(card) },
+                onClick = { if (picked != null) vm.toggleHistoryPick(card) else vm.openHistoryCard(card) },
                 onLongClick = { if (picked != null) vm.toggleHistoryPick(card) else onLong(card, cards) },
             )
         }
@@ -514,9 +522,17 @@ private fun LibraryHistoryList(
     val tokens = MyDouyinColors.current
     if (cards.isNotEmpty()) HistoryActions(vm, cards, "共 ${cards.size} 条记录")
     LibraryList(bottom, state) {
+        vm.historyFailed.filter { filter == null || it.mode == filter }.forEach { failure ->
+            item(key = "history-failed:${failure.mode.id}") {
+                val label = vm.modeInfo(failure.mode).label
+                LibraryHintCard(vm, failure.mode, "$label 账号里的观看记录没取到，这里只有本机的：${failure.message}", login = false) {
+                    vm.refreshHistory(pulled = true)
+                }
+            }
+        }
         if (cards.isEmpty()) {
             item(key = "history-empty") {
-                if (vm.settings.incognito) LibraryEmpty("无痕模式已开启", INCOGNITO_HISTORY_NOTE)
+                if (filter?.let(vm.settings::incognitoFor) ?: vm.settings.hidesHistory) LibraryEmpty("无痕模式已开启", INCOGNITO_HISTORY_NOTE)
                 else if (filter == null) LibraryEmpty("暂无观看记录", "在发现页播放视频、阅读小说或听书后，进度会自动同步到这里")
                 else LibraryEmpty("暂无${vm.modeInfo(filter).label}的观看记录", "在${vm.modeInfo(filter).label}看过的内容会显示在这里，也可以切回「全部」")
             }

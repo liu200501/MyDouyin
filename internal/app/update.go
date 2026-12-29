@@ -6,6 +6,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -51,6 +52,7 @@ type release struct {
 type updates struct {
 	check            func(context.Context) (*release, error) // nil while the build cannot update; a nil release when up to date
 	auto             bool                                    // checking by itself (the settings)
+	source           string                                  // 更新线路, a host of netproxy.ReleaseSources; "" is 自动
 	autoDownload     bool                                    // downloading a found version by itself (the settings, #1015)
 	autoTried        string                                  // the version a download by itself was started for, once
 	checking         bool
@@ -118,7 +120,7 @@ func (a *app) checkUpdate(manual bool) {
 			switch {
 			case err != nil:
 				if manual {
-					u.checkErr = "检查失败：" + err.Error()
+					u.checkErr = "检查失败：" + netproxy.FormatReleaseError(err)
 				}
 			case r == nil:
 				u.checkedAt = time.Now()
@@ -155,6 +157,56 @@ func (a *app) autoDownloadUpdate() {
 	a.downloadUpdate(true)
 }
 
+func (a *app) setReleaseSource(host string) {
+	netproxy.SetReleaseSource(host)
+	a.upd.source = netproxy.ReleaseSource()
+}
+
+func releaseSourceLabel(host string) string {
+	switch host {
+	case "":
+		return "自动"
+	case "github.com":
+		return "GitHub 直连"
+	}
+	return host
+}
+
+// installerName is the file a user on this system installs version from, ""
+// where a release has none.
+func installerName(goos, arch, version string) string {
+	switch {
+	case version == "":
+		return ""
+	case goos == "windows":
+		return "mydouyin-setup-" + version + "-" + arch + ".exe"
+	case goos == "darwin":
+		return "mydouyin-" + version + "-" + arch + ".dmg"
+	case goos == "linux" && arch == "amd64":
+		return "mydouyin_" + version + "_amd64.deb"
+	}
+	return ""
+}
+
+// manualUpdateButtons are the way out of a failed update: the download page,
+// and the installer's address at a mirror for a browser or a download tool.
+func (a *app) manualUpdateButtons(c *ui.Context) {
+	ui.Row(c.Key("manual-update")).Gap(8).AlignItems(ui.Center).Children(func() {
+		if ui.Button(c.Key("open-page"), tl("打开下载页")).Clicked() {
+			a.openInBrowser(netproxy.ReleasePage)
+		}
+		version := ""
+		if a.upd.found != nil {
+			version = a.upd.found.Version
+		}
+		name := installerName(runtime.GOOS, runtime.GOARCH, version)
+		if name != "" && ui.Button(c.Key("copy-link"), tl("复制镜像链接")).Clicked() {
+			writeClipboardText(netproxy.MirrorURL(name))
+			a.toast = "已复制安装包的镜像链接，可粘贴到浏览器下载"
+		}
+	})
+}
+
 func (a *app) openUpdateDialog() {
 	u := &a.upd
 	u.dialogOpen = true
@@ -189,7 +241,7 @@ func (a *app) downloadUpdate(silent bool) {
 			if err != nil {
 				a.post(func() {
 					u.busy = false
-					u.err = "更新没装上：" + err.Error()
+					u.err = "更新没装上：" + netproxy.FormatReleaseError(err)
 				})
 				return
 			}
@@ -227,7 +279,7 @@ func (a *app) downloadUpdate(silent bool) {
 		a.post(func() {
 			u.busy = false
 			if err != nil {
-				u.err = "更新没装上：" + err.Error()
+				u.err = "更新没装上：" + netproxy.FormatReleaseError(err)
 				return
 			}
 			u.found = r
@@ -293,7 +345,16 @@ func (a *app) resumeLaunch(args []string) {
 	}
 }
 
-const sponsorURL = "https://afdian.com/a/margbug01"
+const (
+	sponsorURL    = "https://afdian.com/a/margbug01"
+	githubRepoURL = "https://github.com/margbug01/MyDouyin"
+)
+
+// iconAfdian is the Afdian mascot in its brand purple; draw it with ui.Image
+// so ui.Icon does not flatten it to one text color.
+var iconAfdian = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#946CE6" d="M9 14.234a.567.567 0 1 0 0 1.134.567.567 0 0 0 0-1.134m5.351 1.705a.567.567 0 1 0 0 1.135.567.567 0 0 0 0-1.135m8.401 1.436c-.189.095-.461.1-.713.013-.169-.06-.352-.116-.534-.172-.339-.104-.904-.276-1.011-.407a.533.533 0 1 0-.853.643c.059.08.139.146.22.209-.816 1.131-4.398 3.382-9.464 2.273-2.283-.5-3.819-1.413-4.444-2.639-.451-.885-.348-1.797-.133-2.293.62-1.29 5.097-4.261 7.955-5.943a.537.537 0 0 0 .188-.733c-.149-.254-.49-.356-.73-.189-.231.135-1.015.601-2.015 1.236-.338-.227-.923-.508-1.86-.6-1.486-.148-4.92-.805-6.029-1.275C2.535 7.162.731 6.27 1.131 5.267c.092-.234.527-.613 1.47-.974a8.5 8.5 0 0 1 1.995-.492l-.212.103c-.642.312-1.343.662-1.813 1.075-.034-.022-.07-.044-.094-.069a.527.527 0 0 0-.754-.017.533.533 0 0 0-.017.756c.19.2.471.35.829.465l.039.014c1.245.383 3.458.336 6.578.211 1.345-.052 2.615-.102 3.674-.082 3.512.07 6.152 1.469 8.07 4.279 1.178 1.725.753 3.426.079 4.903a1.4 1.4 0 0 1-.231-.222.54.54 0 0 0-.75-.085.535.535 0 0 0-.086.751c.109.137.665.778 1.355.724l.037-.002c.021-.003.042.001.064-.003.472-.086.768-.063 1.045.111.367.232.547.37.511.485-.021.073-.076.125-.168.177M8.19 11.418l-.315.231a1.6 1.6 0 0 1-.243-.32c.123-.038.33.007.558.089m14.733 4.356a1.9 1.9 0 0 0-.81-.27c.632-1.544 1.034-3.565-.336-5.572-2.096-3.072-5.101-4.668-8.93-4.744-1.091-.022-2.377.029-3.737.083-1.58.063-3.683.145-5.112.027.285-.155.588-.304.851-.431 1.006-.49 1.797-.872 1.535-1.548-.137-.396-.547-.603-1.219-.618C3.748 2.669.688 3.489.138 4.872c-.31.779-.361 2.282 2.775 3.61 1.29.548 4.934 1.216 6.341 1.355.397.039.701.119.931.205a75 75 0 0 0-.986.664c-.577-.329-1.521-.718-2.226-.237a.94.94 0 0 0-.435.768c-.01.385.224.763.486 1.066-1.038.83-1.877 1.634-2.175 2.253-.332.762-.467 2.008.153 3.224.786 1.544 2.524 2.62 5.166 3.199 3.454.755 6.437.075 8.411-.966 1.099-.579 1.878-1.27 2.257-1.887l.356.113c.169.051.338.103.496.159.522.181 1.1.157 1.545-.068l.025-.013c.336-.177.577-.46.683-.803.285-.922-.528-1.432-1.018-1.74"/></svg>`))
+
+var iconGitHub = fillIcon(`<path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.57.1.78-.25.78-.55v-2.16c-3.2.7-3.87-1.36-3.87-1.36-.52-1.33-1.28-1.68-1.28-1.68-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.76 2.7 1.25 3.36.96.1-.75.4-1.25.73-1.54-2.55-.29-5.23-1.28-5.23-5.68 0-1.25.45-2.28 1.18-3.08-.12-.29-.51-1.46.11-3.04 0 0 .97-.31 3.16 1.18a10.9 10.9 0 0 1 5.76 0c2.19-1.49 3.16-1.18 3.16-1.18.62 1.58.23 2.75.11 3.04.74.8 1.18 1.83 1.18 3.08 0 4.41-2.69 5.38-5.25 5.67.42.36.79 1.07.79 2.15v3.19c0 .31.21.66.79.55A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5z"/>`)
 
 func (a *app) showUpdatePill() bool {
 	u := &a.upd
@@ -330,7 +391,7 @@ func (a *app) updatePill(c *ui.Context) {
 	bd := pal.accent.Alpha(onOff(b.Hovered() || u.dialogOpen, float32(0.75), float32(0.45)))
 	b.Background(bg).Border(1, bd).Children(func() {
 		ui.Box(c).Size(7, 7).Radius(4).Background(pal.accent)
-		ui.Text(c, tl(text)).FontSize(12).FontWeight(600).TextColor(pal.strong).SingleLine()
+		ui.Text(c, tl(text)).FontSize(12).FontWeight(boldWeight(600)).TextColor(pal.strong).SingleLine()
 	})
 	if b.Clicked() {
 		if u.dialogOpen {
@@ -366,7 +427,7 @@ func (a *app) updateDialog(c *ui.Context) {
 			case u.ready:
 				title = "v" + r.Version + " 已下载好"
 			}
-			ui.Text(c, tl(title)).FontSize(16).FontWeight(700).TextColor(pal.strong).Grow(1)
+			ui.Text(c, tl(title)).FontSize(16).FontWeight(boldWeight(700)).TextColor(pal.strong).Grow(1)
 			if cur := mygo.App.Version(); cur != "" {
 				ui.Text(c, tl("当前 v"+cur)).FontSize(11.5).TextColor(pal.faint)
 			}
@@ -378,7 +439,7 @@ func (a *app) updateDialog(c *ui.Context) {
 		lines := parseReleaseNotes(r.Notes)
 		if len(lines) > 0 {
 			ui.Column(c).Gap(6).Padding(10, 12).Radius(10).Background(pal.hover).Children(func() {
-				ui.Text(c, tl("更新内容")).FontSize(12).FontWeight(600).TextColor(pal.muted)
+				ui.Text(c, tl("更新内容")).FontSize(12).FontWeight(boldWeight(600)).TextColor(pal.muted)
 				ui.Scroll(c.Key("update-notes")).MaxHeight(180).Gap(6).Children(func() {
 					for i, line := range lines {
 						ui.Row(c.Key(i)).Gap(8).AlignItems(ui.Start).Children(func() {
@@ -405,7 +466,7 @@ func (a *app) updateDialog(c *ui.Context) {
 					}
 					ui.Text(c, tl(status)).FontSize(12).TextColor(pal.muted).Grow(1)
 					if right != "" {
-						ui.Text(c, tl(right)).FontSize(12).FontWeight(600).TextColor(pal.strong)
+						ui.Text(c, tl(right)).FontSize(12).FontWeight(boldWeight(600)).TextColor(pal.strong)
 					}
 				})
 				const trackW = float32(360)
@@ -418,6 +479,7 @@ func (a *app) updateDialog(c *ui.Context) {
 			})
 		} else if u.err != "" {
 			ui.Text(c, tl(u.err)).FontSize(12).TextColor(pal.accent).MaxLines(3)
+			a.manualUpdateButtons(c)
 		}
 
 		ui.Row(c).Gap(8).Justify(ui.End).AlignItems(ui.Center).Margin(4, 0, 0, 0).Children(func() {
@@ -430,8 +492,9 @@ func (a *app) updateDialog(c *ui.Context) {
 					a.openChangelog()
 				}
 			}
-			sponsorBtn := ui.ButtonBase(c.Key("update-sponsor")).Height(32).PaddingX(10).Radius(8).Center().FocusRing(false).Label(tl("在爱发电赞助"))
+			sponsorBtn := ui.ButtonBase(c.Key("update-sponsor")).Height(32).PaddingX(10).Gap(4).Radius(8).Center().FocusRing(false).Label(tl("在爱发电赞助"))
 			sponsorBtn.Background(onOff(sponsorBtn.Hovered(), pal.hover, ui.Color{})).Children(func() {
+				ui.Image(c, iconAfdian).Size(14, 14)
 				ui.Text(c, tl("赞助")).FontSize(12.5).TextColor(pal.muted)
 			})
 			if sponsorBtn.Clicked() {
@@ -468,7 +531,7 @@ func (a *app) updateDialog(c *ui.Context) {
 			primary := ui.ButtonBase(c.Key("update-install")).Height(32).PaddingX(16).Radius(8).Center().FocusRing(false).
 				Label(tl(btnText)).Disabled(u.busy)
 			primary.Background(onOff(u.busy, pal.hover, onOff(primary.Hovered(), pal.accent.Alpha(0.9), pal.accent))).Children(func() {
-				ui.Text(c, tl(btnText)).FontSize(13).FontWeight(600).TextColor(onOff(u.busy, pal.faint, white))
+				ui.Text(c, tl(btnText)).FontSize(13).FontWeight(boldWeight(600)).TextColor(onOff(u.busy, pal.faint, white))
 			})
 			if primary.Clicked() {
 				if u.ready {

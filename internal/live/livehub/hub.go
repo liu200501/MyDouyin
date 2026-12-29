@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -16,11 +18,14 @@ import (
 	"douyin/internal/live"
 	"douyin/internal/live/douyu"
 	"douyin/internal/live/huya"
+	"douyin/internal/live/kick"
+	"douyin/internal/live/soop"
 	"douyin/internal/live/twitch"
 )
 
 type BiliBatchChecker interface {
 	LiveRoomStatusesBatch(ctx context.Context, roomIDs []int64) (map[int64]bili.LiveRoomBaseInfo, error)
+	LiveFaces(ctx context.Context, uids []int64) (map[int64]string, error)
 }
 
 type BiliSuperChatFetcher interface {
@@ -43,11 +48,14 @@ type Config struct {
 	FollowsPath           string
 	HuyaCookies           func() string
 	DouyuCookies          func() string
+	TwitchToken           func() string
+	SOOPCookies           func() string
 	DouyuCookiesUpdated   func([]*http.Cookie)
 	DouyuCookiesUpdatedAt func() time.Time
 	Bili                  bili.Service
 	Douyin                *dy.Client
 	DouyinWSSign          DouyinWSSigner
+	DouyinGuest           func() bool // 无痕模式: read the chat as a guest though signed in (#1622)
 	DouyinChat            DouyinChatSender
 }
 
@@ -55,15 +63,20 @@ type Hub struct {
 	httpClient   *http.Client
 	follows      *live.FollowStore
 	huya         *huya.Provider
-	huyaCookies  func() string
 	douyu        *douyu.Client
 	twitch       *twitch.Client
+	kick         *kick.Client
+	soop         *soop.Client
 	bili         bili.Service
 	dy           *dy.Client
 	douyinWSSign DouyinWSSigner
+	douyinGuest  func() bool
 	douyinChat   DouyinChatSender
 
 	providers map[live.Platform]live.Provider
+
+	biliFaceMu sync.Mutex
+	biliFaces  map[int64]string // the avatars seen, by UID
 
 	reachMu   sync.Mutex
 	downUntil map[live.Platform]time.Time // lists of every platform leave these out until then (hot.go)
@@ -95,21 +108,28 @@ func New(cfg Config) (*Hub, error) {
 		httpClient:   hc,
 		follows:      follows,
 		huya:         hyProv,
-		huyaCookies:  cfg.HuyaCookies,
 		douyu:        dyuCli,
 		twitch:       twitch.NewClient(overseas),
+		kick:         kick.NewClient(overseas),
+		soop:         soop.NewClient(overseas),
 		bili:         cfg.Bili,
 		dy:           cfg.Douyin,
 		douyinWSSign: cfg.DouyinWSSign,
+		douyinGuest:  cfg.DouyinGuest,
 		douyinChat:   cfg.DouyinChat,
+		biliFaces:    map[int64]string{},
 		downUntil:    map[live.Platform]time.Time{},
 	}
+	h.twitch.AuthToken = cfg.TwitchToken
+	h.soop.Cookies = cfg.SOOPCookies
 	h.providers = map[live.Platform]live.Provider{
 		live.PlatformHuya:   hyProv,
 		live.PlatformDouyu:  &douyuProvider{c: dyuCli},
 		live.PlatformBili:   &biliProvider{h: h},
 		live.PlatformDouyin: &douyinProvider{h: h},
 		live.PlatformTwitch: h.twitch,
+		live.PlatformKick:   h.kick,
+		live.PlatformSOOP:   h.soop,
 	}
 	for _, p := range cfg.DesktopProviders {
 		if p != nil && live.IsDesktopOnly(p.Platform()) {
@@ -133,6 +153,14 @@ func (h *Hub) Douyu() *douyu.Client {
 
 func (h *Hub) Twitch() *twitch.Client {
 	return h.twitch
+}
+
+func (h *Hub) Kick() *kick.Client {
+	return h.kick
+}
+
+func (h *Hub) SOOP() *soop.Client {
+	return h.soop
 }
 
 func (h *Hub) Provider(p live.Platform) (live.Provider, bool) {
@@ -163,6 +191,44 @@ func (h *Hub) CheckStatus(ctx context.Context, platform live.Platform, roomID st
 		return live.RoomStatus{}, fmt.Errorf("livehub: unsupported platform %q", platform)
 	}
 	return pr.CheckStatus(ctx, roomID)
+}
+
+// OverseasLogin keeps only the site's login cookies and returns the credential
+// its API accepts. A device ID or a saved username alone is a guest session.
+func OverseasLogin(p live.Platform, cookies []dy.Cookie) ([]dy.Cookie, string) {
+	now := time.Now().Unix()
+	var tickets []dy.Cookie
+	var pairs []string
+	var authenticated bool
+	for _, ck := range cookies {
+		domain := strings.TrimPrefix(strings.ToLower(ck.Domain), ".")
+		if ck.Value == "" || ck.Expires > 0 && ck.Expires <= now || strings.ContainsAny(ck.Value, ";\r\n") {
+			continue
+		}
+		switch p {
+		case live.PlatformTwitch:
+			if ck.Name == "auth-token" && (domain == "" || domain == "twitch.tv" || domain == "www.twitch.tv") {
+				return []dy.Cookie{ck}, ck.Value
+			}
+		case live.PlatformSOOP:
+			if domain != "" && domain != "sooplive.com" && domain != "api-live.sooplive.com" {
+				continue
+			}
+			switch ck.Name {
+			case "AuthTicket":
+				authenticated = true
+			case "UserTicket", "BbsTicket":
+			default:
+				continue
+			}
+			tickets = append(tickets, ck)
+			pairs = append(pairs, ck.Name+"="+ck.Value)
+		}
+	}
+	if !authenticated {
+		return nil, ""
+	}
+	return tickets, strings.Join(pairs, "; ")
 }
 
 // MergeDYCookies merges valid Set-Cookie updates into a persisted []dy.Cookie
@@ -252,7 +318,7 @@ func (h *Hub) ConnectDanmaku(ctx context.Context, platform live.Platform, roomID
 }
 
 // CanSendDanmaku reports whether SendDanmaku can post to platform's rooms now:
-// Bilibili, Douyin, Huya and Douyu while signed in. Twitch only receives.
+// Bilibili, Douyin, Huya and Douyu while signed in. Twitch, Kick and SOOP only receive.
 func (h *Hub) CanSendDanmaku(platform live.Platform) bool {
 	switch platform {
 	case live.PlatformBili:
@@ -365,6 +431,7 @@ func (h *Hub) CheckStatuses(ctx context.Context, channels []live.Channel) map[st
 			go func() {
 				defer wg.Done()
 				batch, err := batcher.LiveRoomStatusesBatch(ctx, biliIDs)
+				faces := h.facesOf(ctx, batcher, batch)
 				var missed []live.Channel
 				now := time.Now()
 				mu.Lock()
@@ -384,6 +451,7 @@ func (h *Hub) CheckStatuses(ctx context.Context, channels []live.Channel) map[st
 								Anchor:     info.UName,
 								Category:   area,
 								Cover:      info.Cover,
+								Avatar:     faces[info.UID],
 								State:      mapBiliLiveState(info.LiveStatus),
 								CheckedAt:  now,
 							}
@@ -442,6 +510,27 @@ func (h *Hub) CheckStatuses(ctx context.Context, channels []live.Channel) map[st
 
 	wg.Wait()
 	return out
+}
+
+// facesOf are the avatars of rooms' hosts by UID. Each is asked for once: the
+// statuses are checked again every 90 seconds.
+func (h *Hub) facesOf(ctx context.Context, b BiliBatchChecker, rooms map[int64]bili.LiveRoomBaseInfo) map[int64]string {
+	h.biliFaceMu.Lock()
+	defer h.biliFaceMu.Unlock()
+	var missing []int64
+	for _, r := range rooms {
+		if h.biliFaces[r.UID] == "" && r.UID > 0 && !slices.Contains(missing, r.UID) {
+			missing = append(missing, r.UID)
+		}
+	}
+	if len(missing) > 0 {
+		faces, err := b.LiveFaces(ctx, missing)
+		if err != nil {
+			log.Printf("livehub: Bilibili avatars: %v", err)
+		}
+		maps.Copy(h.biliFaces, faces)
+	}
+	return maps.Clone(h.biliFaces)
 }
 
 type douyuProvider struct {
@@ -1060,9 +1149,8 @@ func (p *douyinProvider) ConnectDanmaku(ctx context.Context, roomID string, onMs
 		}
 	}
 
-	// Signed-in Douyin sessions use pure-Go HTTP protobuf polling directly with
-	// zero WebView overhead (same path as MyDouyin's native live room).
-	if p.h.dy.SignedIn() {
+	// A signed-in session polls over plain HTTP, with no WebView for the signature.
+	if p.h.dy.SignedIn() && (p.h.douyinGuest == nil || !p.h.douyinGuest()) {
 		return runSignedInPoll()
 	}
 
@@ -1075,9 +1163,7 @@ func (p *douyinProvider) ConnectDanmaku(ctx context.Context, roomID string, onMs
 		if err == nil {
 			live.NotifyDanmakuStatus(ctx, true, nil)
 			<-ctx.Done()
-			if stop != nil {
-				stop()
-			}
+			stop()
 			return ctx.Err()
 		}
 		live.NotifyDanmakuStatus(ctx, false, err)

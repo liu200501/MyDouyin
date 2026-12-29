@@ -116,14 +116,14 @@ func (a *app) stealthTarget() stealthWindow {
 // 透明度, as syncAlwaysOnTop gives them.
 func (a *app) shownOpacity(w stealthWindow) float64 {
 	if a.pip != nil && w == stealthWindow(a.pip) {
-		return 1 - a.seeThrough
+		return 1 - a.pipSeeThrough
 	}
 	return 1 - onOff(a.alwaysOnTop, a.seeThrough, 0)
 }
 
 // stealthStep looks at the pointer, on the main thread.
 func (a *app) stealthStep() {
-	hold := a.bossHidden || a.inTray || a.quitting || a.dl.pickingDir || a.ext.picking || a.dragging || a.pipPress.down
+	hold := a.bossHidden || a.playerInTray() || a.quitting || a.dls().pickingDir || a.ext.picking || a.dragging || a.pipPress.down
 	var p mygo.Point
 	if a.stealth.on && !hold {
 		p = mygo.Screen.CursorScreenPoint()
@@ -158,6 +158,7 @@ func (a *app) stealthApply(w stealthWindow, main stealthMain, p mygo.Point, hold
 			main.Hide()
 		}
 	case wasHid != nil && nowHid == nil:
+		a.syncPipThrough() // shown again, it took the mouse
 		if a.stealth.hidMain && main != nil && !a.inTray && !a.bossHidden && !a.quitting && !main.IsVisible() {
 			if main.IsMinimized() {
 				main.Minimize()
@@ -172,7 +173,7 @@ func (a *app) stealthApply(w stealthWindow, main stealthMain, p mygo.Point, hold
 			}
 		}
 		a.stealth.hidMain = false
-		keepPaused := a.bossHidden || a.inTray || a.quitting || (w != nil && w.IsMinimized())
+		keepPaused := a.bossHidden || a.playerInTray() || a.quitting || (w != nil && w.IsMinimized())
 		a.stealthRestorePlayback(keepPaused)
 	}
 	a.syncFollowAway()
@@ -180,7 +181,7 @@ func (a *app) stealthApply(w stealthWindow, main stealthMain, p mygo.Point, hold
 }
 
 func (a *app) stealthPausePlayback(hiddenWin stealthWindow) {
-	if a.stealth.resume == nil && (!a.isShortVideo() || (len(a.pages) > 0 && a.cur().plays())) {
+	if a.stealth.resume == nil && (!a.isShortVideo() || a.dyMusicSounds() || (len(a.pages) > 0 && a.cur().plays())) {
 		a.stealth.resume = a.pausePlayback()
 	}
 	if a.stealth.sideResume == nil && a.win != nil && hiddenWin == stealthWindow(a.win) && a.splitWin == nil {

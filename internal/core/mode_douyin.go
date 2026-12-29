@@ -22,6 +22,7 @@ import (
 	"douyin/internal/dy"
 	"douyin/internal/hub"
 	"douyin/internal/media"
+	"douyin/internal/securestore"
 	"douyin/internal/tiktok"
 	"unicode/utf8"
 )
@@ -59,6 +60,7 @@ type dyAPI interface {
 	PostsFrom(secUID string, cursor int64) dy.Pager[dy.Video]
 	PostsNewer(secUID string, afterMs, ceilMs, hintSpanMs int64) func() ([]dy.Video, bool, error)
 	SetFollowed(uid, secUID string, on bool) (int, error)
+	Watched(id, authorUID string, awemeType int) error
 	PublishComment(req dy.PublishCommentReq) (dy.Comment, error)
 	Chats() ([]dy.Chat, error)
 	ShareFriends() ([]dy.Sharee, error)
@@ -111,7 +113,9 @@ const (
 	dyVODStaleTTL            = 10 * time.Minute
 	dyDislikesFile           = "douyin-disliked.json"
 	maxDouyinDislikes        = 500
-	dyFilteredPages          = 3 // pages in a row a feed's filters may empty before it answers with none
+	dyFeedSeenFile           = "douyin-feed-seen.json"
+	maxDouyinFeedSeen        = 3000 // as many as the desktop keeps
+	dyFilteredPages          = 3    // pages in a row a feed's filters may empty before it answers with none
 )
 
 // dyMode is MyDouyin: dy's client, its writes through the broker's page
@@ -140,11 +144,18 @@ type dyMode struct {
 	disliked       []string // newest first, replaced only after a successful write
 	dm             dyDMState
 
+	seenMu   sync.Mutex
+	feedSeen []string // what 推荐 and App 推荐 showed, oldest first
+
 	emojiMu        sync.Mutex
 	emojiList      []dy.Emoji
 	emojiMap       map[string]string
 	emojiFetchedAt time.Time
 
+	watchedMu   sync.Mutex
+	watchedPlay string // the play last told to Douyin, its session and video
+
+	searchTurn       sync.Mutex // held by a search's requests after its first
 	usersVerifyUntil atomic.Int64
 	liveVerifyUntil  atomic.Int64
 	nowFunc          func() time.Time
@@ -162,7 +173,12 @@ func newDYMode(e *env) (adapter, error) {
 	if raw, err := os.ReadFile(filepath.Join(e.dataDir, dyDislikesFile)); err == nil && json.Unmarshal(raw, &disliked) != nil {
 		disliked = nil
 	}
+	var seen []string
+	if raw, err := os.ReadFile(filepath.Join(e.dataDir, dyFeedSeenFile)); err == nil && json.Unmarshal(raw, &seen) != nil {
+		seen = nil
+	}
 	return &dyMode{
+		feedSeen:  seen,
 		disliked:  disliked[:min(len(disliked), maxDouyinDislikes)],
 		e:         e,
 		c:         c,
@@ -216,7 +232,7 @@ func (m *dyMode) signedIn() bool {
 		return m.cookieSignedIn
 	}
 	m.cookieFileInfo = nil
-	raw, err := os.ReadFile(path)
+	raw, err := securestore.ReadFile(path)
 	if err != nil {
 		return false
 	}
@@ -350,6 +366,10 @@ func (m *dyMode) Feed(ctx context.Context, q FeedQuery) (FeedPage, error) {
 	switch q.Channel {
 	case "", "recommend":
 		start = func() dy.Pager[dy.Video] { return m.api().Feed }
+		if q.Filter.Get("orient") == "portrait" {
+			pageKey = "recommend:portrait"
+			start = func() dy.Pager[dy.Video] { return dyPortraitFeed(m.api().AppRecommend(), m.api().Feed) }
+		}
 	case "app":
 		start = m.api().AppRecommend
 	case "picks":
@@ -391,8 +411,19 @@ func (m *dyMode) Feed(ctx context.Context, q FeedQuery) (FeedPage, error) {
 	if err != nil {
 		return FeedPage{}, dyErr(err)
 	}
+	var repeats []MediaCard
+	if dyRecommends(q.Channel) {
+		readPage := read
+		read = func(cursor string) ([]dy.Video, []MediaCard, string, error) {
+			vs, cards, next, err := readPage(cursor)
+			fresh, shown := m.takeUnseen(cards)
+			repeats = prependUniqueCards(repeats, shown)
+			return vs, fresh, next, err
+		}
+		items, repeats = m.takeUnseen(items)
+	}
 	// An empty page would end a client's list: read on past one whose every
-	// video is left out, such as a blocked author's (#1373).
+	// video is left out, such as a blocked author's (#1373) or one shown before.
 	for range dyFilteredPages {
 		if len(items) > 0 || len(vs) == 0 || next == "" {
 			break
@@ -402,6 +433,9 @@ func (m *dyMode) Feed(ctx context.Context, q FeedQuery) (FeedPage, error) {
 			break // next still reads that page
 		}
 		vs, items, next = more, cards, cursor
+	}
+	if len(items) == 0 {
+		items = repeats // nothing new in all of them: better seen before than an empty 推荐
 	}
 	if q.Channel == "picks" {
 		for i := range items {
@@ -430,13 +464,75 @@ func (m *dyMode) Feed(ctx context.Context, q FeedQuery) (FeedPage, error) {
 	return FeedPage{Items: items, Filters: filters, NextCursor: next, HasMore: next != ""}, nil
 }
 
+// dyPortraitFeed is 推荐 for a client whose 推荐画幅 is 仅竖屏: the App's
+// recommendations, 36 of 47 of them portrait where the web's were 5 of 49
+// (measured 2026-12-26 as a visitor, 8 pages each), which left a client most
+// pages empty (#1583). Once the App's fail or end, the web's go on.
+func dyPortraitFeed(app, web dy.Pager[dy.Video]) dy.Pager[dy.Video] {
+	onWeb := false
+	return func() ([]dy.Video, error) {
+		if !onWeb {
+			if vs, err := app(); err == nil && len(vs) > 0 {
+				return vs, nil
+			}
+			onWeb = true
+		}
+		return web()
+	}
+}
+
+// dyRecommends reports whether channel is 推荐 or App 推荐, which follow the same rules.
+func dyRecommends(channel string) bool {
+	return channel == "" || channel == "recommend" || channel == "app"
+}
+
+// takeUnseen parts cards into those 推荐 has not shown before, in this run or
+// an earlier one, which it writes down as shown, and the rest. Douyin leaves
+// out only what it served lately or was told is watched, so a video came back
+// after a refresh or a restart (#1521), as on the desktop (#192). A live room
+// goes on, and may well be worth showing again.
+func (m *dyMode) takeUnseen(cards []MediaCard) (fresh, shown []MediaCard) {
+	m.seenMu.Lock()
+	defer m.seenMu.Unlock()
+	seen := make(map[string]bool, len(m.feedSeen))
+	for _, id := range m.feedSeen {
+		seen[id] = true
+	}
+	before := len(m.feedSeen)
+	for _, card := range cards {
+		if seen[card.ID] {
+			shown = append(shown, card)
+			continue
+		}
+		fresh = append(fresh, card)
+		if !card.IsLive {
+			seen[card.ID] = true
+			m.feedSeen = append(m.feedSeen, card.ID)
+		}
+	}
+	if len(m.feedSeen) == before {
+		return fresh, shown
+	}
+	m.feedSeen = slices.Clone(m.feedSeen[max(0, len(m.feedSeen)-maxDouyinFeedSeen):])
+	if m.e.dataDir != "" {
+		raw, err := json.Marshal(m.feedSeen)
+		if err == nil {
+			err = writeFileAtomic(filepath.Join(m.e.dataDir, dyFeedSeenFile), raw)
+		}
+		if err != nil {
+			log.Printf("dy: keep what 推荐 showed: %v", err)
+		}
+	}
+	return fresh, shown
+}
+
 // feedCards is vs as channel's cards. 推荐, App 推荐 and 精选 leave out 不感兴趣's
 // videos, one by one, and live rooms where 跳过直播 is on. As on the desktop
 // (#908, #909), the first two also leave out 已屏蔽作者's and, where 跳过广告带货
 // is on, ads, which 精选 does only when asked to (#1373). 屏蔽关键词 work in all
 // three (#1479); what the viewer asked for (搜索, 作者主页, 历史...) keeps them.
 func (m *dyMode) feedCards(ctx context.Context, channel string, vs []dy.Video) []MediaCard {
-	feed := channel == "" || channel == "recommend" || channel == "app"
+	feed := dyRecommends(channel)
 	if !feed && channel != "picks" {
 		return m.cards(ctx, vs, false)
 	}
@@ -711,7 +807,10 @@ func prependUniqueCards(head, tail []MediaCard) []MediaCard {
 }
 
 const (
-	dySearchInitialMinVideos = 12
+	// A page has 10 entries: a minimum above that cost every search a second
+	// request before it showed anything (#1690). Lists load on by themselves.
+	dySearchInitialMinVideos = 6
+	dySearchRest             = "search-rest"
 	dySearchAuxTimeout       = 6 * time.Second
 	dySearchAuxCooldown      = 10 * time.Minute
 )
@@ -746,6 +845,13 @@ func (m *dyMode) Search(ctx context.Context, q, cursor string) (SearchSection, e
 
 func (m *dyMode) SearchMulti(ctx context.Context, q, cursor string) ([]SearchSection, error) {
 	if cursor != "" {
+		// A list loads on while the rest of its search is fetched: one after the other, as below.
+		m.searchTurn.Lock()
+		defer m.searchTurn.Unlock()
+		if cursor == dySearchRest {
+			sections, _, _ := m.searchRest(ctx, q)
+			return sections, nil
+		}
 		if strings.HasPrefix(cursor, "search-live:") {
 			vs, next, err := m.pages.page(ctx, "search-live:"+q, cursor, nil)
 			if err != nil {
@@ -784,17 +890,48 @@ func (m *dyMode) SearchMulti(ctx context.Context, q, cursor string) ([]SearchSec
 			Error: failure.Message, ErrorCode: failure.Code,
 		}}, nil
 	}
+	// If SearchGeneral just tripped ErrVerify on this search and fell back to
+	// Search, skip auxiliary endpoints for this search so we don't trigger a
+	// second verification immediately (#575).
 	trippedGeneralVerify := !wasGeneralBlocked && m.generalVerifyBlocked()
+	videos := SearchSection{Source: ModeDouyin, Kind: "video", Label: "视频", Items: videoCards, NextCursor: videoNext}
+	if stagedSearch(ctx) && len(videoCards) > 0 {
+		if !trippedGeneralVerify {
+			videos.RestCursor = dySearchRest
+		}
+		return []SearchSection{videos}, nil
+	}
 
+	var (
+		sections          []SearchSection
+		usersErr, liveErr error
+	)
+	if !trippedGeneralVerify {
+		sections, usersErr, liveErr = m.searchRest(ctx, q)
+	}
+	if videoErr == nil && (len(videoCards) > 0 || len(sections) == 0) {
+		sections = append(sections, videos)
+	}
+	if len(sections) == 0 {
+		for _, err := range []error{videoErr, liveErr, usersErr} {
+			if err != nil {
+				return nil, dyErr(err)
+			}
+		}
+		sections = append(sections, SearchSection{Source: ModeDouyin, Kind: "video", Label: "视频", Items: []MediaCard{}})
+	}
+	return sections, nil
+}
+
+// searchRest is what a search finds besides videos: accounts, then rooms on air.
+func (m *dyMode) searchRest(ctx context.Context, q string) (sections []SearchSection, usersErr, liveErr error) {
 	auxCtx, auxCancel := context.WithTimeout(ctx, dySearchAuxTimeout)
 	defer auxCancel()
 
 	var (
 		userCards   []MediaCard
-		usersErr    error
 		liveCards   []MediaCard
 		liveNext    string
-		liveErr     error
 		seenLiveIDs = map[string]bool{}
 	)
 	appendLive := func(cards []MediaCard) {
@@ -806,12 +943,9 @@ func (m *dyMode) SearchMulti(ctx context.Context, q, cursor string) ([]SearchSec
 		}
 	}
 
-	// If SearchGeneral just tripped ErrVerify on this search and fell back to
-	// Search, skip auxiliary endpoints for this search so we don't trigger a
-	// second verification immediately; also skip SearchLive when signed out on
-	// the real client since SearchLive requires login (#575).
-	skipLiveThisSearch := trippedGeneralVerify || (m.testAPI == nil && !m.signedIn())
-	if !trippedGeneralVerify && !m.auxBlocked(&m.usersVerifyUntil) && auxCtx.Err() == nil {
+	// SearchLive requires a login, which the real client is asked for (#575).
+	skipLiveThisSearch := m.testAPI == nil && !m.signedIn()
+	if !m.auxBlocked(&m.usersVerifyUntil) && auxCtx.Err() == nil {
 		us, err := m.fetchUsers(auxCtx, q)
 		if err != nil {
 			usersErr = err
@@ -848,25 +982,13 @@ func (m *dyMode) SearchMulti(ctx context.Context, q, cursor string) ([]SearchSec
 		}
 	}
 
-	var sections []SearchSection
 	if len(userCards) > 0 {
 		sections = append(sections, SearchSection{Source: ModeDouyin, Kind: "user", Label: "用户", Items: userCards})
 	}
 	if len(liveCards) > 0 {
 		sections = append(sections, SearchSection{Source: ModeDouyin, Kind: "live", Label: "直播", Items: liveCards, NextCursor: liveNext})
 	}
-	if videoErr == nil && (len(videoCards) > 0 || len(sections) == 0) {
-		sections = append(sections, SearchSection{Source: ModeDouyin, Kind: "video", Label: "视频", Items: videoCards, NextCursor: videoNext})
-	}
-	if len(sections) == 0 {
-		for _, err := range []error{videoErr, liveErr, usersErr} {
-			if err != nil {
-				return nil, dyErr(err)
-			}
-		}
-		sections = append(sections, SearchSection{Source: ModeDouyin, Kind: "video", Label: "视频", Items: []MediaCard{}})
-	}
-	return sections, nil
+	return sections, usersErr, liveErr
 }
 
 func (m *dyMode) fetchUsers(ctx context.Context, q string) ([]dy.User, error) {
@@ -1346,12 +1468,16 @@ func (m *dyMode) Emotes(_ context.Context) ([]EmotePackage, error) {
 // desktop or the official app left them nowhere to pass it.
 func (m *dyMode) readErr(err error) error {
 	if ve, ok := errors.AsType[*dy.VerifyError](err); ok && m.e != nil && m.e.dyPageHere() {
+		msg := "抖音要求先完成验证：在本机打开抖音页面完成验证后会自动重试，也可以在配对的电脑上打开 MyDouyin 刷一下抖音再试"
+		if ve.Unsigned {
+			msg = "这个抖音登录没有本机签名（多半是从其他设备同步来的），抖音不返回内容：在本机重新登录后会自动重试"
+		}
 		return &Error{
 			Status:  http.StatusServiceUnavailable,
 			Code:    "need_verify",
-			Message: "抖音要求先完成验证：在本机打开抖音页面完成验证后会自动重试，也可以在配对的电脑上打开 MyDouyin 刷一下抖音再试",
+			Message: msg,
 			Action:  ActionCompanion,
-			Verify:  &VerifyChallenge{PageURL: dy.LoginURL, ProbeURL: ve.URL},
+			Verify:  &VerifyChallenge{PageURL: dy.LoginURL, ProbeURL: ve.URL, ProbeHeaders: ve.Headers, Unsigned: ve.Unsigned},
 		}
 	}
 	return dyErr(err)
@@ -1368,7 +1494,36 @@ func (m *dyMode) Verified(context.Context) error {
 	return nil
 }
 
+// commentSearchWait is how long a video's comments are held for their 大家都在搜
+// word once they are in: past it they show without one.
+const commentSearchWait = 500 * time.Millisecond
+
+// commentSearch looks up the 大家都在搜 word of video id while its comments
+// load: the one it was listed with, else what Douyin says when asked.
+func (m *dyMode) commentSearch(id string) (word func() string) {
+	if v, _ := m.videos.get(id); v.CommentSearch.Word != "" {
+		return func() string { return v.CommentSearch.Word }
+	}
+	got := make(chan string, 1)
+	go func() {
+		p, _ := m.c.CommentSearchPrompt(id)
+		got <- p.Word
+	}()
+	return func() string {
+		select {
+		case w := <-got:
+			return w
+		case <-time.After(commentSearchWait):
+			return ""
+		}
+	}
+}
+
 func (m *dyMode) Comments(ctx context.Context, id, cursor string) (CommentPage, error) {
+	searchWord := func() string { return "" }
+	if cursor == "" {
+		searchWord = m.commentSearch(id)
+	}
 	cs, next, err := m.notes.page(ctx, "comments:"+id, cursor, func() dy.Pager[dy.Comment] { return m.c.Comments(id) })
 	if err != nil {
 		return CommentPage{}, m.readErr(err)
@@ -1380,6 +1535,7 @@ func (m *dyMode) Comments(ctx context.Context, id, cursor string) (CommentPage, 
 	if v, ok := m.videos.get(id); ok && v.Comments > 0 {
 		out.Total = int64(v.Comments)
 	}
+	out.SearchWord = searchWord()
 	return out, nil
 }
 
@@ -1542,7 +1698,7 @@ func (m *dyMode) Play(ctx context.Context, scope *PlayScope, req PlayRequest) (P
 		setCollection(&s, collection, ep)
 	} else if v.Mix.ID != "" {
 		// Let short-feed viewers opt in without fetching an entire series on every swipe.
-		s.Routes = []RouteRef{{ID: "mix:" + v.Mix.ID, Name: adaptFirst(v.Mix.Name, "合集")}}
+		s.Routes = []RouteRef{{ID: "mix:" + v.Mix.ID, Name: adaptFirst(v.Mix.Name, "合集"), Episode: v.Mix.Episode}}
 	}
 	resumeShort(m.e, ModeDouyin, &s)
 	s.Danmaku = DanmakuInfo{Supported: true, Mode: "vod", Endpoint: "/api/v1/danmaku?source=douyin&id=" + v.ID}
@@ -1564,7 +1720,15 @@ func (m *dyMode) playPhotos(ctx context.Context, scope *PlayScope, v dy.Video, c
 	s.DurationSec = 0
 	for _, p := range v.Album.Photos {
 		// The JPEG: App 推荐's first address is often a VVIC, which no phone decodes.
-		s.Photos = append(s.Photos, SessionPhoto{URL: m.e.ImageURL(ModeDouyin, cmp.Or(p.FallbackURL, p.URL)), Width: p.W, Height: p.H})
+		photo := SessionPhoto{URL: m.e.ImageURL(ModeDouyin, cmp.Or(p.FallbackURL, p.URL)), Width: p.W, Height: p.H}
+		if p.IsLive() {
+			if u, err := scope.Stream(ctx, p.LiveVideoURL, media.StreamOptions{Headers: dyVideoHeaders}, true); err == nil {
+				photo.LiveURL, photo.LiveMs = u, int(p.LiveDuration.Milliseconds())
+			} else {
+				log.Printf("core: douyin photo post %s: live clip: %v", v.ID, err) // the picture shows still
+			}
+		}
+		s.Photos = append(s.Photos, photo)
 	}
 	if first := v.Album.Photos[0]; first.W > 0 && first.H > 0 {
 		s.AspectRatio, s.IsVertical = float64(first.W)/float64(first.H), first.H >= first.W
@@ -1754,8 +1918,14 @@ func (m *dyMode) Interact(_ context.Context, in Interaction) (PlayActions, error
 }
 
 // Report tells Douyin the video was watched, which its 观看历史 keeps.
+// dyWatchedAfterSec is how far played a video counts as watched, as on the desktop.
+const dyWatchedAfterSec = 2
+
+// Report tells Douyin a video was watched, once a play. One swiped past says
+// nothing: told as watched too, it taught 推荐 what the viewer had passed over
+// just as what they had seen through (#1713). Reports come one at a time.
 func (m *dyMode) Report(_ context.Context, r ProgressReport) error {
-	if !m.signedIn() || strings.HasPrefix(r.ID, "live:") {
+	if !m.signedIn() || strings.HasPrefix(r.ID, "live:") || (r.PositionSec < dyWatchedAfterSec && !r.Finished) {
 		return nil
 	}
 	id := r.ID
@@ -1766,7 +1936,17 @@ func (m *dyMode) Report(_ context.Context, r ProgressReport) error {
 	if !ok {
 		return nil
 	}
-	return m.c.Watched(v.ID, v.AuthorUID, v.AwemeType)
+	play := r.SessionID + "|" + v.ID
+	m.watchedMu.Lock()
+	defer m.watchedMu.Unlock()
+	if play == m.watchedPlay {
+		return nil
+	}
+	if err := m.api().Watched(v.ID, v.AuthorUID, v.AwemeType); err != nil {
+		return err // the play's next report tells it again
+	}
+	m.watchedPlay = play
+	return nil
 }
 
 func (m *dyMode) Auth(context.Context) AuthState {
@@ -2620,6 +2800,9 @@ func shortCard(e *env, mode Mode, v dy.Video) MediaCard {
 	if v.Place != "" {
 		extra["ipLabel"] = v.Place
 	}
+	if v.AINotice != "" {
+		extra["aiNotice"] = v.AINotice
+	}
 	if v.CommentSearch.Word != "" {
 		extra["commentSearch"] = v.CommentSearch.Word
 	}
@@ -2667,6 +2850,9 @@ func shortCard(e *env, mode Mode, v dy.Video) MediaCard {
 	} else if v.Duration > 0 {
 		c.Badge = fmt.Sprintf("%d:%02d", int(v.Duration.Minutes()), int(v.Duration.Seconds())%60)
 	}
+	if v.Private {
+		c.Badge = "私密"
+	}
 	return c
 }
 
@@ -2712,6 +2898,7 @@ func shortComment(e *env, mode Mode, c dy.Comment) Comment {
 	return Comment{
 		ID: c.ID, Author: c.Author, Avatar: e.ImageURL(mode, c.Avatar), Text: c.Text, Images: images,
 		TimeText: when, Location: c.Place, ReplyTo: c.ReplyTo, LikeCount: int64(c.Likes), Liked: c.Liked, ReplyCount: int64(c.Replies),
+		Translatable: mode == ModeTikTok && needsTranslation(c.Text),
 	}
 }
 
@@ -2788,7 +2975,7 @@ func shortSession(e *env, mode Mode, v dy.Video, signed bool) PlaySession {
 		Cover:  e.ImageURL(mode, firstNonEmptyString(v.Poster, v.Cover)),
 		IsLive: v.Live != nil, IsVertical: v.W == 0 || v.H >= v.W, DurationSec: int(v.Duration.Seconds()),
 		Actions: shortActions(v, signed), Qualities: []Quality{}, Routes: []RouteRef{}, Episodes: []Episode{},
-		Subtitles: []Subtitle{}, PubTime: pubDay(v), IPLabel: v.Place,
+		Subtitles: []Subtitle{}, PubTime: pubDay(v), IPLabel: v.Place, AINotice: v.AINotice,
 	}
 	if v.W > 0 && v.H > 0 {
 		s.AspectRatio = float64(v.W) / float64(v.H)

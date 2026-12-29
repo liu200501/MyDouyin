@@ -87,17 +87,96 @@ func (s *pluginSettingsState) fullDraftPayload(buttonKey string) map[string]stri
 	return payload
 }
 
-func (a *app) pluginOpenSettings(p *pluginApp) {
+func pluginHasDeclarativeSettings(p *pluginApp) bool {
 	if p == nil || !p.hasCap(plugin.CapSettings) {
-		return
+		return false
 	}
-	if _, ok := p.inst.(plugin.Configurable); !ok {
+	_, ok := p.inst.(plugin.Configurable)
+	return ok
+}
+
+var pluginThemeOptions = []struct {
+	key   string
+	value string
+	label string
+}{
+	{key: "follow", value: "", label: "跟随全局"},
+	{key: "light", value: "light", label: "浅色"},
+	{key: "dark", value: "dark", label: "深色"},
+}
+
+func pluginThemeLabel(theme string) string {
+	switch normalizePluginTheme(theme) {
+	case "light":
+		return "浅色"
+	case "dark":
+		return "深色"
+	default:
+		return "跟随全局"
+	}
+}
+
+func pluginThemeFromLabel(label string) string {
+	switch label {
+	case "浅色":
+		return "light"
+	case "深色":
+		return "dark"
+	default:
+		return ""
+	}
+}
+
+func (a *app) pluginThemeSettingRow(s *settingsUI, pluginID string) {
+	cur := pluginThemeLabel(a.pluginTheme(pluginID))
+	s.row("插件主题", "仅对当前插件生效，切换回其他模式时自动恢复全局主题", func() {
+		s.seg("pluginTheme-"+pluginID, "插件主题选择", cur, []string{"跟随全局", "浅色", "深色"}, func(v string) {
+			a.setPluginTheme(pluginID, pluginThemeFromLabel(v))
+		})
+	})
+}
+
+func (a *app) pluginRenderThemeSettingsSection(c *ui.Context, p *pluginApp, secKey string) {
+	cur := a.pluginTheme(p.id)
+	ui.Row(c.Key(secKey)).Padding(10, 14).Gap(12).Radius(10).AlignItems(ui.Center).
+		Background(pal.hover).Border(1, pal.hairline).Children(func() {
+		ui.Column(c).Gap(2).Grow(1).Shrink(1).MinWidth(0).Children(func() {
+			ui.Text(c, tl("插件主题")).FontSize(13).FontWeight(boldWeight(600)).TextColor(pal.strong).SingleLine()
+			ui.Text(c, tl("仅对当前插件生效，切换回其他模式时自动恢复全局主题")).
+				FontSize(11).LineHeight(1.35).TextColor(pal.muted)
+		})
+		ui.Row(c.Key(secKey + "-opts")).Gap(4).AlignItems(ui.Center).Children(func() {
+			for _, opt := range pluginThemeOptions {
+				selected := opt.value == cur
+				b := ui.ButtonBase(c.Key(secKey + "-opt-" + opt.key)).Height(28).PaddingX(10).Radius(8).
+					Center().FocusRing(false).Label(tl(opt.label))
+				if selected {
+					b.Background(pal.accent).Border(1, pal.accent)
+				} else {
+					b.Background(onOff(b.Hovered(), pal.press, pal.raised)).Border(1, pal.hairline)
+				}
+				b.Children(func() {
+					ui.Text(c, tl(opt.label)).FontSize(12).FontWeight(boldWeight(onOff(selected, 600, 500))).
+						TextColor(onOff(selected, white, pal.text)).SingleLine()
+				})
+				if b.Clicked() && !selected {
+					a.setPluginTheme(p.id, opt.value)
+				}
+			}
+		})
+	})
+}
+
+func (a *app) pluginOpenSettings(p *pluginApp) {
+	if p == nil {
 		return
 	}
 	p.settings.open = true
 	p.settings.err = ""
 	p.settings.notice = ""
-	a.pluginLoadSettingsSchema(p)
+	if pluginHasDeclarativeSettings(p) {
+		a.pluginLoadSettingsSchema(p)
+	}
 }
 
 func (s *pluginSettingsState) inputFocused(c *ui.Context) bool {
@@ -113,26 +192,34 @@ func (s *pluginSettingsState) inputFocused(c *ui.Context) bool {
 }
 
 func (a *app) pluginSettingsTopRight(c *ui.Context, p *pluginApp) {
-	if p == nil || !p.hasCap(plugin.CapSettings) {
-		return
-	}
-	if _, ok := p.inst.(plugin.Configurable); !ok {
+	if p == nil {
 		return
 	}
 	on := p.settings.open
-	btn := ui.ButtonBase(c.Key("pl-" + p.id + "-settings-btn")).Height(32).PaddingX(12).Gap(6).Radius(16).
+	winW, _ := a.roomSize(c)
+	compact := winW > 0 && winW < 600
+	btn := ui.ButtonBase(c.Key("pl-" + p.id + "-settings-btn")).Height(32).Radius(16).
 		AlignItems(ui.Center).FocusRing(false).Label(tl("插件设置"))
+	if compact {
+		btn.Width(32).Center()
+	} else {
+		btn.PaddingX(12).Gap(6)
+	}
 	btn.Background(onOff(on || btn.Hovered(), pal.pillHoverBg, pal.pillBg)).
 		Border(1, onOff(on, pal.accent.Alpha(0.5), pal.pillBorder)).Children(func() {
 		ui.Icon(c, iconSettings).Size(14, 14).TextColor(onOff(on, pal.accent, pal.text))
-		ui.Text(c, tl("插件设置")).FontSize(12.5).FontWeight(500).TextColor(pal.text).SingleLine()
+		if !compact {
+			ui.Text(c, tl("插件设置")).FontSize(12.5).FontWeight(500).TextColor(pal.text).SingleLine()
+		}
 	})
 	if btn.Clicked() {
 		p.settings.open = !p.settings.open
 		if p.settings.open {
 			p.settings.err = ""
 			p.settings.notice = ""
-			a.pluginLoadSettingsSchema(p)
+			if pluginHasDeclarativeSettings(p) {
+				a.pluginLoadSettingsSchema(p)
+			}
 		}
 	}
 }
@@ -219,8 +306,9 @@ func (a *app) pluginSettingsDialog(c *ui.Context, p *pluginApp) {
 		return
 	}
 	prefix := "pl-" + p.id + "-settings"
-	panelW, panelH, topPad := dialogSafeSize(c, 560, 560, 32, 48)
-	maxBodyH := max(float32(220), panelH-128)
+	hasDecl := pluginHasDeclarativeSettings(p)
+	panelW, panelH, topPad := dialogSafeSize(c, 560, 632, 32, 48)
+	maxBodyH := max(float32(220), panelH-200)
 	title := strings.TrimSpace(p.settings.schema.Title)
 
 	ui.DialogBase(c.Key(prefix+"-dialog"), &p.settings.open, func(back, panel ui.Element) {
@@ -240,21 +328,29 @@ func (a *app) pluginSettingsDialog(c *ui.Context, p *pluginApp) {
 			ui.Column(c).Gap(12).Children(func() {
 				ui.Row(c.Key(prefix + "-header")).AlignItems(ui.Center).Gap(8).Children(func() {
 					if title != "" {
-						rawText(c, title).FontSize(16).FontWeight(700).TextColor(pal.strong).Grow(1).SingleLine()
+						rawText(c, title).FontSize(16).FontWeight(boldWeight(700)).TextColor(pal.strong).Grow(1).SingleLine()
 					} else {
-						ui.Text(c, tl("插件设置")).FontSize(16).FontWeight(700).TextColor(pal.strong).Grow(1).SingleLine()
+						ui.Text(c, tl("插件设置")).FontSize(16).FontWeight(boldWeight(700)).TextColor(pal.strong).Grow(1).SingleLine()
 					}
 					if p.settings.busy {
 						ui.Text(c, tl("正在应用…")).FontSize(11.5).TextColor(pal.accent).SingleLine()
 					}
-					if iconButton(c.Key(prefix+"-refresh"), iconRefresh, 14, pal.muted, "刷新插件设置").
-						Disabled(p.settings.loading || p.settings.busy).Clicked() {
-						a.pluginLoadSettingsSchema(p)
+					if hasDecl {
+						if iconButton(c.Key(prefix+"-refresh"), iconRefresh, 14, pal.muted, "刷新插件设置").
+							Disabled(p.settings.loading || p.settings.busy).Clicked() {
+							a.pluginLoadSettingsSchema(p)
+						}
 					}
 					if iconButton(c.Key(prefix+"-close"), iconClose, 15, pal.muted, "关闭插件设置").Clicked() {
 						p.settings.open = false
 					}
 				})
+
+				a.pluginRenderThemeSettingsSection(c, p, prefix+"-theme")
+
+				if !hasDecl {
+					return
+				}
 
 				if status := strings.TrimSpace(p.settings.schema.Status); status != "" {
 					var stBg, stBd, stFg ui.Color
@@ -316,7 +412,7 @@ func (a *app) pluginRenderSettingsSection(c *ui.Context, p *pluginApp, secKey st
 		if strings.TrimSpace(sec.Title) != "" || strings.TrimSpace(sec.Description) != "" {
 			ui.Column(c).Gap(2).Children(func() {
 				if strings.TrimSpace(sec.Title) != "" {
-					rawText(c, sec.Title).FontSize(13.5).FontWeight(600).TextColor(pal.strong)
+					rawText(c, sec.Title).FontSize(13.5).FontWeight(boldWeight(600)).TextColor(pal.strong)
 				}
 				if strings.TrimSpace(sec.Description) != "" {
 					rawText(c, sec.Description).FontSize(11.5).LineHeight(1.4).TextColor(pal.muted)
@@ -338,7 +434,7 @@ func pluginRenderSettingLabel(c *ui.Context, f plugin.SettingField) {
 		rawText(c, pluginFirstNonEmpty(f.Label, f.Key)).FontSize(13).FontWeight(500).TextColor(pal.text)
 		if badge := strings.TrimSpace(f.Badge); badge != "" {
 			ui.Box(c).Padding(2, 6).Radius(5).Background(pal.accent.Alpha(0.14)).Children(func() {
-				rawText(c, badge).FontSize(10.5).FontWeight(600).TextColor(pal.accent).SingleLine()
+				rawText(c, badge).FontSize(10.5).FontWeight(boldWeight(600)).TextColor(pal.accent).SingleLine()
 			})
 		}
 	})
@@ -384,7 +480,7 @@ func (a *app) pluginRenderSettingField(c *ui.Context, p *pluginApp, fKey string,
 						b.Background(onOff(b.Hovered(), pal.press, pal.raised)).Border(1, pal.hairline)
 					}
 					b.Children(func() {
-						rawText(c, optLabel).FontSize(12).FontWeight(onOff(selected, 600, 500)).
+						rawText(c, optLabel).FontSize(12).FontWeight(boldWeight(onOff(selected, 600, 500))).
 							TextColor(onOff(selected, white, pal.text)).SingleLine()
 					})
 					if b.Clicked() && !selected {
@@ -435,7 +531,7 @@ func (a *app) pluginRenderSettingField(c *ui.Context, p *pluginApp, fKey string,
 					FocusRing(false).Disabled(p.settings.busy).Label(rawStr(btnLbl))
 				saveBtn.Background(onOff(saveBtn.Hovered(), pal.accent.Alpha(0.88), pal.accent))
 				saveBtn.Children(func() {
-					rawText(c, btnLbl).FontSize(12.5).FontWeight(600).TextColor(white).SingleLine()
+					rawText(c, btnLbl).FontSize(12.5).FontWeight(boldWeight(600)).TextColor(white).SingleLine()
 				})
 				if (submitted || saveBtn.Clicked()) && !p.settings.busy {
 					a.pluginCallSettingAction(p, actionID, map[string]string{
@@ -486,7 +582,7 @@ func (a *app) pluginRenderSettingField(c *ui.Context, p *pluginApp, fKey string,
 					FocusRing(false).Disabled(p.settings.busy).Label(rawStr(btnLbl))
 				saveBtn.Background(onOff(saveBtn.Hovered(), pal.accent.Alpha(0.88), pal.accent))
 				saveBtn.Children(func() {
-					rawText(c, btnLbl).FontSize(12.5).FontWeight(600).TextColor(white).SingleLine()
+					rawText(c, btnLbl).FontSize(12.5).FontWeight(boldWeight(600)).TextColor(white).SingleLine()
 				})
 				if (submitted || saveBtn.Clicked()) && !p.settings.busy {
 					a.pluginCallSettingAction(p, actionID, map[string]string{
@@ -511,7 +607,7 @@ func (a *app) pluginRenderSettingField(c *ui.Context, p *pluginApp, fKey string,
 			btn.Background(onOff(btn.Hovered(), pal.accent.Alpha(0.22), pal.accent.Alpha(0.14))).
 				Border(1, pal.accent.Alpha(0.35))
 			btn.Children(func() {
-				rawText(c, btnLbl).FontSize(12.5).FontWeight(600).TextColor(pal.accent).SingleLine()
+				rawText(c, btnLbl).FontSize(12.5).FontWeight(boldWeight(600)).TextColor(pal.accent).SingleLine()
 			})
 			if btn.Clicked() {
 				payload := p.settings.fullDraftPayload(f.Key)
@@ -537,10 +633,10 @@ func (a *app) pluginRenderSettingField(c *ui.Context, p *pluginApp, fKey string,
 					ui.Row(c.Key(itemKey)).Padding(9, 12).Gap(10).AlignItems(ui.Center).Children(func() {
 						ui.Column(c).Gap(2).Grow(1).Shrink(1).MinWidth(0).Children(func() {
 							ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-								rawText(c, pluginFirstNonEmpty(item.Title, item.ID)).FontSize(12.5).FontWeight(600).TextColor(pal.text).SingleLine()
+								rawText(c, pluginFirstNonEmpty(item.Title, item.ID)).FontSize(12.5).FontWeight(boldWeight(600)).TextColor(pal.text).SingleLine()
 								if strings.TrimSpace(item.Badge) != "" {
 									ui.Box(c).Padding(2, 6).Radius(5).Background(pal.accent.Alpha(0.14)).Children(func() {
-										rawText(c, item.Badge).FontSize(10.5).FontWeight(600).TextColor(pal.accent).SingleLine()
+										rawText(c, item.Badge).FontSize(10.5).FontWeight(boldWeight(600)).TextColor(pal.accent).SingleLine()
 									})
 								}
 							})

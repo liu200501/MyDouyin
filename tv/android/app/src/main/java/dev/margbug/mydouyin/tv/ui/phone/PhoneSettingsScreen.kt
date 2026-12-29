@@ -39,6 +39,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
@@ -62,8 +63,11 @@ import dev.margbug.mydouyin.tv.ui.Page
 import dev.margbug.mydouyin.tv.ui.SettingsCategory
 import dev.margbug.mydouyin.tv.ui.RELEASE_PAGE
 import dev.margbug.mydouyin.tv.ui.UpdateUi
+import dev.margbug.mydouyin.tv.ui.fittingUiScale
 import dev.margbug.mydouyin.tv.ui.releaseSourceLabel
 import dev.margbug.mydouyin.tv.ui.appVersionLine
+import dev.margbug.mydouyin.tv.ui.companionSyncTime
+import dev.margbug.mydouyin.tv.ui.incognitoSourcesSummary
 import dev.margbug.mydouyin.tv.ui.designsystem.MyDouyinColors
 import dev.margbug.mydouyin.tv.ui.designsystem.MyDouyinRadius
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneCard
@@ -84,6 +88,7 @@ import dev.margbug.mydouyin.tv.ui.release
 import dev.margbug.mydouyin.tv.ui.sleepTimerSettingsSummary
 import dev.margbug.mydouyin.tv.ui.theme.AppThemeMode
 import dev.margbug.mydouyin.tv.ui.theme.LocalAccent
+import dev.margbug.mydouyin.tv.ui.uiScaleLabel
 import java.net.URI
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -185,7 +190,7 @@ private fun settingsDiagnosticsReport(vm: AppViewModel, coreSummary: String, hea
     val signedIn = vm.modes.filter { vm.isSignedIn(it.id) }.joinToString(", ") { it.id.id }.ifEmpty { "无" }
     val c = vm.companion
     val peer = when {
-        c.paired -> "${c.peerName} (${c.host}:${c.port}, ${if (c.online) "在线" else "离线"}, ${c.lastSyncAt.ifEmpty { "未同步" }})"
+        c.paired -> "${c.peerName} (${c.host}:${c.port}, ${if (c.online) "在线" else "离线"}, ${if (c.lastSyncAt.isEmpty()) "未同步" else companionSyncTime(c.lastSyncAt)})"
         else -> "未配对"
     }
     return """
@@ -195,7 +200,7 @@ private fun settingsDiagnosticsReport(vm: AppViewModel, coreSummary: String, hea
         内核接口: ${vm.client?.endpoint?.apiBaseUrl ?: "无"} | 伴侣在线: ${if (health?.companionOnline == true) "是" else "否"}
         图片缓存: $cacheLabel
         运行环境: Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) · ${Build.MANUFACTURER} ${Build.MODEL}
-        外观主题: ${vm.themeMode.label} | 竖屏氛围光: ${onOff(!s.oledPureBlack)} | 屏幕方向: ${vm.touchOrientation.label}
+        外观主题: ${vm.themeMode.label} | 竖屏氛围光: ${onOff(!s.oledPureBlack)} | 屏幕方向: ${vm.touchOrientation.label} | 界面缩放: ${uiScaleLabel(vm.uiScale)}
         当前平台: ${vm.modeInfo().label} (${vm.mode.id}) | 默认启动: ${vm.modeInfo(s.defaultMode).label}
         平台可见: $visible/${all.size} | 新增默认隐藏: ${if (s.newModesDisabled) "是" else "否"}
         播放偏好: ${speedLabel(PlaybackController.normalizeDefaultSpeed(s.defaultSpeed))} | 连播:${onOff(s.autoplayNext)} | 跳片头:${onOff(s.skipIntroOutro)} | 响度均衡:${onOff(s.loudnessNorm)}
@@ -251,11 +256,13 @@ internal fun PhoneSettingsScreen(vm: AppViewModel) {
             when (current) {
                 SettingsSubpage.DANMAKU -> PhoneDanmakuSettingsPage(vm, pop, openPicker)
                 SettingsSubpage.PLATFORMS -> PhonePlatformManagementPage(vm, pop)
+                SettingsSubpage.TABS -> PhoneTabsSettingsPage(vm, pop)
                 SettingsSubpage.ACCOUNTS -> PhoneAccountsProxyPage(vm, pop, openPicker)
                 SettingsSubpage.PLUGINS -> PhonePluginMarketScreen(vm, pop)
                 SettingsSubpage.OVERLAY -> PhoneOverlaySettingsPage(vm, pop, openPicker)
                 SettingsSubpage.GESTURES -> PhoneQuadrantSettingsPage(vm, pop, openPicker)
                 SettingsSubpage.LOCKS -> PhonePlatformLocksPage(vm, pop)
+                SettingsSubpage.INCOGNITO -> PhoneIncognitoSourcesPage(vm, pop)
             }
         }
     }
@@ -340,6 +347,11 @@ private fun SettingsMainList(
                         onSelect = vm::chooseThemeMode,
                     )
                 }
+                PhoneHairlineDivider()
+                val smallestWidth = LocalConfiguration.current.smallestScreenWidthDp
+                SettingsValueRow(PhoneIcons.Maximize, "界面缩放", uiScaleLabel(fittingUiScale(vm.uiScale, smallestWidth))) {
+                    openPicker(uiScalePicker(vm, smallestWidth))
+                }
                 if (LocalTouchLayout.current == TouchLayout.Phone) {
                     PhoneHairlineDivider()
                     SettingsSwitchRow(
@@ -348,6 +360,8 @@ private fun SettingsMainList(
                         onCheckedChange = vm::chooseLiquidGlassDock,
                     )
                 }
+                PhoneHairlineDivider()
+                SettingsValueRow(PhoneIcons.Grid, "应用图标", vm.appIcon.label) { openPicker(appIconPicker(vm)) }
                 PhoneHairlineDivider()
                 SettingsValueRow(PhoneIcons.Discover, "默认启动平台", vm.modeInfo(effectiveDefaultMode(s, hidden, vm.modes)).label) {
                     openPicker(defaultModePicker(vm))
@@ -417,7 +431,16 @@ private fun SettingsMainList(
                     subtitle = if (s.incognito) "已开启 · 不再记录观看进度，继续观看与观看记录暂时隐藏" else "开启后停止记录并隐藏继续观看，关闭后旧记录恢复显示",
                 ) { on -> set { it.copy(incognito = on) } }
                 PhoneHairlineDivider()
-                SettingsSwitchRow(PhoneIcons.SkipForward, "自动连播下一集", s.autoplayNext) { on -> set { it.copy(autoplayNext = on) } }
+                SettingsValueRow(PhoneIcons.EyeOff, SettingsSubpage.INCOGNITO.title, incognitoSourcesSummary(s)) { push(SettingsSubpage.INCOGNITO) }
+                PhoneHairlineDivider()
+                SettingsSwitchRow(
+                    PhoneIcons.SkipForward, "自动连播下一集", s.autoplayNext, subtitle = "B 站和 YouTube 接着播列表里的下一个视频",
+                ) { on -> set { it.copy(autoplayNext = on) } }
+                PhoneHairlineDivider()
+                SettingsSwitchRow(
+                    PhoneIcons.Refresh, "随机连播", s.autoNextShuffle, enabled = s.autoplayNext,
+                    subtitle = "B 站和 YouTube 从列表里随机挑下一个，关闭则按顺序",
+                ) { on -> set { it.copy(autoNextShuffle = on) } }
                 PhoneHairlineDivider()
                 SettingsSwitchRow(
                     PhoneIcons.Sliders,
@@ -469,6 +492,11 @@ private fun SettingsMainList(
             val configurablePlugins = vm.modes.filter { it.id !in hidden && vm.modeSupportsPluginSettings(it.id) }
             PhoneSectionGroup(title = "平台与账号") {
                 SettingsValueRow(PhoneIcons.Grid, SettingsSubpage.PLATFORMS.title, "$visibleModeCount/${allModes.size}") { push(SettingsSubpage.PLATFORMS) }
+                PhoneHairlineDivider()
+                SettingsValueRow(
+                    PhoneIcons.ListIcon, SettingsSubpage.TABS.title, "",
+                    subtitle = "把常看的标签排到前面，不看的关掉",
+                ) { push(SettingsSubpage.TABS) }
                 PhoneHairlineDivider()
                 SettingsValueRow(PhoneIcons.User, SettingsSubpage.ACCOUNTS.title, "$signedInCount 已登录") { push(SettingsSubpage.ACCOUNTS) }
                 PhoneHairlineDivider()
@@ -595,7 +623,7 @@ private fun CompanionSummaryRow(vm: AppViewModel) {
         else -> "未配对 · 去连接"
     }
     val subtitle = when {
-        c.online && c.lastSyncAt.isNotEmpty() -> "上次同步：${c.lastSyncAt}"
+        c.online && c.lastSyncAt.isNotEmpty() -> "上次同步：${companionSyncTime(c.lastSyncAt)}"
         c.online -> "点击管理同步与伴侣能力"
         c.paired && c.peerName.isNotEmpty() -> "${c.peerName} · 离线缓存可用，点击查看"
         c.paired -> "点击查看离线缓存与重连"

@@ -1,4 +1,4 @@
-package app
+﻿package app
 
 import (
 	"archive/zip"
@@ -78,7 +78,7 @@ type fakeDPPlugin struct {
 	detailCalls  []string
 	resolveCalls []pluginResolveCall
 	aiCalls      []string
-	danmakuCalls []string
+	danmakuCalls []plugin.DanmakuRequest
 	imported     string
 	loggedOut    int
 	auth         plugin.AuthInfo
@@ -441,7 +441,7 @@ func (f *fakeDPPlugin) ResolvePlayable(_ context.Context, episodeToken, preferre
 func (f *fakeDPPlugin) Danmaku(_ context.Context, req plugin.DanmakuRequest) ([]plugin.DanmakuItem, error) {
 	f.mu.Lock()
 	f.calls++
-	f.danmakuCalls = append(f.danmakuCalls, req.EpisodeID)
+	f.danmakuCalls = append(f.danmakuCalls, req)
 	f.mu.Unlock()
 	return []plugin.DanmakuItem{
 		{TimeMs: 1200, Text: "韩天尊名场面来了", Color: 0xFFFFFF, Mode: 1},
@@ -760,7 +760,7 @@ func newPluginTestEnv(t *testing.T) *pluginTestEnv {
 		a.fqClose()
 		a.hgClose()
 		a.biliClose()
-		a.settingsSave.cancel()
+		stopSettingsSave(a)
 		if a.hub != nil {
 			_ = a.hub.Flush()
 		}
@@ -770,7 +770,7 @@ func newPluginTestEnv(t *testing.T) *pluginTestEnv {
 
 func (e *pluginTestEnv) wait(t *testing.T, what string, cond func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(giveUp)
 	for time.Now().Before(deadline) {
 		e.tt.Frame()
 		if cond() {
@@ -954,6 +954,7 @@ func TestPluginDongpianCatalogCalendarShortDramaAISearchAndAuth(t *testing.T) {
 }
 
 func TestPluginDongpianSkipIntroOutro(t *testing.T) {
+	t.Parallel()
 	env := newPluginTestEnv(t)
 	a, tt := env.a, env.tt
 	a.switchMode(pluginMode("dongpian"))
@@ -996,6 +997,39 @@ func TestPluginDongpianSkipIntroOutro(t *testing.T) {
 	}
 }
 
+func TestPluginDongpianContinueWatchingPages(t *testing.T) {
+	t.Parallel()
+	env := newPluginTestEnv(t)
+	env.a.switchMode(pluginMode("dongpian"))
+	env.wait(t, "home", func() bool { return env.a.activePlugin().homeLoaded })
+	p := env.a.activePlugin()
+	for i := 1; i <= 20; i++ {
+		title := fmt.Sprintf("动漫%02d", i)
+		p.hist.Put(plugin.HistoryEntry{VariantID: title, Title: title, UpdatedAt: time.Unix(int64(i), 0),
+			DurationSec: 60, PositionSec: 60, Watched: map[string]bool{"ep1": true}})
+	}
+	env.tt.Frame()
+	if !env.tt.HasText("动漫20") || env.tt.HasText("动漫01") {
+		t.Fatal("expected only the newest page")
+	}
+	for i := 0; i < 20 && !env.tt.HasText("动漫01"); i++ {
+		if err := env.tt.Click("下一页"); err != nil {
+			t.Fatal(err)
+		}
+		env.tt.Frame()
+	}
+	if !env.tt.HasText("动漫01") || env.tt.HasText("动漫20") {
+		t.Fatal("oldest completed work not on the last page")
+	}
+	if err := env.tt.Click("上一页"); err != nil {
+		t.Fatal(err)
+	}
+	env.tt.Frame()
+	if env.tt.HasText("动漫01") {
+		t.Fatal("still on the last page")
+	}
+}
+
 func TestPluginDongpianPlayerChunkedEpisodesLineSwitchingVariantsAndHistory(t *testing.T) {
 	t.Parallel()
 	env := newPluginTestEnv(t)
@@ -1017,6 +1051,12 @@ func TestPluginDongpianPlayerChunkedEpisodesLineSwitchingVariantsAndHistory(t *t
 	if len(pl.danmaku) != 2 || pl.stream.ProviderID != "bytevod-lv3" {
 		t.Fatalf("initial stream/danmaku mismatch: provider=%q dm=%d", pl.stream.ProviderID, len(pl.danmaku))
 	}
+	// A third-party danmaku source is searched by the work and episode (#1454).
+	env.dp.mu.Lock()
+	if got := env.dp.danmakuCalls[0]; got.Title != "凡人修仙传" || got.ContentKind != "anime" || got.EpisodeNumber != 1 || got.EpisodeID == "" {
+		t.Errorf("danmaku asked for as %+v", got)
+	}
+	env.dp.mu.Unlock()
 
 	env.lastVideo().setPos(42 * time.Second)
 	if err := env.tt.Click("专享4K-Y"); err != nil {
@@ -1046,7 +1086,7 @@ func TestPluginDongpianPlayerChunkedEpisodesLineSwitchingVariantsAndHistory(t *t
 	env.a.pluginCheckpointFor(p, true)
 
 	saved, ok := p.hist.Get("av_fanren_s1")
-	if !ok || saved.EpisodeNum != 52 || int(saved.PositionSec) != 95 {
+	if !ok || saved.EpisodeNum != 52 || int(saved.PositionSec) != 95 || saved.Counts.Total != 65 {
 		t.Fatalf("HistoryStore entry = (%+v, %v), want ep 52 at 95s", saved, ok)
 	}
 
@@ -1204,7 +1244,7 @@ func TestMultiPluginCapabilityDrivenDockIsolationHubAndBackup(t *testing.T) {
 	// 1. Both "dongpian" and "novavod" appear in visibleModeGroups() under 插件,
 	// brand switcher menu, Hub providers, and CLI --mode novavod.
 	pluginGroup, ok := env.a.visibleModeGroupOf(novaMode)
-	if !ok || pluginGroup.id != modeGroupPlugin || !slices.Contains(pluginGroup.modes, dpMode) || !slices.Contains(pluginGroup.modes, novaMode) {
+	if !ok || pluginGroup.key != "plugin" || !slices.Contains(pluginGroup.modes, dpMode) || !slices.Contains(pluginGroup.modes, novaMode) {
 		t.Fatalf("插件 group modes = %+v, want both dongpian (%v) and novavod (%v)", pluginGroup.modes, dpMode, novaMode)
 	}
 	var providerSources []hub.Source
@@ -1408,6 +1448,7 @@ func TestMultiPluginCapabilityDrivenDockIsolationHubAndBackup(t *testing.T) {
 }
 
 func TestPluginMarketTabOneClickPullAndUninstall(t *testing.T) {
+	t.Parallel()
 	t.Cleanup(func() { hub.UnregisterSource("cinehub") })
 
 	// Build an in-memory .mdp (zip) plugin package served over HTTP alongside a remote market index.
@@ -1456,6 +1497,7 @@ export async function browseCatalog(_q: { query?: string }) { return { cards: []
 		posted: make(chan func(), 64),
 	})
 	a.loadSettings(settingsPath)
+	a.proxyURL = "http://127.0.0.1:1" // not the real market: the packages the app carries are installed
 	t.Cleanup(func() {
 		a.pluginsClose()
 		if a.pluginReg != nil {
@@ -1473,7 +1515,7 @@ export async function browseCatalog(_q: { query?: string }) { return { cards: []
 		t.Fatalf("click 插件市场 tab: %v; texts=%q", err, tt.Texts())
 	}
 	tt.Frame()
-	if a.settingsPage != settingsPlugins || !tt.HasText("直链拉取与市场源") || !tt.HasText("懂片帝") || !tt.HasText("网络电台") {
+	if a.settingsPage != settingsPlugins || !tt.HasText("来源与更新") || !tt.HasText("懂片帝") || !tt.HasText("网络电台") {
 		t.Fatalf("Plugin Market tab did not render expected header/seed items: page=%v texts=%q", a.settingsPage, tt.Texts())
 	}
 
@@ -1484,6 +1526,20 @@ export async function browseCatalog(_q: { query?: string }) { return { cards: []
 	tt.Frame()
 
 	// 2. Uninstall built-in seed plugin "懂片帝" in 1 click -> vanishes from active modes, card shows "一键安装".
+	if tt.HasText("画面滚轮") {
+		t.Fatal("播放偏好 shows before it is opened")
+	}
+	if err := tt.Click("播放偏好"); err != nil {
+		t.Fatalf("click 播放偏好 on dongpian: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("画面滚轮") {
+		t.Fatalf("播放偏好 did not open: %q", tt.Texts())
+	}
+	if err := tt.Click("更多操作"); err != nil {
+		t.Fatalf("click 更多操作 on dongpian: %v", err)
+	}
+	tt.Frame()
 	if err := tt.Click("卸载"); err != nil {
 		t.Fatalf("click 卸载 on dongpian: %v", err)
 	}
@@ -1508,6 +1564,9 @@ export async function browseCatalog(_q: { query?: string }) { return { cards: []
 	}
 
 	// 4. Add remote market index URL via direct pull bar -> "星幕影院" appears -> 1-click install -> "打开"!
+	if err := tt.Click("来源与更新"); err != nil {
+		t.Fatalf("click 来源与更新: %v", err)
+	}
 	a.pluginMarketDraft = srv.URL + "/market.json"
 	tt.Frame()
 	if err := tt.Click("拉取安装"); err != nil {
@@ -1517,9 +1576,7 @@ export async function browseCatalog(_q: { query?: string }) { return { cards: []
 		return !a.pluginURLPulling && !a.pluginMarketLoading && tt.HasText("星幕影院")
 	})
 
-	if err := tt.Click("一键安装"); err != nil {
-		t.Fatalf("click 一键安装 on 星幕影院: %v; texts=%q", err, tt.Texts())
-	}
+	clickScrolled(t, tt, "一键安装") // 星幕影院's
 	waitPluginCond(t, a, tt, "cinehub pulled over HTTP and compiled on moejs", func() bool {
 		_, ok := a.ensurePluginRegistry().Manifest("cinehub")
 		return ok && !a.pluginInstalling["cinehub"]
@@ -1534,9 +1591,11 @@ export async function browseCatalog(_q: { query?: string }) { return { cards: []
 
 func waitPluginCond(t *testing.T, a *app, tt *ui.Tester, desc string, cond func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(giveUp)
 	for time.Now().Before(deadline) {
-		drainPosted(t, a.posted)
+		for len(a.posted) > 0 {
+			(<-a.posted)()
+		}
 		tt.Frame()
 		if cond() {
 			return
@@ -1547,6 +1606,7 @@ func waitPluginCond(t *testing.T, a *app, tt *ui.Tester, desc string, cond func(
 }
 
 func TestPluginPlayerForwardsMediaClientAndAutoFailsOverOnBrokenCDN(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	var (
 		mu         sync.Mutex
@@ -1677,6 +1737,7 @@ func TestPluginLineActiveDisambiguationAndDirectSwitchDanmaku(t *testing.T) {
 }
 
 func TestPluginNativeHLSDurationProgressBarSeekAndHistory(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("ffmpeg"); err != nil {
 		t.Skip("ffmpeg not installed")
 	}
@@ -2210,6 +2271,10 @@ func TestPluginBackgroundUpdateNotificationDotUpdateAllAndSilentHotUpdate(t *tes
 
 	a.toast = ""
 	a.openSettings(settingsPlugins)
+	tt.Frame()
+	if err := tt.Click("来源与更新"); err != nil {
+		t.Fatalf("click 来源与更新: %v", err)
+	}
 	tt.Frame()
 	if err := tt.Click("自动静默更新开关"); err != nil {
 		t.Fatalf("click 自动静默更新开关: %v; texts=%q", err, tt.Texts())

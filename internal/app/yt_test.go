@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -41,8 +42,6 @@ type stubYTService struct {
 	setLikedFn    func(ctx context.Context, videoID string, like bool) error
 	setSubFn      func(ctx context.Context, channelID string, sub bool) error
 	watchLatFn    func(ctx context.Context, videoID string) error
-	startLoginFn  func(ctx context.Context) (yt.DeviceAuthCode, error)
-	pollLoginFn   func(ctx context.Context, deviceCode string) (yt.DeviceAuthPollResult, error)
 	logoutFn      func() error
 	accountFn     func(ctx context.Context) (yt.Account, error)
 
@@ -234,36 +233,22 @@ func (s *stubYTService) AddToWatchLater(ctx context.Context, videoID string) err
 	return nil
 }
 
-func (s *stubYTService) StartDeviceLogin(ctx context.Context) (yt.DeviceAuthCode, error) {
-	s.mu.Lock()
-	fn := s.startLoginFn
-	s.mu.Unlock()
-	if fn != nil {
-		return fn(ctx)
-	}
-	return yt.DeviceAuthCode{
-		DeviceCode:      "dev-1",
-		UserCode:        "ABC-DEF-GHI",
-		VerificationURL: "https://www.google.com/device",
-		ActivateURL:     "https://www.youtube.com/activate?user_code=ABC-DEF-GHI",
-		ExpiresIn:       1800,
-		Interval:        1,
-	}, nil
+func (s *stubYTService) StartDeviceLogin(context.Context) (yt.DeviceAuthCode, error) {
+	return yt.DeviceAuthCode{}, errors.New("the desktop must not start a device login")
 }
 
-func (s *stubYTService) PollDeviceLogin(ctx context.Context, deviceCode string) (yt.DeviceAuthPollResult, error) {
-	s.mu.Lock()
-	fn := s.pollLoginFn
-	s.mu.Unlock()
-	if fn != nil {
-		return fn(ctx, deviceCode)
+func (s *stubYTService) PollDeviceLogin(context.Context, string) (yt.DeviceAuthPollResult, error) {
+	return yt.DeviceAuthPollResult{}, errors.New("the desktop must not poll a device login")
+}
+
+func (s *stubYTService) SetWebCookie(_ context.Context, raw string) (yt.Account, error) {
+	if !strings.Contains(raw, "SAPISID=") {
+		return yt.Account{}, errors.New("no SAPISID")
 	}
-	acc := yt.Account{Name: "YouTube Tester", Handle: "@yttester"}
 	s.mu.Lock()
-	s.hasSession = true
-	s.account = acc
-	s.mu.Unlock()
-	return yt.DeviceAuthPollResult{Status: yt.DeviceAuthSuccess, Message: "登录成功", Account: acc}, nil
+	defer s.mu.Unlock()
+	s.hasSession, s.account = true, yt.Account{Name: "YouTube Tester", Handle: "@yttester"}
+	return s.account, nil
 }
 
 func (s *stubYTService) Logout() error {
@@ -337,7 +322,7 @@ func (s *stubYTService) WaaGenerateIT(context.Context, string, string) (string, 
 
 func waitYTPost(t *testing.T, a *app, tt *ui.Tester, cond func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(giveUp)
 	for time.Now().Before(deadline) {
 		for {
 			select {
@@ -391,7 +376,7 @@ func TestYTModeSwitchLazyInitAndPersistence(t *testing.T) {
 	t.Cleanup(func() {
 		a.ytClose()
 		a.biliClose()
-		a.settingsSave.cancel()
+		stopSettingsSave(a)
 	})
 
 	tt.Frame()
@@ -630,6 +615,12 @@ func TestYTDirectVideoURLOpensSABRPlayerWithSubtitlesAndChapters(t *testing.T) {
 	if !tt.HasText("SABR Pure Go Demo") || !tt.HasText("你好 YouTube") || !tt.HasText("Hello YouTube") {
 		t.Fatalf("expected title and bilingual subtitles rendered, texts=%q", tt.Texts())
 	}
+	a.setClear(true)
+	tt.Frame()
+	if !tt.HasText("你好 YouTube") {
+		t.Fatalf("清屏 took the subtitle off (#1746): %q", tt.Texts())
+	}
+	a.setClear(false)
 
 	// Switch to Chapters and Comments drawer tabs and render cleanly.
 	a.yt.player.drawerTab = ytDrawerTabChapters
@@ -669,7 +660,7 @@ func TestYTDirectVideoURLOpensSABRPlayerWithSubtitlesAndChapters(t *testing.T) {
 	}
 }
 
-func TestYTProxyPropagationAndDeviceOAuthLogin(t *testing.T) {
+func TestYTProxyPropagationAndWebLogin(t *testing.T) {
 	read, del := overseasCookies, deleteOverseasCookie
 	defer func() { overseasCookies, deleteOverseasCookie = read, del }()
 	overseasCookies = func(_ *mygo.Session, site string) ([]mygo.Cookie, error) {
@@ -683,24 +674,7 @@ func TestYTProxyPropagationAndDeviceOAuthLogin(t *testing.T) {
 		cleared[m] = ck.Name == "SAPISID"
 		return nil
 	}
-	var pollCount int
-	var openedMu sync.Mutex
-	var openedURL string
-	allowSuccess := make(chan struct{})
 	svc := &stubYTService{
-		pollLoginFn: func(_ context.Context, code string) (yt.DeviceAuthPollResult, error) {
-			pollCount++
-			select {
-			case <-allowSuccess:
-				return yt.DeviceAuthPollResult{
-					Status:  yt.DeviceAuthSuccess,
-					Message: "登录成功",
-					Account: yt.Account{Name: "YouTube Tester", Handle: "@yttester"},
-				}, nil
-			default:
-				return yt.DeviceAuthPollResult{Status: yt.DeviceAuthWaiting, Message: "等待授权"}, nil
-			}
-		},
 		channelFn: func(_ context.Context, cid, _ string) (yt.ChannelInfo, error) {
 			return yt.ChannelInfo{
 				ID:           cid,
@@ -717,12 +691,6 @@ func TestYTProxyPropagationAndDeviceOAuthLogin(t *testing.T) {
 		pages:        []*page{stub("推荐", 1)},
 		posted:       make(chan func(), 64),
 		newYTService: func(yt.Config) yt.Service { return svc },
-		openExternalURL: func(rawURL string) error {
-			openedMu.Lock()
-			openedURL = rawURL
-			openedMu.Unlock()
-			return nil
-		},
 	})
 	tt := newTester(a)
 	t.Cleanup(func() { a.ytClose() })
@@ -741,21 +709,20 @@ func TestYTProxyPropagationAndDeviceOAuthLogin(t *testing.T) {
 		t.Fatalf("expected proxy propagated to yt.Service, got %v", gotProxies)
 	}
 
-	// Zero-friction Device OAuth2 login flow: open modal -> click browser button -> auto-poll login.
-	a.yt.authPollInterval = 15 * time.Millisecond
+	// The web page and a pasted Cookie are the only sign-ins offered.
 	a.ytOpenLogin()
-	waitYTPost(t, a, tt, func() bool {
-		return a.yt.loginOpen && a.yt.authUserCode == "ABC-DEF-GHI" && a.yt.authQRBmp != nil
-	})
-	if err := tt.Click("一键前往浏览器登录"); err != nil {
-		t.Fatalf("click 一键前往浏览器登录: %v", err)
+	tt.Frame()
+	if !tt.HasText("Google 网页登录") || tt.HasText("授权码") || tt.HasText("一键前往浏览器登录") {
+		t.Fatalf("sign-in dialog texts=%q", tt.Texts())
 	}
-	waitYTPost(t, a, tt, func() bool {
-		openedMu.Lock()
-		defer openedMu.Unlock()
-		return strings.Contains(openedURL, "user_code=ABC-DEF-GHI") && a.yt.authBrowserOpened
-	})
-	close(allowSuccess)
+	if err := tt.Click("粘贴 Cookie 登录"); err != nil {
+		t.Fatal(err)
+	}
+	a.yt.webPasteDraft = "SAPISID=abc; __Secure-3PSID=def"
+	tt.Frame()
+	if err := tt.Click("验证并登录"); err != nil {
+		t.Fatal(err)
+	}
 	waitYTPost(t, a, tt, func() bool {
 		return a.yt.signedIn && a.yt.account.Name == "YouTube Tester" && !a.yt.loginOpen
 	})
@@ -1570,6 +1537,7 @@ func TestYTDownloadOptionsAndResumeFromList(t *testing.T) {
 // 下载列表 deletes one finished record or clears them all, keeping the
 // running download and every file on disk, and the list saved says so (#887).
 func TestYTDownloadListForgetsRecordsKeepsFiles(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	a, tt, _ := ytPlayerHarness(t, filepath.Join(dir, "settings.json"), nil, nil)
 	y := a.yt
@@ -1630,27 +1598,43 @@ func TestYTDownloadListForgetsRecordsKeepsFiles(t *testing.T) {
 	}
 }
 
-// A height picked in the quality menu is where every later video starts,
-// the next launch too, falling back to the best below it where a video has
-// none (#128).
-func TestYTFixedQualityCarriesToNextVideos(t *testing.T) {
+// 默认画质 in 设置 is where every video starts, the next launch too, falling
+// back to the best below it, or with none below to the least above, where a
+// video has none (#128). A height picked in the player is that video's (#758).
+func TestYTDefaultQualityAndOneVideosOwn(t *testing.T) {
 	t.Parallel()
 	file := filepath.Join(t.TempDir(), "settings.json")
-	low := []yt.Format{
-		{Itag: 135, IsVideo: true, MimeType: "video/mp4", Codecs: "avc1", Height: 480, Width: 854},
-		{Itag: 134, IsVideo: true, MimeType: "video/mp4", Codecs: "avc1", Height: 360, Width: 640},
+	format := func(itag, h int) yt.Format {
+		return yt.Format{Itag: itag, IsVideo: true, MimeType: "video/mp4", Codecs: "avc1", Height: h, Width: h * 16 / 9}
 	}
-	a, tt, opened := ytPlayerHarness(t, file, map[string][]yt.Format{"low": low}, nil)
+	a, tt, opened := ytPlayerHarness(t, file, map[string][]yt.Format{
+		"low":  {format(135, 480), format(134, 360)},
+		"high": {format(138, 2160), format(137, 1080)},
+	}, nil)
 
 	if yp := ytOpenAndWait(t, a, tt, "first"); yp.curHeight != 1080 {
 		t.Fatalf("自动 should start at the top, got %dp", yp.curHeight)
 	}
-	a.yt.player.qualityOpen = true
+	a.openModeSettings(modeYouTube)
+	tt.Frame()
+	tvClickScrolled(t, a, tt, "YouTube 固定画质")
 	tt.Frame()
 	if err := tt.Click("720P"); err != nil {
 		t.Fatal(err)
 	}
 	waitYTPost(t, a, tt, func() bool { return a.yt.player.curHeight == 720 && !a.yt.player.loading })
+	a.settingsOpen = false
+	tt.Frame()
+
+	a.yt.player.qualityOpen = true
+	tt.Frame()
+	if err := tt.Click("480P"); err != nil {
+		t.Fatal(err)
+	}
+	waitYTPost(t, a, tt, func() bool { return a.yt.player.curHeight == 480 && !a.yt.player.loading })
+	if a.ytQuality != 720 {
+		t.Fatalf("480P picked for one video changed the default to %d", a.ytQuality)
+	}
 
 	if yp := ytOpenAndWait(t, a, tt, "second"); yp.curHeight != 720 || opened.at(opened.len()-1).opts.SABR.Video.Itag != 136 {
 		t.Fatalf("the next video should start at 720p, got %dp", yp.curHeight)
@@ -1661,12 +1645,15 @@ func TestYTFixedQualityCarriesToNextVideos(t *testing.T) {
 	if yp.curHeight != 480 || !tt.HasText("本片没有 720P，已回退到 480P") {
 		t.Fatalf("a video without 720p should play 480p and say so, got %dp, texts %q", yp.curHeight, tt.Texts())
 	}
+	if yp := ytOpenAndWait(t, a, tt, "high"); yp.curHeight != 1080 {
+		t.Fatalf("a video with nothing at or below 720p should play its closest above, got %dp", yp.curHeight)
+	}
 
 	flushTestSettings(t, a)
 	a2 := &app{}
 	a2.loadSettings(file)
 	if a2.ytQuality != 720 {
-		t.Fatalf("固定画质 not kept for the next launch: %d", a2.ytQuality)
+		t.Fatalf("默认画质 not kept for the next launch: %d", a2.ytQuality)
 	}
 }
 

@@ -49,7 +49,9 @@ type fakeTVService struct {
 	// CineService
 	disc        map[string][]tvbox.DiscoverItem // shelf id, or "mood:"+label
 	probeMs     map[string]int                  // site key -> latency; missing fails
-	remote      map[string][]tvbox.RemoteEntry  // folder -> entries
+	probeFail   tvbox.ProbeFailure
+	probeErr    string
+	remote      map[string][]tvbox.RemoteEntry // folder -> entries
 	remoteFound []tvbox.RemoteEntry
 	remotePlay  *tvbox.RemotePlayResult
 	cineCalls   []string
@@ -207,7 +209,7 @@ func (f *fakeTVService) ProbeSites(_ context.Context, sites []tvbox.Site, onDone
 		ms, ok := f.probeMs[s.Key]
 		p := tvbox.SiteProbe{SiteKey: s.Key, SiteName: s.Name, OK: ok, LatencyMs: ms}
 		if !ok {
-			p.Err = "timeout"
+			p.Failure, p.Err = f.probeFail, f.probeErr
 		}
 		onDone(p)
 		out = append(out, p)
@@ -431,7 +433,7 @@ func newTVTestApp(t *testing.T, svc tvbox.Service) (*app, *ui.Tester, *tvOpened)
 	t.Cleanup(func() {
 		a.tvClose()
 		a.hgClose()
-		a.settingsSave.cancel()
+		stopSettingsSave(a)
 		if a.hub != nil {
 			_ = a.hub.Flush()
 		}
@@ -441,7 +443,7 @@ func newTVTestApp(t *testing.T, svc tvbox.Service) (*app, *ui.Tester, *tvOpened)
 
 func waitTV(t *testing.T, a *app, tt *ui.Tester, what string, cond func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(giveUp)
 	for time.Now().Before(deadline) {
 	drain:
 		for {
@@ -976,6 +978,66 @@ func TestTVExternalPlayerHandoff(t *testing.T) {
 	waitTV(t, a, tt, "proxy kept", func() bool { return a.tv.extProxyRelease != nil })
 	if !tp.paused {
 		t.Fatal("built-in player kept playing after the external player opened")
+	}
+}
+
+// A netdisk spider plays through its own relay on this computer, which gives
+// a whole-file 200 and then nothing to the "bytes=0-1" AVFoundation opens a
+// file with (#1749). The player gets the loopback proxy's address, with or
+// without request headers, and never the relay's own.
+func TestTVHandoffOfASpiderRelay(t *testing.T) {
+	movie := append([]byte{0x1A, 0x45, 0xDF, 0xA3}, bytes.Repeat([]byte("mkv!"), 1<<20)...)
+	relay := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if rng := r.Header.Get("Range"); strings.HasPrefix(rng, "bytes=0-") {
+			w.Header().Set("Content-Length", fmt.Sprint(len(movie)))
+			w.WriteHeader(http.StatusOK)
+			if rng == "bytes=0-" {
+				_, _ = w.Write(movie)
+			}
+			return
+		}
+		http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(movie))
+	}))
+	defer relay.Close()
+
+	svc := newFakeTVService()
+	svc.play.URL = relay.URL + "/proxy/play/movie.mkv"
+	svc.play.Headers, svc.play.Subs = nil, nil
+	a, tt, _ := newTVTestApp(t, svc)
+	launched := make(chan string, 2)
+	a.launchExternalPlayer = func(_ tvbox.ExternalPlayer, url, _ string, _ map[string]string) error {
+		launched <- url
+		return nil
+	}
+	a.switchMode(modeTVBox)
+	a.tvAddSubscription("", "http://nas/t4/tok")
+	waitTV(t, a, tt, "config", func() bool { return a.tv.loaded != nil })
+	a.ext.players, a.ext.scanned = []tvbox.ExternalPlayer{{ID: "movist", Name: "Movist Pro", Path: "/Applications/Movist Pro.app"}}, true
+	a.tvOpenVod(tvbox.Vod{SiteKey: "alist", ID: "v1"})
+	waitTV(t, a, tt, "playing", func() bool { return a.tv.player != nil && a.tv.player.pl.vp != nil })
+
+	a.tvHandoff(a.tv.player, false)
+	waitTV(t, a, tt, "handed off", func() bool { return a.tv.extProxyRelease != nil })
+	handed := <-launched
+	for _, rng := range []struct{ from, to int }{{0, 1}, {3 << 20, 3<<20 + 99}} {
+		req, _ := http.NewRequest(http.MethodGet, handed, nil)
+		req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", rng.from, rng.to))
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusPartialContent || !bytes.Equal(got, movie[rng.from:rng.to+1]) {
+			t.Fatalf("the player's bytes=%d-%d: HTTP %d, %d bytes, %v", rng.from, rng.to, resp.StatusCode, len(got), err)
+		}
+	}
+
+	relay.Close()
+	a.tvHandoff(a.tv.player, false)
+	waitTV(t, a, tt, "failure shown", func() bool { return tt.HasText("外部播放器启动失败：") })
+	if len(launched) != 0 {
+		t.Fatalf("with the relay gone the player was still sent to %s", <-launched)
 	}
 }
 
@@ -1516,7 +1578,7 @@ func TestTVRemoteLibraryBrowseAndPlay(t *testing.T) {
 func TestTVSiteProbeAndFilterAds(t *testing.T) {
 	t.Parallel()
 	svc := newFakeTVService()
-	svc.probeMs = map[string]int{"alist": 72}
+	svc.probeMs, svc.probeFail = map[string]int{"alist": 72}, tvbox.ProbeTimeout
 	a, tt, opened := newTVTestApp(t, svc)
 	a.switchMode(modeTVBox)
 	a.tvAddSubscription("", "http://nas/t4/tok")
@@ -1532,6 +1594,15 @@ func TestTVSiteProbeAndFilterAds(t *testing.T) {
 		t.Fatalf("probes = %+v", tv.probes)
 	}
 	for _, s := range []string{"72 ms", "超时"} {
+		if _, ok := tt.Find(s); !ok {
+			t.Fatalf("site menu does not show %q", s)
+		}
+	}
+	// No site opens: the menu says why rather than 超时 (#1168).
+	svc.probeMs, svc.probeFail, svc.probeErr = nil, tvbox.ProbeError, "引擎还不支持这个源"
+	a.tvProbeSites()
+	waitTV(t, a, tt, "probed again", func() bool { return !tv.probing && len(tv.probes) == 2 })
+	for _, s := range []string{"失败", "2 个站点因为同一个原因打不开：", "引擎还不支持这个源"} {
 		if _, ok := tt.Find(s); !ok {
 			t.Fatalf("site menu does not show %q", s)
 		}
@@ -3175,23 +3246,23 @@ func TestTVSiteTimeoutAndCompanionUpdateBanner(t *testing.T) {
 		Running:        true,
 		EngineDir:      "/engine",
 		JavaPath:       "/engine/jre/bin/java",
-		PackageVersion: "1.3.3",
+		PackageVersion: "1.6.1",
 	}
-	svc := &versionedFakeTVService{fakeTVService: base, latestVer: "1.3.3"}
+	svc := &versionedFakeTVService{fakeTVService: base, latestVer: "1.6.1"}
 	a, tt, _ := newTVTestApp(t, svc)
 	a.switchMode(modeTVBox)
 	tv := a.tv
 	tvOpenSettings(t, a, tt)
 	waitTV(t, a, tt, "engine update hint", func() bool {
-		return tt.HasText("v1.3.1") && tt.HasText("发现新版安卓源引擎（v1.3.3），请点击「更新引擎」升级")
+		return tt.HasText("v1.3.1") && tt.HasText("发现新版安卓源引擎（v1.6.1），请点击「更新引擎」升级")
 	})
 
 	// Upgrading clears the outdated hint and displays the new package version tag.
 	tvClickScrolled(t, a, tt, "更新引擎")
-	waitTV(t, a, tt, "engine updated to 1.3.3", func() bool {
-		return !tv.compInstallBusy && tt.HasText("v1.3.3") && !tt.HasText("发现新版安卓源引擎（v1.3.3）")
+	waitTV(t, a, tt, "engine updated to 1.6.1", func() bool {
+		return !tv.compInstallBusy && tt.HasText("v1.6.1") && !tt.HasText("发现新版安卓源引擎（v1.6.1）")
 	})
-	if got := english("发现新版安卓源引擎（v1.3.3），请点击「更新引擎」升级"); !strings.Contains(got, "1.3.3") || hasHan(got) {
+	if got := english("发现新版安卓源引擎（v1.6.1），请点击「更新引擎」升级"); !strings.Contains(got, "1.6.1") || hasHan(got) {
 		t.Fatalf("english update banner = %q", got)
 	}
 }

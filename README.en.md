@@ -28,9 +28,9 @@
 
 [简体中文](README.md) · **English**
 
-[![Desktop Latest](https://img.shields.io/github/v/release/margbug01/MyDouyin?style=flat-square&label=desktop&color=fe2c55)](https://github.com/margbug01/MyDouyin/releases/latest) [![Mobile APK / IPA](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fdl.imclawd.tech%2Fmydouyin%2Fmobile-latest.json&query=%24.version&label=Android%20%2F%20iOS&style=flat-square&color=3ddc84)](https://github.com/margbug01/MyDouyin/releases/tag/mobile-latest) [![iOS Unsigned IPA](https://img.shields.io/badge/iOS%2017%2B-unsigned%20IPA-111111?style=flat-square&logo=apple&logoColor=white)](https://github.com/margbug01/MyDouyin/releases/tag/mobile-latest) [![macOS 13+ Apple Silicon | Intel](https://img.shields.io/badge/macOS%2013%2B-Apple%20Silicon%20%7C%20Intel-111111?style=flat-square&logo=apple&logoColor=white)](https://github.com/margbug01/MyDouyin/releases/latest) [![Windows 10/11 x64 | ARM64](https://img.shields.io/badge/Windows-10%20%7C%2011%20x64%20%7C%20ARM64-0078d4?style=flat-square)](https://github.com/margbug01/MyDouyin/releases/latest) ![Go + MyGo](https://img.shields.io/badge/Go-MyGo%20Native-00add8?style=flat-square&logo=go&logoColor=white) [![Apache-2.0](https://img.shields.io/badge/License-Apache%202.0-2563eb?style=flat-square)](LICENSE)
+[![Desktop Latest](https://img.shields.io/github/v/release/margbug01/MyDouyin?style=flat-square&label=desktop&color=fe2c55)](https://github.com/margbug01/MyDouyin/releases/latest) [![Mobile APK / IPA](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fmydouyin.pages.dev%2Fmydouyin%2Fmobile-latest.json&query=%24.version&label=Android%20%2F%20iOS&style=flat-square&color=3ddc84)](https://github.com/margbug01/MyDouyin/releases/tag/mobile-latest) [![iOS Unsigned IPA](https://img.shields.io/badge/iOS%2017%2B-unsigned%20IPA-111111?style=flat-square&logo=apple&logoColor=white)](https://github.com/margbug01/MyDouyin/releases/tag/mobile-latest) [![macOS 13+ Apple Silicon | Intel](https://img.shields.io/badge/macOS%2013%2B-Apple%20Silicon%20%7C%20Intel-111111?style=flat-square&logo=apple&logoColor=white)](https://github.com/margbug01/MyDouyin/releases/latest) [![Windows 10/11 x64 | ARM64](https://img.shields.io/badge/Windows-10%20%7C%2011%20x64%20%7C%20ARM64-0078d4?style=flat-square)](https://github.com/margbug01/MyDouyin/releases/latest) ![Go + MyGo](https://img.shields.io/badge/Go-MyGo%20Native-00add8?style=flat-square&logo=go&logoColor=white) [![Apache-2.0](https://img.shields.io/badge/License-Apache%202.0-2563eb?style=flat-square)](LICENSE)
 
-[![Docker Companion Latest](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fdl.imclawd.tech%2Fmydouyin%2Fcompanion-latest.json&query=%24.version&label=Docker%20Companion&style=flat-square&color=2496ed)](docker-compose.yml) [![Docker Web Latest](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fdl.imclawd.tech%2Fmydouyin%2Fupdate-linux-amd64.json&query=%24.version&label=Docker%20Web&style=flat-square&color=2496ed)](docker-compose.web.yml)
+[![Docker Companion Latest](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fmydouyin.pages.dev%2Fmydouyin%2Fcompanion-latest.json&query=%24.version&label=Docker%20Companion&style=flat-square&color=2496ed)](docker-compose.yml) [![Docker Web Latest](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fmydouyin.pages.dev%2Fmydouyin%2Fupdate-linux-amd64.json&query=%24.version&label=Docker%20Web&style=flat-square&color=2496ed)](docker-compose.web.yml)
 
 [![Listed on Awesome MyGo](https://awesomemygo.dev/badge.svg)](https://awesomemygo.dev/apps/mydouyin)
 
@@ -78,7 +78,7 @@ Desktop organizes the ten built-in modes into six content groups (`Cmd+1`–`Cmd
 | `Cmd+3` / `Ctrl+3` | **bilibili (`MyBili`)** | App/Web dual feed, multi-account VIP stream borrowing, multi-CDN DASH acceleration, pure-Go batch downloads, favorites batch manage, segmented danmaku, and 3-tab login | [bilibili](guides/en/bilibili.md) |
 | `Cmd+3` / `Ctrl+3` | **YouTube (`MyYouTube`)** | Pure-Go SABR hardware playback (no Node / yt-dlp), multi-language audio track selector, bilingual subtitles, chapter drawer, and one-click YouTube TV OAuth2 login | [YouTube & Renren](guides/en/youtube-renren.md) |
 | `Cmd+4` / `Ctrl+4` | **Renren Video (`MyRenren`)** | US/KR/JP dramas, movies & anime via pure-Go client, Alibaba Cloud CDN failover, curated danmaku seek, and SMS/QR/WebView zero-copy login | [YouTube & Renren](guides/en/youtube-renren.md#myrenren-mode) |
-| `Cmd+4` / `Ctrl+4` | **MyTV (`TVBox`)** | TVBox subscriptions (FongMi / alist-tvbox), OpenList/WebDAV drives, pure-Go MKV multi-audio & embedded subtitles, M3U live TV, DLNA cast, and optional T3 spider engine | [MyTV / TVBox](guides/en/mytv-tvbox.md) |
+| `Cmd+4` / `Ctrl+4` | **MyTV (`TVBox`)** | TVBox subscriptions (FongMi / alist-tvbox), plain JS sources without an engine, OpenList/WebDAV drives, pure-Go MKV multi-audio & embedded subtitles, M3U live TV, DLNA cast, and optional T3 spider engine | [MyTV / TVBox](guides/en/mytv-tvbox.md) |
 | `Cmd+5` / `Ctrl+5` | **Multi-Live (`MyLive`)** | Huya, Douyu, bilibili & Douyin pure-Go streams, five grid layouts (`1x1` to `2x2`), instant `#1` swap, 300% volume boost, WebSocket danmaku, and PiP cycling | [Multi-Live Hub](guides/en/mylive.md) |
 | `Cmd+6` / `Ctrl+6` | **Fanqie Novel (`MyFanqie`)** | Login-free free chapters, paragraph/chapter/book comments, 50–2000 WPM auto-read, cloud shelf & progress sync, offline/OpenAI TTS, split-pane reader, and custom sources | [Fanqie & Ximalaya](guides/en/fanqie-ximalaya.md) |
 | `Cmd+6` / `Ctrl+6` | **Ximalaya (`MyXimalaya`)** | Audiobooks & podcasts, track manuscripts, `nyx` cloud history resume, persistent bottom mini-bar while reading novels, and honest lite listen-time unlocking | [Fanqie & Ximalaya](guides/en/fanqie-ximalaya.md#myximalaya-mode-ximalaya) |
@@ -90,9 +90,10 @@ Desktop organizes the ten built-in modes into six content groups (`Cmd+1`–`Cmd
 ## Quick download and installation
 
 > [!TIP]
-> **Separate release tracks**: Desktop and mobile builds ship independently, mirrored to Cloudflare R2 (`https://dl.imclawd.tech/mydouyin/`), the [download website](https://mydouyin.pages.dev/#install), and GitHub Releases (`SHA256SUMS` included):
+> **Separate release tracks**: Desktop and mobile builds ship independently, published on GitHub Releases (`https://mydouyin.pages.dev/mydouyin/` redirects there), the [download website](https://mydouyin.pages.dev/#install), and GitHub Releases (`SHA256SUMS` included):
 > - **Desktop (macOS / Windows / Linux) & Linux Companion**: **[GitHub Desktop Latest (`releases/latest`)](https://github.com/margbug01/MyDouyin/releases/latest)**
 > - **Mobile (Android Phone / Tablet / TV `.apk` & iOS `.ipa`)**: **[GitHub Mobile Latest (`mobile-latest`)](https://github.com/margbug01/MyDouyin/releases/tag/mobile-latest)**
+> - **The app keeps failing to update** (desktop 0.3.32, mobile 0.4.11 or earlier, where GitHub cannot be reached): pick a mirror on the [download website](https://mydouyin.pages.dev/#install) and install over the old version once; settings and logins stay. Later versions switch mirrors by themselves, and Settings has an update source to choose.
 
 ### 1. Desktop (macOS / Windows / Linux)
 
@@ -105,7 +106,7 @@ xattr -dr com.apple.quarantine /Applications/MyDouyin.app
 - **Windows 10 / 11 (auto-detects x64 / ARM64)**: Download `mydouyin-setup-<version>-amd64.exe` / `arm64.exe`, or run the one-line PowerShell installer:
 
 ```powershell
-irm https://dl.imclawd.tech/mydouyin/install.ps1 | iex
+irm https://mydouyin.pages.dev/mydouyin/install.ps1 | iex
 ```
 
   No FFmpeg, yt-dlp, or HEIF extension is required. For Hongguo HEVC videos, click **One-click install** (`一键安装`) in the player to install Microsoft's free HEVC extension automatically.
@@ -113,18 +114,18 @@ irm https://dl.imclawd.tech/mydouyin/install.ps1 | iex
 - **Linux (`x86_64`, experimental)**: Download `.deb`, `.rpm`, or `.tar.gz`, or run (requires GTK3, WebKitGTK 4.1, and GStreamer plugins):
 
 ```sh
-curl -fsSL https://dl.imclawd.tech/mydouyin/install.sh | sh
+curl -fsSL https://mydouyin.pages.dev/mydouyin/install.sh | sh
 ```
 
   Offline system TTS on Linux (for MyFanqie read-aloud) requires installing [Piper](https://github.com/rhasspy/piper) and a Chinese voice model (`.onnx`). System tray features (resident tray icon, close/minimize to tray, boss key) require `libayatana-appindicator3` (or `libappindicator3`); without it the app still runs, but tray hiding is disabled (under Wayland, compositors do not report window minimize events, so "minimize to tray" requires X11/XWayland or using "close to tray" instead).
 
 ### 2. Android Phone / Tablet / TV and iOS (Mobile Release Track)
 
-**Direct downloads**: **[GitHub Mobile Latest (`mobile-latest`)](https://github.com/margbug01/MyDouyin/releases/tag/mobile-latest)** · **[Website R2 Mirror](https://mydouyin.pages.dev/#install)**
+**Direct downloads**: **[GitHub Mobile Latest (`mobile-latest`)](https://github.com/margbug01/MyDouyin/releases/tag/mobile-latest)** · **[Website Mirrors](https://mydouyin.pages.dev/#install)**
 
 - **Android Standard (Android 6.0+)**: Install `mydouyin-tv-<version>-universal.apk` if unsure, or the smaller `arm64-v8a` (64-bit) / `armeabi-v7a` (32-bit) build matching your OS ABI.
 - **Legacy Android 5.1 (API 22) TVs**: Install `mydouyin-tv-api22-<version>-<abi>.apk` (separate package `dev.margbug.mydouyin.tv.legacy`).
-- **iOS / iPadOS Unsigned Sideload (iOS / iPadOS 15.0+)**: Download `mydouyin-ios-<version>-unsigned.ipa` and sideload with TrollStore (including iOS 15.0–16.6.1 & iPadOS 16), SideStore, AltStore, or Sideloadly.
+- **iOS / iPadOS Unsigned Sideload (iOS / iPadOS 15.0+)**: Download `mydouyin-ios-<version>-unsigned.ipa` and sideload with TrollStore (including iOS 15.0–16.6.1 & iPadOS 16), SideStore, AltStore, or Sideloadly. Add `https://mydouyin.pages.dev/mydouyin/sidestore-source.json` as a SideStore / AltStore source.
 - Full ABI guide, TCL / Thunderbird TV installation steps, and companion pairing live in [Android & Companion guide](guides/en/android-tv-and-companion.md).
 
 ### 3. Headless Docker companion server (NAS / Linux)
@@ -176,6 +177,16 @@ go test -short . ./internal/...
 - **macOS cross-platform release build** (`darwin/arm64`, `darwin/amd64`, `windows/amd64`, `windows/arm64`, `linux/amd64`): `./scripts/build-release.sh` (retains the latest 1 `build.noindex/release-*` by default).
 - **Publish to Cloudflare R2 and GitHub Releases**: `./scripts/publish-release.sh` (pass `--r2-only` for R2 only).
 - **Windows local build (PowerShell 7)**: `./scripts/build-windows.ps1` (`-Arch amd64`, `-Arch arm64`, or `-Arch all`).
+
+---
+
+## Code signing policy (Windows)
+
+- **Attribution**: Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+- **Signed artifacts**: Official Windows desktop executables (`MyDouyin.exe`) and NSIS installers (`mydouyin-setup-<version>-amd64.exe`, `mydouyin-setup-<version>-arm64.exe`).
+- **Build and approval process**: All signed Windows binaries are built exclusively from public source code on GitHub-hosted runners via [`.github/workflows/windows-sign.yml`](.github/workflows/windows-sign.yml); production signing (`release-signing`) requires maintainer review and approval.
+- **Team roles**: Committer, reviewer, and approver roles are held by repository maintainer `@margbug01`.
+- **Privacy policy**: MyDouyin collects zero telemetry and does not transmit user data to third-party servers. All credentials, watch history, and settings stay local unless the user explicitly configures WebDAV or LAN companion sync.
 
 ---
 

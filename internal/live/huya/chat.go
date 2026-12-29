@@ -136,10 +136,8 @@ func encodeVerifyCookie(a chatAuth) []byte {
 	return wsCommand(wsCmdVerifyCookieReq, req)
 }
 
-// encodeSendMessage is liveui.sendMessage(SendMessageReq) wrapped in a WUP
-// (Tars RequestPacket, version 3) request command. lTid, lSid and lPid all
-// name the presenter, as the web page sends them.
-func encodeSendMessage(a chatAuth, presenter int64, text string, reqID int32) []byte {
+// userID is the HUYA.UserId a signed-in web request names itself with.
+func (a chatAuth) userID() []byte {
 	var user []byte
 	user = TarsWriteInt(user, 0, a.uid)
 	user = TarsWriteStr(user, 1, a.guid)
@@ -149,7 +147,13 @@ func encodeSendMessage(a chatAuth, presenter int64, text string, reqID int32) []
 	user = TarsWriteInt(user, 5, 0)
 	user = TarsWriteStr(user, 6, "chrome")
 	user = TarsWriteStr(user, 7, "")
+	return user
+}
 
+// encodeSendMessage is liveui.sendMessage(SendMessageReq) wrapped in a WUP
+// (Tars RequestPacket, version 3) request command. lTid, lSid and lPid all
+// name the presenter, as the web page sends them.
+func encodeSendMessage(a chatAuth, presenter int64, text string, reqID int32) []byte {
 	var format []byte // ContentFormat: default color and size
 	format = TarsWriteInt(format, 0, -1)
 	format = TarsWriteInt(format, 1, 4)
@@ -168,7 +172,7 @@ func encodeSendMessage(a chatAuth, presenter int64, text string, reqID int32) []
 	senceFormat = TarsWriteInt(senceFormat, 2, 0)
 
 	var req []byte
-	req = tarsWriteStruct(req, 0, user)
+	req = tarsWriteStruct(req, 0, a.userID())
 	req = TarsWriteInt(req, 1, presenter)
 	req = TarsWriteInt(req, 2, presenter)
 	req = TarsWriteStr(req, 3, text)
@@ -239,6 +243,10 @@ func tarsReadBytesMap(buf []byte) map[string][]byte {
 	}
 	return out
 }
+
+// statusBindPhone is the status on which Huya's room page asks for a phone
+// number; the answer itself says nothing.
+const statusBindPhone = 905
 
 // sendReply is liveui.sendMessage's answer (SendMessageRsp).
 type sendReply struct {
@@ -393,6 +401,9 @@ func (p *Provider) SendChat(ctx context.Context, roomID, text string) (live.Danm
 				return live.DanmakuMsg{}, err
 			}
 		case reply != nil && sentMsg:
+			if reply.status == statusBindPhone && reply.toast == "" {
+				reply.toast = "虎牙要求先绑定手机号，请在虎牙官网或 App 绑定后再发"
+			}
 			if reply.status != 0 {
 				return live.DanmakuMsg{}, &live.ChatRejected{Code: reply.status, Msg: reply.toast}
 			}

@@ -15,9 +15,11 @@ final class CommentsSheetController: UIViewController {
         var hasMore: Bool = false
         var isLoading: Bool = false
         var errorMessage: String?
+        var verifyChallenge: CoreVerifyChallenge?
         var loadedOnce: Bool = false
         var replyCursorByParent: [String: String] = [:]
         var replyHasMoreByParent: [String: Bool] = [:]
+        var replyVerifyByParent: [String: CoreVerifyChallenge] = [:]
         var loadingRepliesForParent: Set<String> = []
         var collapsedParents: Set<String> = []
     }
@@ -32,6 +34,20 @@ final class CommentsSheetController: UIViewController {
     private let store: AppStore
     private let episode: EpisodeItem?
     private let supportsEpisodeTab: Bool
+    private let mix: DouyinMix?
+    private let onPickEpisode: ([MediaCard], Int) -> Void
+    /// The 合集 tab, loaded when first opened; it covers the comments while `showsMix`.
+    private lazy var mixController: MixEpisodesViewController? = mix.map { mix in
+        MixEpisodesViewController(mix: mix, store: store) { [weak self] episodes, index in
+            guard let self else { return }
+            let pick = self.onPickEpisode
+            self.dismiss(animated: true) { pick(episodes, index) }
+        }
+    }
+    private var showsMix = false
+    private let opensMix: Bool
+    /// Does not dim what is above the sheet, where the feed goes on showing the video (#1686).
+    var leavesAboveClear = false
 
     private var activeScope: CommentScope
     private var scopes: [CommentScope: ScopeState] = [
@@ -44,7 +60,21 @@ final class CommentsSheetController: UIViewController {
     private var replyTarget: ReplyTarget?
     private var isPosting = false
     private var emotes: [EmotePackageItem] = []
+    private lazy var translations: CommentTranslations = {
+        let translations = CommentTranslations()
+        translations.onChange = { [weak self] id in
+            guard let self, let root = self.currentState.comments.first(where: { root in
+                root.id == id || root.replies.contains { $0.id == id }
+            }) else { return }
+            self.reloadCommentRow(root.id)
+        }
+        return translations
+    }()
     private var dismissKeyboardTap: UITapGestureRecognizer!
+    /// A tap on 大家都在搜: the word, and the platform to search it on.
+    var onSearch: ((String, ModeID) -> Void)?
+    /// Optional hook for presenting a local verification challenge (used by tests; defaults to `DouyinVerifyViewController`).
+    var presentVerification: ((_ mode: ModeID, _ challenge: CoreVerifyChallenge, _ onPassed: @escaping @MainActor () -> Void) -> Void)?
 
     /// Modes whose comments the core can post; the compose bar shows for them while the first page loads.
     private static let postableSources: Set<ModeID> = [.douyin, .bili, .tiktok]
@@ -62,9 +92,9 @@ final class CommentsSheetController: UIViewController {
 
     // Header chrome (official Douyin sheet style)
     private let headerContainer = UIView()
-    private let searchPromptRow = UIView()
-    private let searchPromptLabel = UILabel()
-    private let searchPromptCloseButton = UIButton(type: .system)
+    /// Douyin's 大家都在搜, a line of its own above the tabs (#1683).
+    private let searchButton = UIButton(type: .custom)
+    private lazy var searchWord = card.extra["commentSearch"]?.stringValue ?? ""
     private let tabBarRow = UIView()
     private let primaryTabButton = UIButton(type: .custom)
     private let secondaryTabButton = UIButton(type: .custom)
@@ -72,6 +102,8 @@ final class CommentsSheetController: UIViewController {
     private var underlineCenterXToPrimary: NSLayoutConstraint!
     private var underlineCenterXToSecondary: NSLayoutConstraint!
     private let sortButton = UIButton(type: .custom)
+    private let autoTranslateButton = AutoTranslateButton()
+    private var offersAutoTranslate: Bool { AppSettings.translatedModes.contains(card.source) }
     private let closeButton = UIButton(type: .system)
     private let headerHairline = UIView()
 
@@ -105,10 +137,16 @@ final class CommentsSheetController: UIViewController {
 
     // MARK: - Init
 
-    init(card: MediaCard, store: AppStore, episode: EpisodeItem? = nil, defaultToEpisode: Bool = false) {
+    init(
+        card: MediaCard, store: AppStore, episode: EpisodeItem? = nil, defaultToEpisode: Bool = false,
+        mix: DouyinMix? = nil, opensMix: Bool = false, onPickEpisode: @escaping ([MediaCard], Int) -> Void = { _, _ in }
+    ) {
         self.card = card
         self.store = store
         self.episode = episode
+        self.mix = mix
+        self.opensMix = opensMix
+        self.onPickEpisode = onPickEpisode
         let hasEpisode = card.source == .hongguo && episode != nil && !(episode?.id.isEmpty ?? true)
         self.supportsEpisodeTab = hasEpisode
         self.activeScope = (hasEpisode && defaultToEpisode) ? .episode : .series
@@ -134,11 +172,33 @@ final class CommentsSheetController: UIViewController {
         fatalError("init(coder:) has not been implemented")
     }
 
+    /// Whether this is the sheet for `card` at `episode`, in `mix`.
+    func isFor(_ card: MediaCard, episode: EpisodeItem?, mix: DouyinMix?) -> Bool {
+        self.card.source == card.source && self.card.id == card.id && self.episode?.id == episode?.id && self.mix == mix
+    }
+
     // MARK: - Lifecycle
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        overrideUserInterfaceStyle = store.settings.appearance.resolvedInterfaceStyle
+        if leavesAboveClear, isBeingPresented, let container = presentationController?.containerView {
+            // Undimmed, UIKit hands touches above the sheet to the feed: this takes them and closes it, as the dimming did.
+            let above = UIControl(frame: container.bounds)
+            above.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            above.addTarget(self, action: #selector(didTapClose), for: .touchUpInside)
+            container.insertSubview(above, at: 0)
+        }
+    }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        // A reply not begun is not taken up again when the sheet is.
+        if isBeingDismissed, draftText.isEmpty { setReplyTarget(nil) }
+    }
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        overrideUserInterfaceStyle = store.settings.appearance.resolvedInterfaceStyle
         view.backgroundColor = Theme.canvas
 
         setupHeader()
@@ -149,6 +209,7 @@ final class CommentsSheetController: UIViewController {
         loadEmotes()
         refreshBackground()
         loadPage(for: activeScope, reset: true)
+        if opensMix { setShowsMix(true) }
 
         observeUserInterfaceStyleChange { vc in
             vc.refreshHeaderChromeColors()
@@ -170,54 +231,19 @@ final class CommentsSheetController: UIViewController {
         headerStack.translatesAutoresizingMaskIntoConstraints = false
         headerContainer.addSubview(headerStack)
 
-        // Optional top "大家都在搜：<word>" bar when video carries a search prompt
-        let searchWord = (card.extra["commentSearch"]?.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        searchPromptRow.isHidden = searchWord.isEmpty
-        if !searchWord.isEmpty {
-            let promptAttr = NSMutableAttributedString(
-                string: "大家都在搜：",
-                attributes: [
-                    .font: UIFont.systemFont(ofSize: 13.5, weight: .regular),
-                    .foregroundColor: Theme.textSecondary,
-                ]
-            )
-            promptAttr.append(NSAttributedString(
-                string: searchWord,
-                attributes: [
-                    .font: UIFont.systemFont(ofSize: 13.5, weight: .medium),
-                    .foregroundColor: UIColor(hex: 0x2B6CB0),
-                ]
-            ))
-            if let mag = UIImage(systemName: "magnifyingglass", withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold))?
-                .withTintColor(UIColor(hex: 0x2B6CB0), renderingMode: .alwaysOriginal) {
-                let attach = NSTextAttachment()
-                attach.image = mag
-                attach.bounds = CGRect(x: 2, y: -1.5, width: 11.5, height: 11.5)
-                promptAttr.append(NSAttributedString(attachment: attach))
-            }
-            searchPromptLabel.attributedText = promptAttr
-            searchPromptLabel.lineBreakMode = .byTruncatingTail
-            searchPromptLabel.translatesAutoresizingMaskIntoConstraints = false
-
-            configureCloseCircle(searchPromptCloseButton)
-            searchPromptRow.addSubview(searchPromptLabel)
-            searchPromptRow.addSubview(searchPromptCloseButton)
-
-            NSLayoutConstraint.activate([
-                searchPromptRow.heightAnchor.constraint(equalToConstant: 42),
-                searchPromptLabel.leadingAnchor.constraint(equalTo: searchPromptRow.leadingAnchor, constant: 16),
-                searchPromptLabel.centerYAnchor.constraint(equalTo: searchPromptRow.centerYAnchor, constant: 2),
-                searchPromptLabel.trailingAnchor.constraint(lessThanOrEqualTo: searchPromptCloseButton.leadingAnchor, constant: -12),
-                searchPromptCloseButton.trailingAnchor.constraint(equalTo: searchPromptRow.trailingAnchor, constant: -14),
-                searchPromptCloseButton.centerYAnchor.constraint(equalTo: searchPromptRow.centerYAnchor, constant: 2),
-                searchPromptCloseButton.widthAnchor.constraint(equalToConstant: 28),
-                searchPromptCloseButton.heightAnchor.constraint(equalToConstant: 28),
-            ])
-        }
+        searchButton.contentHorizontalAlignment = .leading
+        searchButton.contentEdgeInsets = UIEdgeInsets(top: 4, left: 16, bottom: 0, right: 16)
+        searchButton.titleLabel?.lineBreakMode = .byTruncatingTail
+        searchButton.heightAnchor.constraint(equalToConstant: 40).isActive = true
+        searchButton.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            self.onSearch?(self.searchWord, self.card.source)
+        }, for: .touchUpInside)
 
         // Main compact comment tab row:
         // Single tab: "评论 2072" (Douyin / Bili / etc.)
         // Dual tab (Hongguo with active episode): "剧评 1080   第12集 326" with animated underline
+        // Dual tab (Douyin video in a 合集): "评论 2072   合集"
         primaryTabButton.contentHorizontalAlignment = .leading
         primaryTabButton.contentEdgeInsets = UIEdgeInsets(top: 6, left: 0, bottom: 6, right: 4)
         primaryTabButton.translatesAutoresizingMaskIntoConstraints = false
@@ -225,7 +251,7 @@ final class CommentsSheetController: UIViewController {
 
         secondaryTabButton.contentHorizontalAlignment = .leading
         secondaryTabButton.contentEdgeInsets = UIEdgeInsets(top: 6, left: 4, bottom: 6, right: 4)
-        secondaryTabButton.isHidden = !supportsEpisodeTab
+        secondaryTabButton.isHidden = !supportsEpisodeTab && mix == nil
         secondaryTabButton.translatesAutoresizingMaskIntoConstraints = false
         secondaryTabButton.addTarget(self, action: #selector(didTapSecondaryTab), for: .touchUpInside)
 
@@ -239,17 +265,15 @@ final class CommentsSheetController: UIViewController {
         sortButton.translatesAutoresizingMaskIntoConstraints = false
 
         configureCloseCircle(closeButton)
-        closeButton.isHidden = !searchPromptRow.isHidden
 
         tabBarRow.addSubview(primaryTabButton)
         tabBarRow.addSubview(secondaryTabButton)
         tabBarRow.addSubview(titleUnderline)
         tabBarRow.addSubview(sortButton)
+        autoTranslateButton.isHidden = !offersAutoTranslate
+        autoTranslateButton.addTarget(self, action: #selector(didToggleAutoTranslate), for: .touchUpInside)
+        tabBarRow.addSubview(autoTranslateButton)
         tabBarRow.addSubview(closeButton)
-
-        let sortTrailing = closeButton.isHidden
-            ? sortButton.trailingAnchor.constraint(equalTo: tabBarRow.trailingAnchor, constant: -12)
-            : sortButton.trailingAnchor.constraint(equalTo: closeButton.leadingAnchor, constant: -8)
 
         underlineCenterXToPrimary = titleUnderline.centerXAnchor.constraint(equalTo: primaryTabButton.centerXAnchor)
         underlineCenterXToSecondary = titleUnderline.centerXAnchor.constraint(equalTo: secondaryTabButton.centerXAnchor)
@@ -262,7 +286,9 @@ final class CommentsSheetController: UIViewController {
 
             secondaryTabButton.leadingAnchor.constraint(equalTo: primaryTabButton.trailingAnchor, constant: 18),
             secondaryTabButton.centerYAnchor.constraint(equalTo: tabBarRow.centerYAnchor),
-            secondaryTabButton.trailingAnchor.constraint(lessThanOrEqualTo: sortButton.leadingAnchor, constant: -8),
+            secondaryTabButton.trailingAnchor.constraint(lessThanOrEqualTo: offersAutoTranslate ? autoTranslateButton.leadingAnchor : sortButton.leadingAnchor, constant: -8),
+            autoTranslateButton.trailingAnchor.constraint(equalTo: sortButton.leadingAnchor),
+            autoTranslateButton.centerYAnchor.constraint(equalTo: tabBarRow.centerYAnchor),
 
             titleUnderline.widthAnchor.constraint(equalToConstant: 30),
             titleUnderline.bottomAnchor.constraint(equalTo: tabBarRow.bottomAnchor, constant: -1),
@@ -273,14 +299,14 @@ final class CommentsSheetController: UIViewController {
             closeButton.widthAnchor.constraint(equalToConstant: 28),
             closeButton.heightAnchor.constraint(equalToConstant: 28),
 
-            sortTrailing,
+            sortButton.trailingAnchor.constraint(equalTo: closeButton.leadingAnchor, constant: -8),
             sortButton.centerYAnchor.constraint(equalTo: tabBarRow.centerYAnchor),
         ])
 
         underlineCenterXToPrimary.isActive = activeScope == .series
         underlineCenterXToSecondary.isActive = activeScope == .episode
 
-        headerStack.addArrangedSubview(searchPromptRow)
+        headerStack.addArrangedSubview(searchButton)
         headerStack.addArrangedSubview(tabBarRow)
 
         headerHairline.backgroundColor = Theme.hairline
@@ -324,11 +350,28 @@ final class CommentsSheetController: UIViewController {
 
     private func refreshHeaderChromeColors() {
         closeButton.backgroundColor = Theme.surfaceElevated
-        searchPromptCloseButton.backgroundColor = Theme.surfaceElevated
         titleUnderline.backgroundColor = Theme.textPrimary
         headerHairline.backgroundColor = Theme.hairline
         footerHairline.backgroundColor = Theme.hairline
         refreshSortButtonTitle()
+        refreshSearchWord()
+    }
+
+    private func refreshSearchWord() {
+        searchButton.isHidden = searchWord.isEmpty
+        let title = NSMutableAttributedString(string: "大家都在搜：", attributes: [
+            .font: UIFont.systemFont(ofSize: 13.5, weight: .regular),
+            .foregroundColor: Theme.textSecondary.resolvedColor(with: traitCollection),
+        ])
+        title.append(NSAttributedString(string: "\(searchWord) ", attributes: [
+            .font: UIFont.systemFont(ofSize: 13.5, weight: .medium),
+            .foregroundColor: accentColor,
+        ]))
+        let glass = NSTextAttachment()
+        glass.image = UIImage(systemName: "magnifyingglass")?.withTintColor(accentColor, renderingMode: .alwaysOriginal)
+        glass.bounds = CGRect(x: 0, y: -1.5, width: 11.5, height: 11.5)
+        title.append(NSAttributedString(attachment: glass))
+        searchButton.setAttributedTitle(title, for: .normal)
     }
 
     private func refreshSortButtonTitle() {
@@ -351,6 +394,23 @@ final class CommentsSheetController: UIViewController {
             ]
         ))
         sortButton.setAttributedTitle(attr, for: .normal)
+        autoTranslateButton.show(on: store.settings.autoTranslate, accent: accentColor)
+    }
+
+    @objc private func didToggleAutoTranslate() {
+        store.settings.autoTranslate.toggle()
+        refreshSortButtonTitle()
+        translations.showAll(store.settings.autoTranslate)
+        tableView.reloadData()
+    }
+
+    /// 自动翻译 asks for the comment and those of its replies in view as they are drawn.
+    private func autoTranslate(_ item: CommentItem, showsReplies: Bool) {
+        guard store.settings.autoTranslates(card.source) else { return }
+        if item.translatable { translations.want(item.id, text: item.text, source: card.source, repository: store.coreRepository) }
+        for reply in item.replies where showsReplies && reply.translatable {
+            translations.want(reply.id, text: reply.text, source: card.source, repository: store.coreRepository)
+        }
     }
 
     private func setupTableView() {
@@ -684,6 +744,7 @@ final class CommentsSheetController: UIViewController {
         if !reset, !state.hasMore { return }
         state.isLoading = true
         state.errorMessage = nil
+        state.verifyChallenge = nil
         let cursor = reset ? "" : state.nextCursor
         scopes[scope] = state
 
@@ -716,6 +777,10 @@ final class CommentsSheetController: UIViewController {
                 self.scopes[scope] = next
                 if reset {
                     self.serverCanPost = page.canPost
+                    if !page.searchWord.isEmpty {
+                        self.searchWord = page.searchWord
+                        self.refreshSearchWord()
+                    }
                     self.refreshCompose()
                 }
             } catch {
@@ -723,6 +788,10 @@ final class CommentsSheetController: UIViewController {
                 var next = self.scopes[scope] ?? ScopeState()
                 next.isLoading = false
                 next.errorMessage = PlaybackEngine.message(for: error)
+                if case CoreClientError.server(_, let detail) = error,
+                   let challenge = detail.verify, !challenge.pageUrl.isEmpty {
+                    next.verifyChallenge = challenge
+                }
                 self.scopes[scope] = next
             }
             guard let self else { return }
@@ -735,17 +804,28 @@ final class CommentsSheetController: UIViewController {
         }
     }
 
-    private func expandReplies(for commentId: String) {
+    private func startVerification(_ challenge: CoreVerifyChallenge, onPassed: @escaping @MainActor () -> Void) {
+        if let presentVerification {
+            presentVerification(card.source, challenge, onPassed)
+            return
+        }
+        DouyinVerifyViewController.present(challenge, mode: card.source, store: store, from: self, onPassed: onPassed)
+    }
+
+    private func expandReplies(for commentId: String, allowExpiredRetry: Bool = true) {
         let scope = activeScope
         var state = scopes[scope] ?? ScopeState()
         if state.collapsedParents.contains(commentId) {
             state.collapsedParents.remove(commentId)
             scopes[scope] = state
-            reloadCommentRow(commentId)
-            return
+            if let existing = state.comments.first(where: { $0.id == commentId }), !existing.replies.isEmpty {
+                reloadCommentRow(commentId)
+                return
+            }
         }
         guard !state.loadingRepliesForParent.contains(commentId) else { return }
         state.loadingRepliesForParent.insert(commentId)
+        state.replyVerifyByParent.removeValue(forKey: commentId)
         scopes[scope] = state
         reloadCommentRow(commentId)
 
@@ -760,20 +840,69 @@ final class CommentsSheetController: UIViewController {
                 guard !Task.isCancelled else { return }
                 var next = self.scopes[scope] ?? ScopeState()
                 if let idx = next.comments.firstIndex(where: { $0.id == commentId }) {
-                    let existing = Set(next.comments[idx].replies.map(\.id))
-                    let mapped = page.items.map(\.asReply).filter { !existing.contains($0.id) }
+                    var existing = Set(next.comments[idx].replies.map(\.id))
+                    let mapped = page.items.enumerated().compactMap { offset, item -> CommentReplyItem? in
+                        let base = item.asReply
+                        let reply: CommentReplyItem
+                        if base.id.isEmpty {
+                            reply = CommentReplyItem(
+                                id: "\(commentId)-r-\(next.comments[idx].replies.count + offset)",
+                                author: base.author,
+                                text: base.text,
+                                timeText: base.timeText,
+                                avatarURL: base.avatarURL,
+                                avatarMood: base.avatarMood,
+                                replyTo: base.replyTo,
+                                location: base.location,
+                                likeCount: base.likeCount,
+                                liked: base.liked,
+                                imageURLs: base.imageURLs,
+                                segments: base.segments,
+                                translatable: base.translatable
+                            )
+                        } else {
+                            reply = base
+                        }
+                        guard existing.insert(reply.id).inserted else { return nil }
+                        return reply
+                    }
                     next.comments[idx].replies.append(contentsOf: mapped)
                     next.comments[idx].replyCount = max(next.comments[idx].replyCount, next.comments[idx].replies.count)
                 }
                 next.replyCursorByParent[commentId] = page.nextCursor
                 next.replyHasMoreByParent[commentId] = page.hasMore && !page.nextCursor.isEmpty
+                next.replyVerifyByParent.removeValue(forKey: commentId)
                 next.loadingRepliesForParent.remove(commentId)
                 self.scopes[scope] = next
             } catch {
+                guard !(error is CancellationError) else {
+                    var next = self.scopes[scope] ?? ScopeState()
+                    next.loadingRepliesForParent.remove(commentId)
+                    self.scopes[scope] = next
+                    if scope == self.activeScope { self.reloadCommentRow(commentId) }
+                    return
+                }
+                if case CoreClientError.server(_, let detail) = error,
+                   detail.code == "cursor_expired", !cursor.isEmpty, allowExpiredRetry {
+                    var next = self.scopes[scope] ?? ScopeState()
+                    next.replyCursorByParent.removeValue(forKey: commentId)
+                    next.loadingRepliesForParent.remove(commentId)
+                    self.scopes[scope] = next
+                    if scope == self.activeScope {
+                        self.expandReplies(for: commentId, allowExpiredRetry: false)
+                    }
+                    return
+                }
                 var next = self.scopes[scope] ?? ScopeState()
                 next.loadingRepliesForParent.remove(commentId)
-                self.scopes[scope] = next
-                ToastPresenter.show(PlaybackEngine.message(for: error), in: self)
+                if case CoreClientError.server(_, let detail) = error,
+                   let challenge = detail.verify, !challenge.pageUrl.isEmpty {
+                    next.replyVerifyByParent[commentId] = challenge
+                    self.scopes[scope] = next
+                } else {
+                    self.scopes[scope] = next
+                    ToastPresenter.show(PlaybackEngine.message(for: error), in: self)
+                }
             }
             if scope == self.activeScope {
                 self.reloadCommentRow(commentId)
@@ -833,7 +962,9 @@ final class CommentsSheetController: UIViewController {
     }
 
     private func reloadCommentRow(_ commentId: String) {
-        if let row = displayedComments.firstIndex(where: { $0.id == commentId }) {
+        let rows = displayedComments
+        if let row = rows.firstIndex(where: { $0.id == commentId }),
+           tableView.numberOfRows(inSection: 0) == rows.count {
             UIView.performWithoutAnimation {
                 tableView.reloadRows(at: [IndexPath(row: row, section: 0)], with: .none)
             }
@@ -883,7 +1014,21 @@ final class CommentsSheetController: UIViewController {
             label.textAlignment = .center
             label.numberOfLines = 0
             stack.addArrangedSubview(label)
-            if state.errorMessage != nil {
+            if let challenge = state.verifyChallenge {
+                var cfg = UIButton.Configuration.filled()
+                cfg.baseBackgroundColor = accentColor
+                cfg.baseForegroundColor = Theme.accentOnFillInk(for: card.source)
+                cfg.cornerStyle = .capsule
+                cfg.title = "去验证"
+                let verifyBtn = UIButton(configuration: cfg)
+                let scope = activeScope
+                verifyBtn.addAction(UIAction { [weak self] _ in
+                    self?.startVerification(challenge) { [weak self] in
+                        self?.loadPage(for: scope, reset: true)
+                    }
+                }, for: .touchUpInside)
+                stack.addArrangedSubview(verifyBtn)
+            } else if state.errorMessage != nil {
                 var cfg = UIButton.Configuration.filled()
                 cfg.baseBackgroundColor = accentColor
                 cfg.baseForegroundColor = Theme.accentOnFillInk(for: card.source)
@@ -935,8 +1080,9 @@ final class CommentsSheetController: UIViewController {
 
     private func refreshHeaderTabs(animated: Bool) {
         let primaryLabel = supportsEpisodeTab ? "剧评" : "评论"
+        let primarySelected = activeScope == .series && !showsMix
         primaryTabButton.setAttributedTitle(
-            tabTitle(primaryLabel, countText: countText(for: .series), selected: activeScope == .series),
+            tabTitle(primaryLabel, countText: countText(for: .series), selected: primarySelected),
             for: .normal
         )
 
@@ -946,10 +1092,13 @@ final class CommentsSheetController: UIViewController {
                 tabTitle(epLabel, countText: countText(for: .episode), selected: activeScope == .episode),
                 for: .normal
             )
+        } else if mix != nil {
+            secondaryTabButton.setAttributedTitle(tabTitle("合集", countText: "", selected: showsMix), for: .normal)
         }
 
-        underlineCenterXToPrimary.isActive = activeScope == .series
-        underlineCenterXToSecondary.isActive = activeScope == .episode
+        // Off before on: both at once would conflict.
+        (primarySelected ? underlineCenterXToSecondary : underlineCenterXToPrimary)?.isActive = false
+        (primarySelected ? underlineCenterXToPrimary : underlineCenterXToSecondary)?.isActive = true
         if animated {
             UIView.animate(withDuration: 0.22, delay: 0, options: [.curveEaseOut]) {
                 self.tabBarRow.layoutIfNeeded()
@@ -974,6 +1123,28 @@ final class CommentsSheetController: UIViewController {
         }
     }
 
+    func setShowsMix(_ shows: Bool) {
+        guard shows != showsMix, let mixController else { return }
+        showsMix = shows
+        if shows, mixController.parent == nil {
+            addChild(mixController)
+            mixController.view.translatesAutoresizingMaskIntoConstraints = false
+            view.addSubview(mixController.view)
+            NSLayoutConstraint.activate([
+                mixController.view.topAnchor.constraint(equalTo: headerContainer.bottomAnchor),
+                mixController.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+                mixController.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+                mixController.view.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            ])
+            mixController.didMove(toParent: self)
+        }
+        dismissComposerKeyboard()
+        mixController.view.isHidden = !shows
+        for commentView in [tableView, footerBackdrop, footerContainer, sortButton] { commentView.isHidden = shows }
+        autoTranslateButton.isHidden = shows || !offersAutoTranslate
+        refreshHeaderTabs(animated: true)
+    }
+
     // MARK: - Actions
 
     @objc private func didTapClose() {
@@ -981,10 +1152,12 @@ final class CommentsSheetController: UIViewController {
     }
 
     @objc private func didTapPrimaryTab() {
+        setShowsMix(false)
         selectScope(.series)
     }
 
     @objc private func didTapSecondaryTab() {
+        setShowsMix(true)
         guard supportsEpisodeTab else { return }
         selectScope(.episode)
     }
@@ -1012,10 +1185,12 @@ extension CommentsSheetController: UITableViewDataSource, UITableViewDelegate {
         let state = currentState
         let item = displayedComments[indexPath.row]
         let isCollapsed = state.collapsedParents.contains(item.id)
+        autoTranslate(item, showsReplies: !isCollapsed)
         let isLoadingReplies = state.loadingRepliesForParent.contains(item.id)
         let serverMore = state.replyHasMoreByParent[item.id] ?? (item.replyCount > item.replies.count)
         let canExpandMore = isCollapsed || serverMore
         let canCollapse = !isCollapsed && !item.replies.isEmpty
+        let verifyChallenge = state.replyVerifyByParent[item.id]
         cell.configure(
             item: item,
             source: card.source,
@@ -1025,6 +1200,8 @@ extension CommentsSheetController: UITableViewDataSource, UITableViewDelegate {
             isLoadingReplies: isLoadingReplies,
             canExpandMore: canExpandMore,
             canCollapse: canCollapse,
+            verifyChallenge: verifyChallenge,
+            translations: translations.byId,
             onReply: { [weak self] in
                 guard let self, self.showsCompose else { return }
                 self.setReplyTarget(ReplyTarget(parent: item, replyToReplyId: nil, recipientName: item.author))
@@ -1035,8 +1212,19 @@ extension CommentsSheetController: UITableViewDataSource, UITableViewDelegate {
             },
             onToggleLike: { [weak self] in self?.toggleLike(commentId: item.id) },
             onToggleReplyLike: { [weak self] replyId in self?.toggleReplyLike(commentId: item.id, replyId: replyId) },
+            onTranslate: { [weak self] id, text in
+                guard let self else { return }
+                self.translations.toggle(id, text: text, source: self.card.source, repository: self.store.coreRepository)
+            },
             onExpandMore: { [weak self] in self?.expandReplies(for: item.id) },
-            onCollapse: { [weak self] in self?.collapseReplies(for: item.id) }
+            onCollapse: { [weak self] in self?.collapseReplies(for: item.id) },
+            onVerify: verifyChallenge.map { challenge in
+                { [weak self] in
+                    self?.startVerification(challenge) { [weak self] in
+                        self?.expandReplies(for: item.id)
+                    }
+                }
+            }
         )
         cell.onOpenImage = { [weak self] index in
             self?.present(ImageGalleryViewController(urls: item.imageURLs, startIndex: index), animated: true)
@@ -1114,11 +1302,13 @@ private final class DouyinCommentCell: UITableViewCell {
     private let metaLabel = UILabel()
     private let replyActionButton = UIButton(type: .custom)
     private let likeButton = UIButton(type: .custom)
+    private let translateButton = CommentTranslateButton()
 
     private let repliesContainerStack = UIStackView()
     private let repliesControlsRow = UIStackView()
     private let expandLine = UIView()
     private let expandButton = UIButton(type: .custom)
+    private let verifyButton = UIButton(type: .custom)
     private let collapseButton = UIButton(type: .custom)
 
     private var configuredItemId = ""
@@ -1126,8 +1316,12 @@ private final class DouyinCommentCell: UITableViewCell {
     private var onReplyToReply: ((CommentReplyItem) -> Void)?
     private var onToggleLike: (() -> Void)?
     private var onToggleReplyLike: ((String) -> Void)?
+    private var onTranslate: ((_ id: String, _ text: String) -> Void)?
+    private var configuredText = ""
+    private var translations: [String: CommentTranslation] = [:]
     private var onExpandMore: (() -> Void)?
     private var onCollapse: (() -> Void)?
+    private var onVerify: (() -> Void)?
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
@@ -1152,8 +1346,10 @@ private final class DouyinCommentCell: UITableViewCell {
         onReplyToReply = nil
         onToggleLike = nil
         onToggleReplyLike = nil
+        onTranslate = nil
         onExpandMore = nil
         onCollapse = nil
+        onVerify = nil
         onOpenImage = nil
         onOpenReplyImages = nil
         onOpenLink = nil
@@ -1224,10 +1420,12 @@ private final class DouyinCommentCell: UITableViewCell {
         likeButton.contentEdgeInsets = UIEdgeInsets(top: 2, left: 6, bottom: 2, right: 0)
         likeButton.translatesAutoresizingMaskIntoConstraints = false
         likeButton.addTarget(self, action: #selector(handleLike), for: .touchUpInside)
+        translateButton.addTarget(self, action: #selector(handleTranslate), for: .touchUpInside)
 
         metaActionRow.translatesAutoresizingMaskIntoConstraints = false
         metaActionRow.addSubview(metaLabel)
         metaActionRow.addSubview(replyActionButton)
+        metaActionRow.addSubview(translateButton)
         metaActionRow.addSubview(likeButton)
 
         NSLayoutConstraint.activate([
@@ -1238,7 +1436,10 @@ private final class DouyinCommentCell: UITableViewCell {
 
             replyActionButton.leadingAnchor.constraint(equalTo: metaLabel.trailingAnchor, constant: 8),
             replyActionButton.centerYAnchor.constraint(equalTo: metaActionRow.centerYAnchor),
-            replyActionButton.trailingAnchor.constraint(lessThanOrEqualTo: likeButton.leadingAnchor, constant: -8),
+            replyActionButton.trailingAnchor.constraint(lessThanOrEqualTo: translateButton.leadingAnchor, constant: -8),
+
+            translateButton.trailingAnchor.constraint(equalTo: likeButton.leadingAnchor, constant: -4),
+            translateButton.centerYAnchor.constraint(equalTo: metaActionRow.centerYAnchor),
 
             likeButton.trailingAnchor.constraint(equalTo: metaActionRow.trailingAnchor),
             likeButton.centerYAnchor.constraint(equalTo: metaActionRow.centerYAnchor),
@@ -1262,6 +1463,13 @@ private final class DouyinCommentCell: UITableViewCell {
         expandButton.contentEdgeInsets = UIEdgeInsets(top: 4, left: 0, bottom: 4, right: 4)
         expandButton.addTarget(self, action: #selector(handleExpand), for: .touchUpInside)
 
+        verifyButton.titleLabel?.font = .systemFont(ofSize: 12.5, weight: .medium)
+        verifyButton.contentEdgeInsets = UIEdgeInsets(top: 3, left: 10, bottom: 3, right: 10)
+        verifyButton.layer.cornerRadius = 11
+        verifyButton.clipsToBounds = true
+        verifyButton.isHidden = true
+        verifyButton.addTarget(self, action: #selector(handleVerify), for: .touchUpInside)
+
         collapseButton.titleLabel?.font = .systemFont(ofSize: 12.5, weight: .medium)
         collapseButton.contentEdgeInsets = UIEdgeInsets(top: 4, left: 4, bottom: 4, right: 4)
         collapseButton.addTarget(self, action: #selector(handleCollapse), for: .touchUpInside)
@@ -1270,10 +1478,12 @@ private final class DouyinCommentCell: UITableViewCell {
         repliesControlsRow.alignment = .center
         repliesControlsRow.spacing = 8
         repliesControlsRow.addArrangedSubview(expandLine)
+        repliesControlsRow.addArrangedSubview(verifyButton)
         repliesControlsRow.addArrangedSubview(expandButton)
         repliesControlsRow.addArrangedSubview(collapseButton)
         repliesControlsRow.addArrangedSubview(UIView())
         repliesControlsRow.setCustomSpacing(16, after: expandButton)
+        repliesControlsRow.setCustomSpacing(16, after: verifyButton)
 
         mainStack.addArrangedSubview(authorRow)
         mainStack.addArrangedSubview(bodyLabel)
@@ -1307,20 +1517,28 @@ private final class DouyinCommentCell: UITableViewCell {
         isLoadingReplies: Bool,
         canExpandMore: Bool,
         canCollapse: Bool,
+        verifyChallenge: CoreVerifyChallenge?,
+        translations: [String: CommentTranslation],
         onReply: @escaping () -> Void,
         onReplyToReply: @escaping (CommentReplyItem) -> Void,
         onToggleLike: @escaping () -> Void,
         onToggleReplyLike: @escaping (String) -> Void,
+        onTranslate: @escaping (_ id: String, _ text: String) -> Void,
         onExpandMore: @escaping () -> Void,
-        onCollapse: @escaping () -> Void
+        onCollapse: @escaping () -> Void,
+        onVerify: (() -> Void)?
     ) {
         configuredItemId = item.id
+        configuredText = item.text
+        self.translations = translations
         self.onReply = onReply
         self.onReplyToReply = onReplyToReply
         self.onToggleLike = onToggleLike
         self.onToggleReplyLike = onToggleReplyLike
+        self.onTranslate = onTranslate
         self.onExpandMore = onExpandMore
         self.onCollapse = onCollapse
+        self.onVerify = onVerify
 
         avatarView.configure(name: item.author, mood: item.avatarMood, fontSize: 14, avatarURL: item.avatarURL)
         authorLabel.text = item.author
@@ -1355,6 +1573,8 @@ private final class DouyinCommentCell: UITableViewCell {
         metaLabel.text = [timeStr, item.location].filter { !$0.isEmpty }.joined(separator: " · ")
         replyActionButton.isHidden = !canReply
 
+        translateButton.isHidden = !item.translatable
+        translateButton.show(translations[item.id])
         configureHeartButton(likeButton, liked: item.liked, count: item.likeCount, iconSize: 13)
 
         // Flat inline replies
@@ -1367,11 +1587,19 @@ private final class DouyinCommentCell: UITableViewCell {
             repliesContainerStack.addArrangedSubview(makeReplyRow(reply, parentId: item.id, canReply: canReply))
         }
 
-        let showExpand = canExpandMore || isLoadingReplies
+        let showVerify = verifyChallenge != nil && !isLoadingReplies
+        let showExpand = !showVerify && (canExpandMore || isLoadingReplies)
         let showCollapse = canCollapse && !isLoadingReplies
-        repliesControlsRow.isHidden = !showExpand && !showCollapse
+        repliesControlsRow.isHidden = !showVerify && !showExpand && !showCollapse
         expandLine.backgroundColor = Theme.textTertiary.withAlphaComponent(0.35)
+        verifyButton.isHidden = !showVerify
+        if showVerify {
+            verifyButton.setTitle(verifyChallenge?.actionTitle, for: .normal)
+            verifyButton.setTitleColor(accent, for: .normal)
+            verifyButton.backgroundColor = accent.withAlphaComponent(0.14)
+        }
         expandButton.isHidden = !showExpand
+        expandButton.isEnabled = !isLoadingReplies
         collapseButton.isHidden = !showCollapse
 
         if showExpand {
@@ -1397,9 +1625,10 @@ private final class DouyinCommentCell: UITableViewCell {
         let textColor = Theme.textPrimary.resolvedColor(with: traitCollection)
         let linkColor = PlayerPalette.linkBlue.resolvedColor(with: traitCollection)
         let targetId = item.id
+        let translated = translations[item.id]?.shownText
         bodyLabel.attributedText = CommentRichText.make(
-            text: item.text,
-            segments: item.segments,
+            text: translated ?? item.text,
+            segments: translated == nil ? item.segments : [],
             font: .systemFont(ofSize: 15, weight: .regular),
             color: textColor,
             linkColor: linkColor,
@@ -1415,9 +1644,10 @@ private final class DouyinCommentCell: UITableViewCell {
     private func applyReplyBody(_ reply: CommentReplyItem, to label: CommentBodyLabel, parentId: String) {
         let textColor = Theme.textPrimary.resolvedColor(with: traitCollection)
         let linkColor = PlayerPalette.linkBlue.resolvedColor(with: traitCollection)
+        let translated = translations[reply.id]?.shownText
         label.attributedText = CommentRichText.make(
-            text: reply.text,
-            segments: reply.segments,
+            text: translated ?? reply.text,
+            segments: translated == nil ? reply.segments : [],
             font: .systemFont(ofSize: 14.5, weight: .regular),
             color: textColor,
             linkColor: linkColor,
@@ -1543,6 +1773,12 @@ private final class DouyinCommentCell: UITableViewCell {
         subMetaRow.addSubview(subReplyBtn)
         subMetaRow.addSubview(subLikeBtn)
 
+        let subTranslateBtn = CommentTranslateButton()
+        subTranslateBtn.isHidden = !reply.translatable
+        subTranslateBtn.show(translations[replyId])
+        subTranslateBtn.addAction(UIAction { [weak self] _ in self?.onTranslate?(replyId, reply.text) }, for: .touchUpInside)
+        subMetaRow.addSubview(subTranslateBtn)
+
         let replyBtnLeading: NSLayoutConstraint
         if subMetaLabel.text?.isEmpty != false {
             replyBtnLeading = subReplyBtn.leadingAnchor.constraint(equalTo: subMetaRow.leadingAnchor, constant: -6)
@@ -1556,7 +1792,9 @@ private final class DouyinCommentCell: UITableViewCell {
             subMetaLabel.centerYAnchor.constraint(equalTo: subMetaRow.centerYAnchor),
             replyBtnLeading,
             subReplyBtn.centerYAnchor.constraint(equalTo: subMetaRow.centerYAnchor),
-            subReplyBtn.trailingAnchor.constraint(lessThanOrEqualTo: subLikeBtn.leadingAnchor, constant: -8),
+            subReplyBtn.trailingAnchor.constraint(lessThanOrEqualTo: subTranslateBtn.leadingAnchor, constant: -8),
+            subTranslateBtn.trailingAnchor.constraint(equalTo: subLikeBtn.leadingAnchor, constant: -4),
+            subTranslateBtn.centerYAnchor.constraint(equalTo: subMetaRow.centerYAnchor),
             subLikeBtn.trailingAnchor.constraint(equalTo: subMetaRow.trailingAnchor),
             subLikeBtn.centerYAnchor.constraint(equalTo: subMetaRow.centerYAnchor),
         ])
@@ -1635,8 +1873,10 @@ private final class DouyinCommentCell: UITableViewCell {
 
     @objc private func handleReply() { onReply?() }
     @objc private func handleLike() { onToggleLike?() }
+    @objc private func handleTranslate() { onTranslate?(configuredItemId, configuredText) }
     @objc private func handleExpand() { onExpandMore?() }
     @objc private func handleCollapse() { onCollapse?() }
+    @objc private func handleVerify() { onVerify?() }
 }
 
 @MainActor

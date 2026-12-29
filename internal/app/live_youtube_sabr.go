@@ -16,7 +16,7 @@ import (
 var errLiveNativePlayback = errors.New("直播原生播放器打开或播放失败，请重试或在浏览器中观看")
 
 // liveYouTubeSABROptions prepares the desktop live source without changing the
-// ordinary YouTube VOD path. TV OAuth sources must never mint WEB PO tokens.
+// ordinary YouTube VOD path.
 func (a *app) liveYouTubeSABROptions(ctx context.Context, svc yt.Service, ws *yt.WatchSession, qualityID string) (media.StreamOptions, error) {
 	if ws == nil || svc == nil || ws.ServerABRURL == "" {
 		return media.StreamOptions{}, errors.New("缺少 SABR 流地址")
@@ -92,7 +92,7 @@ func (a *app) liveYouTubeSABROptions(ctx context.Context, svc yt.Service, ws *yt
 		}
 		return a.ytWeb.SolveN(sctx, svc, js, n)
 	}
-	src.OnReload = func(rctx context.Context, _ string) (media.SABRReloadResult, error) {
+	src.OnReload = func(rctx context.Context, _ bool) (media.SABRReloadResult, error) {
 		liveSvc, ok := svc.(interface {
 			LiveWatch(context.Context, string) (*yt.WatchSession, error)
 		})
@@ -124,5 +124,5 @@ func (a *app) liveYouTubeSABROptions(ctx context.Context, svc yt.Service, ws *yt
 		mu.Unlock()
 		return media.SABRReloadResult{StreamingURL: nu, UstreamerConfig: nws.UstreamerConfig, PoToken: np}, nil
 	}
-	return media.StreamOptions{Headers: svc.MediaHeaders(), Client: svc.MediaClient(), SABR: src}, nil
+	return media.StreamOptions{Headers: yt.MediaHeadersFor(ws), Client: svc.MediaClient(), SABR: src}, nil
 }

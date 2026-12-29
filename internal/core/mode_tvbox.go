@@ -42,8 +42,8 @@ const (
 	tvboxLivePrefix   = "live:"
 	tvboxSearchPrefix = "search:"
 
-	// tvboxFolderPrefix and a folder card's id make the channel that lists it.
-	tvboxFolderPrefix = "folder:"
+	// folderChannelPrefix and a folder card's id make the channel that lists it.
+	folderChannelPrefix = "folder:"
 
 	tvboxNeedCompanion = "该片源需要电脑端伴侣的安卓源引擎：在电脑上打开 MyDouyin 的客厅伴侣服务并与电视配对后再试"
 	// tvboxCompanionOffline is tvboxNeedCompanion once a desktop is paired:
@@ -296,7 +296,7 @@ func (t *tvboxMode) vodConfig(ctx context.Context) (*tvbox.LoadedConfig, error) 
 	return cfg, nil
 }
 
-// A type-3 API can also be a Python or JS URL. Only the desktop may
+// A type-3 API can also be a Python or drpy URL. Only the desktop may
 // understand those. Don't spend the local search budget on script URLs.
 func (t *tvboxMode) localOnly() bool {
 	return t.e.settings.Get().TVBoxLocalT3 && (t.e.companion() == nil || t.svc.CompanionStatus().BaseURL == "")
@@ -305,7 +305,7 @@ func (t *tvboxMode) localOnly() bool {
 func dexCandidate(s tvbox.Site) bool { return tvbox.DexSpider(s.API, s.Jar) }
 
 func (t *tvboxMode) androidSite(s tvbox.Site) (works, skipped bool) {
-	if s.Type == tvbox.SiteSpider && !dexCandidate(s) && t.localOnly() {
+	if s.Type == tvbox.SiteSpider && !s.IsJSSpider() && !dexCandidate(s) && t.localOnly() {
 		return false, true
 	}
 	return t.svc.AndroidSite(s)
@@ -315,12 +315,19 @@ func (t *tvboxMode) androidSite(s tvbox.Site) (works, skipped bool) {
 // engine that a local DEX engine could run.
 func (t *tvboxMode) engineError(sites []tvbox.Site, skippedDex int, search bool) *Error {
 	if t.localOnly() {
+		candidate := false
 		for _, s := range sites {
 			if s.Type == tvbox.SiteSpider && (!search || s.CanSearch()) && dexCandidate(s) {
-				return ErrUpstream(errors.New("本机解析 T3 失败，请稍后重试或更换兼容的 DEX 片源"))
+				candidate = true
+				if why := t.svc.AndroidFailure(s); why != nil {
+					return localT3Err(why)
+				}
 			}
 		}
-		return ErrUnsupported("本机 T3 只支持含 classes.dex 的 JAR，不能运行 Python（.py）或 JS 脚本。请换用 DEX、CMS 或 T4 片源")
+		if candidate {
+			return localT3Err(nil)
+		}
+		return ErrUnsupported("本机 T3 只支持含 classes.dex 的 JAR，不能运行 Python（.py）或 drpy 脚本。请换用 DEX、纯 JS、CMS 或 T4 片源")
 	}
 	e := ErrNeedCompanion(tvboxNeedCompanion)
 	if search {
@@ -336,6 +343,34 @@ func (t *tvboxMode) engineError(sites []tvbox.Site, skippedDex int, search bool)
 		e.Code = codeNeedLocalT3
 	}
 	return e
+}
+
+// localT3Err says why this device's own engine did not run a site, keeping
+// the engine's stage and exception for the user's report (#1542).
+func localT3Err(why *tvbox.AndroidSpiderError) *Error {
+	msg := "本机解析 T3 失败，请稍后重试或更换兼容的 DEX 片源"
+	if why == nil {
+		return ErrUpstream(errors.New("本机解析 T3 没有得到结果，请稍后重试。需要弹窗或扫码登录的片源不能在本机解析，可改用桌面客厅伴侣或切换其他源"))
+	}
+	switch why.Stage {
+	case "ui":
+		msg = "这个片源需要弹窗或扫码登录，不能在本机静默解析。请改用桌面客厅伴侣，或切换其他源"
+	case "loading":
+		return ErrUpstream(errors.New("本机还在下载或加载这个片源的 JAR，请稍等片刻再重试"))
+	case "busy":
+		return ErrUpstream(errors.New("本机 T3 引擎正忙，请稍后重试"))
+	case "timeout":
+		msg = "本机解析 T3 超时，请稍后重试或更换片源"
+	case "quarantine":
+		msg = "这个片源连续让本机 T3 引擎崩溃，已暂停运行 1 小时，请更换片源"
+	case "process":
+		msg = "这个片源的原生代码让本机 T3 引擎崩溃了，请重试或更换片源"
+	}
+	detail := why.Stage
+	if why.Reason != "" && why.Reason != why.Stage {
+		detail += "：" + why.Reason
+	}
+	return ErrUpstream(errors.New(msg + "（" + detail + "）"))
 }
 
 func (t *tvboxMode) availableSites(cfg *tvbox.LoadedConfig) []tvbox.Site {
@@ -480,10 +515,16 @@ func (t *tvboxMode) siteErr(site tvbox.Site, err error) error {
 	if errors.As(err, &e) {
 		return err
 	}
+	if site.IsJSSpider() {
+		return tvboxErr(err)
+	}
 	// A spider the paired engine cannot run may run on this TV once 本机解析 T3
 	// is on: the code lets the app offer it in one press (#1058).
 	if errors.Is(err, tvbox.ErrNeedsAndroidDexLoader) && t.isPaired() && !t.e.settings.Get().TVBoxLocalT3 {
 		return &Error{Status: http.StatusBadGateway, Code: codeNeedLocalT3, Message: err.Error(), Action: ActionCompanion}
+	}
+	if site.Type == tvbox.SiteSpider && unscanned(err) && t.localOnly() {
+		return localT3Err(&tvbox.AndroidSpiderError{Stage: "ui"})
 	}
 	if site.Type == tvbox.SiteSpider && (errors.Is(err, tvbox.ErrUnsupportedType3) || !t.svc.CompanionStatus().Running) {
 		return t.engineError([]tvbox.Site{site}, 0, false)
@@ -611,15 +652,17 @@ func historyCard(t *tvboxMode, h tvbox.HistoryEntry) MediaCard {
 
 // --- channels and feeds ---
 
+var tvboxChannels = []ChannelTab{
+	{ID: "discover", Title: "发现", Kind: "shelves"},
+	{ID: "library", Title: "片库", Kind: "grid"},
+	{ID: "disk", Title: "网盘", Kind: "disk"},
+	{ID: "live", Title: "直播", Kind: "live"},
+	{ID: "sources", Title: "片源", Kind: "sources"},
+}
+
 // Channels are MyTV's tabs; 网盘 only while Settings.HideTVBoxDisk is off.
 func (t *tvboxMode) Channels(context.Context) ([]ChannelTab, error) {
-	tabs := []ChannelTab{
-		{ID: "discover", Title: "发现", Kind: "shelves"},
-		{ID: "library", Title: "片库", Kind: "grid"},
-		{ID: "disk", Title: "网盘", Kind: "disk"},
-		{ID: "live", Title: "直播", Kind: "live"},
-		{ID: "sources", Title: "片源", Kind: "sources"},
-	}
+	tabs := slices.Clone(tvboxChannels)
 	if t.e.settings.Get().HideTVBoxDisk {
 		tabs = slices.DeleteFunc(tabs, func(c ChannelTab) bool { return c.ID == "disk" })
 	}
@@ -629,7 +672,7 @@ func (t *tvboxMode) Channels(context.Context) ([]ChannelTab, error) {
 func (t *tvboxMode) Feed(ctx context.Context, q FeedQuery) (FeedPage, error) {
 	var p FeedPage
 	var err error
-	if id, ok := strings.CutPrefix(q.Channel, tvboxFolderPrefix); ok {
+	if id, ok := strings.CutPrefix(q.Channel, folderChannelPrefix); ok {
 		p, err = t.folderFeed(ctx, id, q.Cursor)
 		if err != nil {
 			return FeedPage{}, err
@@ -957,12 +1000,13 @@ func (t *tvboxMode) searchDiagnostics(cfg *tvbox.LoadedConfig) (local, skipped [
 	return local, skipped
 }
 
+// allSpiderSites reports whether every site needs the T3 engine.
 func allSpiderSites(sites []tvbox.Site) bool {
 	if len(sites) == 0 {
 		return false
 	}
 	for _, s := range sites {
-		if s.Type != tvbox.SiteSpider {
+		if s.Type != tvbox.SiteSpider || s.IsJSSpider() {
 			return false
 		}
 	}
@@ -1146,9 +1190,9 @@ func (t *tvboxMode) SearchFiltered(ctx context.Context, q, cursor string, filter
 func (t *tvboxMode) Image(ctx context.Context, raw string) ([]byte, string, bool, error) {
 	data, err := t.svc.FetchImage(ctx, raw, nil)
 	if err != nil {
-		return nil, "", false, ErrUpstream(err)
+		return nil, "", false, err
 	}
-	return data, http.DetectContentType(data), true, nil
+	return data, hgImageType(data), true, nil
 }
 
 // Recent is MyTV's own history, the desktop's when a companion synced it.

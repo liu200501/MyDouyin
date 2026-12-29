@@ -14,13 +14,13 @@
 - 本地备份与 WebDAV 云端同步：支持导出/导入本地 JSON 备份包，以及配置与 PC 桌面端共用同一目录的 WebDAV 双向同步（合并恢复收藏、书架与订阅源，保留本机管理口令与监听端口）。
 - 全平台账号导入与扫码登录：支持哔哩哔哩、喜马拉雅、虎牙直播、斗鱼直播、抖音、TikTok、番茄小说、YouTube、红果短剧、人人视频共 10 个平台的 Cookie 或会话导入；哔哩哔哩、喜马拉雅、虎牙直播、斗鱼直播支持网页端直接生成高清二维码扫码登录，可由手机 A 打开管理网页亮出二维码、手机 B 对应 App 扫码完成双手机配合登录。
 - 观看历史跨端同步：集中持久化播放记录（`/data/hub.json`），多台 Android TV 之间双向合并续播进度。
-- 内置 JRE 21 运行 TVBox T3 源引擎：Docker 镜像预装 Java 21，可在管理台一键从 Cloudflare R2（`dl.imclawd.tech`）下载安装 Linux/JVM 通用引擎包（`tvbox-engine-*-jvm.zip`，不含冗余桌面 JRE）并启停无头 `companion-service.jar`，供 Android TV 远程调用 Jar 爬虫源。
+- 内置 JRE 21 运行 TVBox T3 源引擎：Docker 镜像预装 Java 21，可在管理台一键从 GitHub Releases（自动切换国内镜像）下载安装 Linux/JVM 通用引擎包（`tvbox-engine-*-jvm.zip`，不含冗余桌面 JRE）并启停无头 `companion-service.jar`，供 Android TV 远程调用 Jar 爬虫源。
 - OpenAI 兼容 TTS 参数同步：统一维护番茄小说听书的 OpenAI 兼容语音合成接口地址、API Key、模型与音色参数，支持对接 NAS / Docker 自建开源 TTS（如 `edge-tts` OpenAI 代理、`kokoro-fastapi` 等，填写 `http://<NAS-IP>:<端口>/v1`）。
 - 浏览器签名能力边界：为保持镜像轻量稳定，容器不捆绑 Chromium 或 WebView 等重型浏览器组件，不提供桌面端 `WebEval`（抖音/TikTok 页面脚本求值）与 `YTPrepare`（桌面端 YouTube 签名辅助）两项能力。Android TV 端检测到伴侣未声明这两项能力时，会自动回退至 TV 本机签名与直连解析流程，不影响日常播放。
 
 ## 快速部署
 
-适用于群晖（Container Manager）、飞牛 fnOS、Unraid、极空间、绿联 UGOS Pro、OpenWrt 软路由及各类标准 Linux 发行版。以下提供三种部署方式，大陆网络环境建议优先使用方式一（GHCR 镜像加速）或方式二（Cloudflare R2 一键二进制直装）。
+适用于群晖（Container Manager）、飞牛 fnOS、Unraid、极空间、绿联 UGOS Pro、OpenWrt 软路由及各类标准 Linux 发行版。以下提供三种部署方式，大陆网络环境建议优先使用方式一（GHCR 镜像加速）或方式二（一键二进制直装）。
 
 ### 方式一：云端预构建镜像 Docker Compose 部署（推荐）
 
@@ -87,18 +87,18 @@ docker run -d \
 
 若挂载宿主机指定路径（例如 `/volume1/docker/mydouyin/data`），请先确认目录对 `10001:10001` 可写，或在 `docker run` 中追加 `--user $(id -u):$(id -g)`。
 
-### 方式二：中国大陆直连一键二进制 / systemd 安装（免 Docker，走 Cloudflare R2）
+### 方式二：中国大陆直连一键二进制 / systemd 安装（免 Docker）
 
-如果设备未安装 Docker（如轻量 VPS、Armbian、OpenWrt、老旧 NAS）或 Docker 镜像源受限，可直接通过 Cloudflare R2 加速源一键安装静态编译的 Linux 二进制并自动注册 `systemd` 服务，全程无需访问 Docker Hub 或 GitHub：
+如果设备未安装 Docker（如轻量 VPS、Armbian、OpenWrt、老旧 NAS）或 Docker 镜像源受限，可直接一键安装静态编译的 Linux 二进制并自动注册 `systemd` 服务，全程无需访问 Docker Hub 或 GitHub：
 
 ```bash
-curl -fsSL https://dl.imclawd.tech/mydouyin/install-companion.sh | sudo sh
+curl -fsSL https://mydouyin.pages.dev/mydouyin/install-companion.sh | sudo sh
 ```
 
 脚本会自动完成以下步骤（重复运行即可平滑升级到最新版）：
 
 1. 自动识别 `x86_64`（`amd64`）与 `aarch64`（`arm64`）架构。
-2. 从 `https://dl.imclawd.tech/mydouyin/` 下载对应版本压缩包并校验 SHA-256（R2 不可达时自动回退至 GitHub Releases）。
+2. 从 `https://mydouyin.pages.dev/mydouyin/` 下载对应版本压缩包并校验 SHA-256。
 3. 原子安装至 `/usr/local/bin/mydouyin-companion`，数据目录默认位于 `/var/lib/mydouyin-companion`。
 4. 检测到 `systemd` 时自动创建并启动 `mydouyin-companion.service`，并在终端打印 WebUI 地址与口令查看命令。
 
@@ -116,6 +116,12 @@ curl -fsSL https://dl.imclawd.tech/mydouyin/install-companion.sh | sudo sh
 > 安装完成后在管理台 TVBox 页点击一键安装引擎即可自动拉取 Linux/JVM 引擎包并启动。
 >
 > 引擎默认有 60 秒启动就绪时间。低功耗 NAS（如 Celeron J4025）仍报「T3 引擎 … 内未就绪」时，可设置环境变量 `MYDOUYIN_TVBOX_READY_TIMEOUT=120`（秒，也可写 `2m`）。
+>
+> 带壳的影视源要先由引擎脱壳。引擎 1.3.3 自带的 Linux 脱壳组件无法加载（1.6.1 起的安装包已换好），伴侣会在安装或启动引擎时在后台自动换成可用版本（约 15 MB，先从阿里云 Maven 镜像下载，30 秒没有数据就换 Maven 中央仓库，并校验 SHA-256）。引擎不等它，没有壳的源照常可用；网络断断续续时会接着下，直到换好，原因写在容器日志里。停止引擎或伴侣时下载结束，下次启动引擎再继续，已下完的文件不重下。
+>
+> 换好后不用重启引擎，重试即可。只有一种例外：aowu 壳的源如果在换好之前已经打开过，引擎会记住没脱壳的结果，报错会提示停止并重新启动引擎。
+>
+> 脱壳失败时，电视、手机和管理台的报错会带上引擎日志里的关键一行。完整日志在数据卷的隐藏目录 `.xiugou_tv_companion/jars/` 下（容器内是 `/data/.xiugou_tv_companion/jars/`），文件名是 `guarddecrypt-*.log` 和 `hardshell-*-unwrap.log`，用 `ls -a` 才看得到。
 
 ### 方式三：本地源码构建（支持大陆镜像加速）
 
@@ -159,6 +165,27 @@ journalctl -u mydouyin-companion -n 30 --no-pager
 
 获取口令后，在同一局域网用电脑或手机浏览器访问 `http://NAS_IP:43221`，输入口令即可登录管理台。
 
+## 加密保存登录信息（可选）
+
+数据卷里的登录 Cookie、Token、WebDAV 密码和配对密钥默认是明文，只有 `0600` 权限。容器里没有系统钥匙串，要加密需自己提供一把密钥：
+
+```bash
+openssl rand -hex 32 > mydouyin.key
+chown 10001:10001 mydouyin.key && chmod 400 mydouyin.key
+```
+
+```yaml
+environment:
+  MYDOUYIN_SECRET_KEY_FILE: /run/mydouyin.key
+volumes:
+  - ./mydouyin.key:/run/mydouyin.key:ro
+```
+
+- 重启后，已有的明文文件在第一次读取时自动换成密文。也可以用 `MYDOUYIN_SECRET_KEY` 直接传入密钥。`mydouyin-web` 和 Linux 桌面版用同样的变量。
+- 密钥不要放进数据目录，否则备份数据时会一起带走，等于没有加密。
+- 密钥丢了，登录信息就解不开，只能重新登录。密钥格式不对或文件读不到时，服务会直接报错退出。
+- 能登录这台 NAS 并读到密钥的人仍能解开数据。管理口令文件 `admin-token` 要供你查看，不加密。
+
 ## 端口分工与安全建议
 
 服务将「电视伴侣通信端口」与「Web 管理后台端口」严格物理分离，请按以下规则规划网络与防火墙：
@@ -199,6 +226,6 @@ journalctl -u mydouyin-companion -n 30 --no-pager
 
 在伴侣管理页「片源与扩展 → Xtream Server」启用并查看独立播放密码。选择播放器的 Xtream Codes 登录方式，填入管理页显示的服务器地址（含端口）、用户名和密码，选择 MPEG-TS。默认关闭，关闭或重置后旧密码失效。默认账号有权访问全部直播和已同步的关注，勿与他人共享。密码随播放路径或查询参数发送，请使用可信网络或 HTTPS，并避免记录带凭据的访问日志。
 
-- 复用管理端口和频道源，直接调用直播解析与流复制，不依赖 Plex 或调谐器监听端口。需要在 PATH 中提供 FFmpeg，容器可将兼容的静态二进制文件只读挂载至 `/usr/local/bin/ffmpeg`。仅支持允许的 CDN 上的 FLV 和未加密的 MPEG-TS HLS 媒体列表。
+- 复用管理端口和频道源，直接调用直播解析与流复制，不依赖 Plex 或调谐器监听端口，也不需要 FFmpeg。仅支持允许的 CDN 上的 FLV 和未加密的 MPEG-TS HLS 媒体列表。
 - 提供 /player_api.php（认证、分类、直播列表、短节目单）、/xmltv.php、/get.php 和 /live/{用户名}/{播放密码}/{频道ID}.ts。仅提供直播，暂不支持回看、点播和剧集。
 - 推荐分为 Douyin、Bilibili、Huya、Douyu，关注和自选单独归类。按房间标识生成频道 ID，刷新列表后仍可尝试打开过去 12 小时内列出的房间，服务重启后重新加载。过期、下播或上游拒绝时请刷新频道。最多两路并发。

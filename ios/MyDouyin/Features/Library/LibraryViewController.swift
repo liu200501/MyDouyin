@@ -410,6 +410,15 @@ final class LibraryViewController: UIViewController {
         let channelId: String
         let title: String
         let style: Style
+        /// The channel's shelves this one takes, all when nil: a `mine` page also lists what was watched,
+        /// which was not collected (#1366).
+        var shelfIds: Set<String>?
+
+        func cards(in snapshot: FeedSnapshot) -> [MediaCard] {
+            let shelves = snapshot.shelves.filter { shelfIds?.contains($0.id) ?? true }
+            var seen = Set<String>()
+            return (snapshot.gridItems + shelves.flatMap(\.items)).filter { seen.insert($0.id).inserted }
+        }
     }
 
     /// A plugin's own shelf: the first of these channels it has.
@@ -438,12 +447,12 @@ final class LibraryViewController: UIViewController {
     private static let builtinShelves: [LibraryTab: [RemoteShelf]] = [
         .collections: [
             RemoteShelf(mode: .hongguo, channelId: "track", title: "红果 · 我的追剧", style: .poster),
-            RemoteShelf(mode: .bili, channelId: "mine", title: "B 站 · 我的收藏", style: .landscape),
-            RemoteShelf(mode: .renren, channelId: "mine", title: "人人视频 · 追剧", style: .poster),
+            RemoteShelf(mode: .bili, channelId: "mine", title: "B 站 · 我的收藏", style: .landscape, shelfIds: ["fav", "collections"]),
+            RemoteShelf(mode: .renren, channelId: "mine", title: "人人视频 · 追剧", style: .poster, shelfIds: ["favorites"]),
         ],
         .bookshelf: [
             RemoteShelf(mode: .fanqie, channelId: "shelf", title: "番茄小说 · 云书架", style: .books),
-            RemoteShelf(mode: .ximalaya, channelId: "mine", title: "喜马拉雅 · 订阅", style: .audio),
+            RemoteShelf(mode: .ximalaya, channelId: "mine", title: "喜马拉雅 · 订阅", style: .audio, shelfIds: ["subs"]),
         ],
     ]
 
@@ -483,6 +492,9 @@ final class LibraryViewController: UIViewController {
                 case .audio: built.append(.audio(title: shelf.title, items: result.items))
                 }
             }
+            if selectedTab == .collections, !localBookmarks.isEmpty {
+                built.append(.posterCollection(title: "本地收藏", items: localBookmarks))
+            }
             if loadingTabs.contains(selectedTab) {
                 built.append(.hints([LibraryHint(mode: nil, message: "正在同步各平台的收藏…", action: .none)]))
             } else if !hints.isEmpty {
@@ -512,6 +524,11 @@ final class LibraryViewController: UIViewController {
         updateEmptyState()
     }
 
+    /// Those of the sites that keep no shelf of their own (#1586), but of a removed plugin nothing opens.
+    private var localBookmarks: [MediaCard] {
+        store.bookmarks.filter { !$0.source.siteCollects && store.isInstalled($0.source) }
+    }
+
     /// What matches `query` in history, every platform shelf and the downloads, each under its own heading.
     private func searchSections(matching query: String) -> [LibrarySection] {
         func matches(_ fields: String...) -> Bool {
@@ -535,6 +552,8 @@ final class LibraryViewController: UIViewController {
                 }
             }
         }
+        let bookmarks = matching(localBookmarks)
+        if !bookmarks.isEmpty { built.append(.posterCollection(title: "本地收藏", items: bookmarks)) }
         let downloads = store.downloads.filter { matches($0.title, $0.subtitle, $0.author) }
         if !downloads.isEmpty {
             built.append(.downloads(title: "离线下载", subtitle: "\(downloads.count) 个", items: downloads))
@@ -579,9 +598,7 @@ final class LibraryViewController: UIViewController {
     private static func fetch(_ shelf: RemoteShelf, store: AppStore) async -> ShelfResult {
         do {
             let page = try await store.media().feed(mode: shelf.mode, channelId: shelf.channelId, cursor: "", filter: [:])
-            var seen = Set<String>()
-            let items = (page.snapshot.gridItems + page.snapshot.shelves.flatMap(\.items)).filter { seen.insert($0.id).inserted }
-            return ShelfResult(items: items)
+            return ShelfResult(items: shelf.cards(in: page.snapshot))
         } catch {
             if case .server(_, let detail)? = error as? CoreClientError, detail.action == .login {
                 return ShelfResult(hint: LibraryHint(mode: shelf.mode, message: "\(shelf.mode.label) 未登录，登录后显示\(shelf.title.components(separatedBy: " · ").last ?? "收藏")", action: .login))
@@ -658,6 +675,7 @@ final class LibraryViewController: UIViewController {
             }
         case .collections, .bookshelf:
             loadRemoteShelves(for: selectedTab)
+            Task { [weak self] in await self?.store.refreshBookmarks() }
         case .sources:
             Task { [weak self] in
                 await self?.store.refreshTvboxSources()
@@ -1041,6 +1059,11 @@ extension LibraryViewController: UICollectionViewDataSource, UICollectionViewDel
         }
 
         switch sections[indexPath.section] {
+        case .posterCollection(let title, let items) where items.first?.source == .hongguo:
+            header.configure(title: title, actionTitle: "检查更新") { [weak self] in
+                guard let self else { return }
+                self.checkHongguoUpdates(store: self.store)
+            }
         case .posterCollection(let title, _),
              .landscapeCollection(let title, _),
              .books(let title, _),
@@ -1389,14 +1412,14 @@ private final class DownloadRowCell: UICollectionViewCell {
         artworkView.configure(
             mood: card?.artworkMood ?? .obsidianEmber,
             monogram: card?.artworkMonogram ?? "",
-            topLeftText: item.isAudio ? "音频" : nil,
+            topLeftText: item.isAudio ? "音频" : item.isComic ? "漫画" : nil,
             showBottomScrim: false,
             coverURL: card?.coverURL
         )
         titleLabel.text = item.title.isEmpty ? item.id : item.title
 
         let size = { (bytes: Int64) in ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file) }
-        let episode = item.episodeIndex > 0 ? "第 \(item.episodeIndex + 1) 集" : ""
+        let episode = item.isComic ? item.subtitle : item.episodeIndex > 0 ? "第 \(item.episodeIndex + 1) 集" : ""
         progressView.isHidden = item.phase != .active
         switch item.phase {
         case .active:

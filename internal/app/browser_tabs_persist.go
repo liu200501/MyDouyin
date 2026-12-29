@@ -201,7 +201,7 @@ func (a *app) browserClearRestoredContexts() {
 
 func (a *app) browserPruneRestoredContexts() {
 	live := make(map[*browserTab]bool, len(a.browser.tabs))
-	for _, t := range a.browser.tabs {
+	for _, t := range slices.Concat(a.browser.tabs, a.browser.closed) {
 		if t != nil {
 			live[t] = true
 		}
@@ -219,6 +219,7 @@ func (a *app) browserClearPendingRestore() {
 	a.browser.pendingRestoreTabs = nil
 	a.browser.pendingRestoreGroups = nil
 	a.browser.pendingRestoreActive = 0
+	a.browser.pendingRestoreWindows = nil
 	a.browser.pendingRestoreReady = false
 }
 
@@ -306,6 +307,9 @@ func (a *app) browserExportSavedTab(t *browserTab) browserSavedTab {
 	}
 	if s := browserTabVolumeScale(t); s < 0.999 {
 		saved.VolumeScale = s
+	}
+	if a.tabsOwnVolume() && t.volumeSet {
+		saved.Volume, saved.VolumeSet = t.volume, true
 	}
 	return saved
 }
@@ -624,6 +628,8 @@ func (a *app) browserRestoreSavedSession(tabs []browserSavedTab, groups []browse
 			pinned:      st.Pinned,
 			muted:       st.Muted,
 			volumeScale: volScale,
+			volume:      max(0, st.Volume),
+			volumeSet:   st.VolumeSet,
 			sleeping:    kind == browserTabMode,
 			groupID:     gid,
 			customTitle: st.CustomTitle,
@@ -650,6 +656,7 @@ func (a *app) browserRestoreSavedSession(tabs []browserSavedTab, groups []browse
 	a.browser.tabs = restored
 	a.browser.closed = nil
 	a.browser.activeID = activeTab.id
+	a.takeTabVolume(activeTab)
 
 	if activeTab.kind == browserTabNew {
 		a.applyModeStage(modeMemory{})
@@ -663,7 +670,7 @@ func (a *app) browserRestoreSavedSession(tabs []browserSavedTab, groups []browse
 	}
 
 	if a.win != nil {
-		a.win.SetTitle(tl(a.windowTitle()))
+		a.win.SetTitle(a.osWindowTitle(tl(a.windowTitle())))
 	}
 	a.syncSplitWindowTitle()
 	a.syncNowPlaying()
@@ -683,8 +690,10 @@ func (a *app) browserMaybeRestoreOnReady() {
 	tabs := slices.Clone(a.browser.pendingRestoreTabs)
 	groups := slices.Clone(a.browser.pendingRestoreGroups)
 	activeIdx := a.browser.pendingRestoreActive
+	windows := a.browser.pendingRestoreWindows
 	a.browserClearPendingRestore()
 	a.browserRestoreSavedSession(tabs, groups, activeIdx)
+	a.restoreWindows(windows)
 }
 
 // browserApplyPendingActiveContext restores any stashed query/target context

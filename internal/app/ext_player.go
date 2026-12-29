@@ -324,10 +324,16 @@ func (a *app) extHandoff(s extStream, pause func()) {
 				}
 				return expose(ctx, ep.url, ep.opts, true)
 			})
-			if player.Kind() == "mpv" {
+			switch player.Kind() {
+			case "mpv":
 				u = urls.Current
 				player.MPVPlaylist = &tvbox.MPVPlaylist{Before: urls.Before, After: urls.After, Index: list.start, StartSec: int(s.at / time.Second)}
-			} else {
+			case "potplayer":
+				// PotPlayer drops /seek for a playlist, and plays nothing when it
+				// cannot read one: the episode goes first, on its own (#1401).
+				u = urls.Current
+				player.Args = append([]string{urls.After}, player.Args...)
+			default:
 				u, s.title = urls.FromCurrent, ""
 			}
 		} else if s.direct {
@@ -346,6 +352,7 @@ func (a *app) extHandoff(s extStream, pause func()) {
 			if err = launch(player, u, s.title, nil); err != nil && release != nil {
 				release()
 			}
+			log.Printf("external player: %s started, series=%v err=%v", player.Name, s.playlist != nil, err)
 		}
 		a.post(func() {
 			a.ext.handing = false
@@ -688,7 +695,7 @@ func (a *app) biliHandoff() {
 	}
 	src, ok := b.svc.(biliHDRSource)
 	if ok && src.SDROnly() && b.svc.LoggedIn() && b.svc.CurrentAccount().IsVIP() &&
-		(bp.wantQN == 0 || bp.wantQN == 120) && pb.Quality != 125 && pb.Quality != 126 {
+		(bp.wantQN == 0 || bp.wantQN >= 120) && pb.Quality != 125 && pb.Quality != 126 {
 		bvid, cid := bp.video.BVID, pb.CID
 		s.upgrade = func(ctx context.Context) (string, media.StreamOptions, bool) {
 			ctx, cancel := context.WithTimeout(ctx, biliHDRTimeout)

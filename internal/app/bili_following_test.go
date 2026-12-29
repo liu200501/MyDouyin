@@ -16,7 +16,7 @@ type stubFollowingService struct {
 	pagesFn func(page int, order string) bili.FollowingPage
 }
 
-func (s *stubFollowingService) Followings(_ context.Context, page, ps int, order string) (bili.FollowingPage, error) {
+func (s *stubFollowingService) FollowingList(_ context.Context, page, ps int, order string) (bili.FollowingPage, error) {
 	s.mu.Lock()
 	s.calls = append(s.calls, order+":"+strconv.Itoa(page))
 	s.mu.Unlock()

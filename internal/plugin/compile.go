@@ -40,6 +40,9 @@ type pluginHooks struct {
 	qrStart            resolvedHook
 	qrPoll             resolvedHook
 	readChapter        resolvedHook
+	chapterNotes       resolvedHook
+	addChapterNote     resolvedHook
+	removeChapterNote  resolvedHook
 	saveProgress       resolvedHook
 	comicChapter       resolvedHook
 	saveComicProgress  resolvedHook
@@ -76,6 +79,9 @@ var defaultEntryCandidates = []string{
 func compilePluginFS(m Manifest, fsys fs.FS) (*compiledPlugin, error) {
 	if fsys == nil {
 		return nil, errors.New("plugin: nil plugin filesystem")
+	}
+	if err := m.CheckHost(); err != nil {
+		return nil, err
 	}
 	cp := &compiledPlugin{
 		fsys:    fsys,
@@ -135,6 +141,9 @@ func resolveAllHooks(mod *moejs.Module) pluginHooks {
 		qrPoll:             resolveOneHook(mod, "qrPoll"),
 		readChapter:        resolveOneHook(mod, "readChapter"),
 		saveProgress:       resolveOneHook(mod, "saveChapterProgress"),
+		chapterNotes:       resolveOneHook(mod, "chapterNotes"),
+		addChapterNote:     resolveOneHook(mod, "addChapterNote"),
+		removeChapterNote:  resolveOneHook(mod, "removeChapterNote"),
 		comicChapter:       resolveOneHook(mod, "comicChapter"),
 		saveComicProgress:  resolveOneHook(mod, "saveComicProgress"),
 		comments:           resolveOneHook(mod, "comments"),

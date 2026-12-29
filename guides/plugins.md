@@ -14,6 +14,86 @@
 
 ---
 
+## 把自己的插件装到手机和平板
+
+插件是纯 TypeScript / JavaScript 脚本加一份 `manifest.json`，在每台设备自己的内核里运行，所以电脑上能用的包不用改就能装到安卓和 iOS。两种办法：
+
+- **客厅伴侣同步**：先在电脑上装好插件（`mydouyin plugin install <目录>`），手机或电视与电脑配对后点「立即同步」。设备上已有更高版本时保留原来的；在电脑上卸载后，下次同步也会从设备上移除，设备上自己装的不受影响。用 `--plugin-dev` 临时挂载的目录不算已安装，不会同步。
+- **本地文件**：把 `manifest.json` 和脚本一起打成 `.zip`（或 `.mdp`，24 MB 以内），在「设置 → 插件市场」里选中：安卓点「从本地文件安装」，iPhone 和 iPad 点右上角「从文件安装」。卸载也在这一页（iOS 左滑插件）。
+
+两条路径都和插件市场走同一套校验：编译检查不过就不会装，并提示原因。包里的可执行文件和原生库不会运行；`layout` 这类桌面版布局在手机上按手机界面显示。
+
+---
+
+## 声明播放方式与接口版本
+
+插件在 `manifest.json` 里声明想要的播放方式，由主程序负责绘制和控制。用户在设置里选过的，以用户的为准。
+
+```json
+{
+  "apiVersion": 2,
+  "player": { "flow": "vertical", "fit": "cover", "title": "wrap" }
+}
+```
+
+| 字段 | 可用的值 | 效果 |
+| --- | --- | --- |
+| `player.flow` | `vertical` | 像短视频一样连续播放。桌面端滚轮、`↑/↓` 切到所在列表的上一个或下一个作品，播完自动接下一个。手机和电视点开卡片直接进入上下滑动的视频流。封面形状不变 |
+| `player.fit` | `contain`、`cover` | 画面完整显示，或铺满并裁掉多余部分。手机和电视的视频流也按它来，手机上横屏视频仍完整显示 |
+| `player.title` | `wrap`、`hidden` | 桌面播放页的长标题换行显示全；或在播放页隐藏标题，手机同样隐藏 |
+
+`detail()` 可以返回 `related`，写法和列表卡片一样，显示为播放页的「相关推荐」：
+
+```ts
+return { card, related: [{ id: "v2", title: "下一个", poster_url }] }
+```
+
+用户可以在桌面「设置 → 快捷键」或插件市场的插件条目里，按插件改 `↑/↓` 键、滚轮和画面。手机上在播放页「更多」里选的画面缩放只记给这个插件。
+
+**接口版本**：`apiVersion` 是插件编写时依据的接口版本，不写按 1 处理。目前主程序支持到 2，`player` 和 `related` 从 2 开始提供。主程序升级后继续接受旧版本的插件。插件要求的版本比主程序新时，安装会被拒绝并提示先升级 MyDouyin，已装的旧版插件保留。`player` 里写了不认识的值，也会指出是哪个字段、能用哪些值。桌面 0.3.39、手机 0.4.18 及更早的版本不检查 `apiVersion`，会忽略这些字段，按普通方式播放。
+
+竖向视频流频道（`"kind": "short_feed"`）、卡片比例（`cardAspect`）、频道布局（`view`）和整站布局（`layout`）不需要 `apiVersion: 2`。自定义界面代码、手势和播放器控件不开放给插件。
+
+---
+
+## 媒体响应解包
+
+播放线路可以在返回的 `ResolvedStream` 或 `LineOption` 上声明 `media_transform`，让宿主代理把包装成图片或编码文本的清单、分片恢复成播放器可识别的响应。`manifest` 用于主清单请求，`segment` 用于分片请求。
+
+```ts
+const media_transform = {
+  manifest: { encoding: "base64", content_type: "application/vnd.apple.mpegurl" },
+  segment: { encoding: "gzip", content_type: "video/mp2t" }
+}
+```
+
+`encoding` 仅支持省略、`identity`、`base64` 和 `gzip`。也可以用 JSON 的 base64 字段 `strip_prefix`、`strip_suffix` 去掉固定的包装字节。宿主限制转换后的单个响应不超过 16 MiB，继续执行媒体域名白名单、请求取消和 Range 分段传输。插件不能提供任意转换代码。
+
+---
+
+## 繁体转简体
+
+插件宿主提供 `host.toSimplifiedChinese(text)`，供漫画等插件把标题、作者和章节名转换成简体中文。它是同步的纯 Go API，不联网，无法识别的字符会原样保留。
+
+```ts
+const title = host.toSimplifiedChinese("繁體漫畫：第一章")
+// 繁体漫画：第一章
+```
+
+---
+
+## 加密封面
+
+在列表卡片或 `detail().card` 上提供 `poster_transform`（也接受 `posterTransform`）。
+
+```ts
+const card = { id, title, poster_url, poster_transform: { type: "aes-cbc", key: "hex:" + keyHex, iv: "base64:" + ivBase64, padding: "pkcs7" } }
+```
+
+`key` 支持 16、24、32 字节，`iv` 为 16 字节。两者各自支持 `hex:`、`base64:` 和 `utf8:` 前缀，省略前缀按 UTF-8 读取。填充默认 `pkcs7`，也可选 `zero` 或 `nopadding`。宿主仅在内存中保存声明，地址只带绑定插件和原图的标识，重启后需重新加载卡片。
+
+---
+
 ## 桌面端插件首页预加载
 
 在插件的 `manifest.json` 顶层加入 `"homePreload": true`。用户向下滚动到距首页底部约一屏时，桌面端会提前调用 `homeFeed(cursor)`。默认关闭，未开启的插件仍在页尾附近自动加载。此选项不影响分类、搜索或短剧列表。
@@ -28,6 +108,7 @@
 
 - **秒开起播与无缝切线**：首屏快速起播，支持播放页行内展开选集与多线路自动切线回退。
 - **毫秒级全量弹幕**：支持毫秒级时间轴全量弹幕解析与原生画面叠加渲染。
+- **第三方弹幕源（可选）**：在「插件设置」里填自建 [danmu_api](https://github.com/huangxd-/danmu_api) 的地址（连同 TOKEN，如 `http://192.168.1.10:9321/TOKEN`），播放时先按片名、季数和集数匹配弹幕。也可以填 XML 或 JSON 弹幕文件的直链，直链不区分剧集，换片前要清空。连不上、20 秒内没有返回或没匹配到时，用懂片帝自带弹幕。
 - **独立历史与会话**：插件观看记录与会话保存在本机配置目录（如 `dongpian-history.json`、`dongpian-session.json`），同步汇入跨平台全局历史（`hub.json`）。
 - **直链识别与 AI 字幕**：搜索框可直接粘贴 `dongpian.ai/watch/...` 链接直开播放，并接入桌面全局 AI 字幕管线。
 
@@ -38,12 +119,13 @@
 **小红书**（插件 ID `xhs`，CLI 别名 `xhs` / `xiaohongshu` / `red`）把小红书 Web 端（`edith.xiaohongshu.com` / `so.xiaohongshu.com`）的完整请求签名栈还原进了 `moejs` 插件，覆盖图文与视频笔记：
 
 - **信息流与频道**：推荐首页 cursor 翻页（含穿搭/美食/美妆/旅行/健身/职场/数码/宠物/直播频道），视频频道走沉浸式 `short_feed` 播单。
+- **关注**：登录后列出你关注的博主（小红书综合排序的前 30 位），点名字看 TA 的笔记。小红书网页版没有「关注的人最新笔记」的内容流，所以没有合在一起的时间线。
 - **搜索**：综合/最新/最热/评论最多/收藏最多 排序与全部/视频/图文类型筛选，搜索联想直达。
 - **详情**：视频笔记给多码率流（`video.media.stream.h264/h265/av1`，含 `origin_video_key` 兜底）；图文笔记按 `gallery` 图集打开，优先 `ci.xiaohongshu.com` 无水印原图。
 - **登录**：原生**扫码登录**（小红书 App 扫一扫 → `qrcode/create`+`status` 轮询 → `web_session` 落盘）与 Cookie 导入双通道；`a1`/`webId` 本地生成、`webSsk`（X25519+AES-256-GCM）激活、`_dsl`/`b1`/`gid` 会话材料在插件内自举。
 - **签名栈**：`x-s`（`XYS_`+自定义Base64 信封、MNS 0101/0201/0301 三档）、`x-s-common`、`x-rap-param`（指纹模板+自研 AES S-box+gzip+XOR 信封）、`xy-direction`、XYW_ 回退签名，全部在纯 TypeScript 里实现。
 
-签名算法与常量基线见 `docs/xhs-web-signing-spec.md`（signVersion 4.4.3 / webBuild 6.57.6）。⚠小红书发版后 signVersion/envConst/指纹模板等「易变常量」需要对齐 `reference_profile.json` 重新抓取。
+签名算法与常量基线见 `guides/dev/xhs-web-signing-spec.md`（signVersion 4.4.3 / webBuild 6.57.6）。⚠小红书发版后 signVersion/envConst/指纹模板等「易变常量」需要对齐 `reference_profile.json` 重新抓取。
 
 > 人机验证/风控（HTTP 461/471、`{"code":-1}`）时插件提示去浏览器/App 完成验证或改用 Cookie 导入；扫码被风控时请走「手机扫码助手/桌面伴侣」导入登录态。
 
@@ -54,6 +136,7 @@
 **知乎**（插件 ID `zhihu`，CLI 别名 `zhihu` / `myzhihu` / `zh` / `zhuanlan`）把知乎问答、热榜、专栏长文、想法图集与知乎视频整合进纯 Go `moejs` 插件，按内容类型自动路由到阅读器、图集或视频播放器：
 
 - **免登录热榜与完整信息流**：未登录即可直看全站 50 条实时热榜与热榜摘要；扫码登录或导入浏览器 Cookie（`z_c0` + `d_c0`）后解锁推荐流、关注动态、专栏、想法、知乎视频、搜索联想与我的收藏。
+- **主页**：登录后在频道「主页」查看自己的资料、赞同过的内容、收藏夹与自己的回答。知乎没有单独的「赞过」列表，「赞同」从个人动态里筛出。
 - **多回答阅读与混合内容**：问题卡片以高赞回答列表作为阅读目录，支持 HTML 转纯文本段落、高清插图与阅读进度保存；专栏文章直开阅读器；带图想法走图集浏览；知乎视频（ZVideo / `lens`）直接解析 1080P/720P/480P/360P MP4 播放。
 - **签名、评论与互动**：内置纯 TS `x-zse-96`（`101_3_3.0`）签名与 `zsEncrypt` 加密评论发布，支持 19 位雪花 ID 无损解析、`comment_v5` 评论与回复、赞同/收藏/关注与答主主页。
 

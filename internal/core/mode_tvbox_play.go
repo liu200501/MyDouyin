@@ -4,11 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
 	"path"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -321,7 +324,7 @@ func (t *tvboxMode) playVod(ctx context.Context, scope *PlayScope, site tvbox.Si
 		s.ResumePositionSec = int(hist.Position.Seconds())
 	}
 	rule := t.store.GetSkipRule(site.Key, vodID)
-	s.SkipIntroSec, s.SkipOutroSec = rule.IntroSec, rule.OutroSec
+	s.CanSetSkip, s.SkipIntroSec, s.SkipOutroSec = true, rule.IntroSec, rule.OutroSec
 	t.remember(scope, tvboxSession{siteName: site.Name, flag: route.Flag, epName: ep.Name, title: v.Title, cover: v.CoverURL})
 	return s, nil
 }
@@ -331,10 +334,26 @@ func (t *tvboxMode) openStream(ctx context.Context, scope *PlayScope, res *tvbox
 	src, qualities := tvboxStream(res, quality)
 	opts := media.StreamOptions{Headers: res.Headers, Client: t.svc.MediaClient(), FilterAds: t.store.LoadState().AdsFiltered()}
 	u, err := scope.Stream(ctx, src, opts, true)
+	log.Printf("tvbox: stream %s, open error: %v", tvboxStreamNote(src, res.Headers), err)
 	if err != nil {
 		return "", nil, t.streamErr(src, err)
 	}
 	return u, qualities, nil
+}
+
+// tvboxStreamNote tells a bug report where a stream comes from and which
+// headers go with it, without the link or a header's value: a CDN that wants
+// others may answer and then only trickle (#1625).
+func tvboxStreamNote(src string, headers map[string]string) string {
+	host := "?"
+	_, loopback := tvbox.LoopbackPort(src)
+	if u, err := url.Parse(src); err == nil {
+		host = u.Host
+		if do := u.Query().Get("do"); do != "" && loopback {
+			host += " do=" + do
+		}
+	}
+	return fmt.Sprintf("%s with %v", host, slices.Sorted(maps.Keys(headers)))
 }
 
 // nextLine opens the same episode on another route once route ri's stream did
@@ -406,6 +425,8 @@ func (t *tvboxMode) streamErr(src string, err error) error {
 	switch {
 	case !loopback || localEngine:
 		return ErrUpstream(fmt.Errorf("视频流打不开：%w", err))
+	case t.localOnly():
+		return ErrUpstream(fmt.Errorf("本机 T3 片源的视频代理（端口 %s）没有取到视频，请重试或换一条线路：%w", port, err))
 	case engine == "":
 		return ErrNeedCompanion("这条线路的视频要由安卓源引擎在本机 127.0.0.1:" + port + " 提供，这台设备上没有安卓源引擎：" +
 			"请在电脑上打开 MyDouyin 的客厅伴侣服务、开启安卓源引擎并与电视配对后再播，或到电脑端观看")
@@ -471,8 +492,9 @@ func (t *tvboxMode) play(ctx context.Context, site tvbox.Site, route tvbox.PlayR
 	relay.stop()
 	scan := relay.shown.Load()
 	// An answer this fast left nobody the time to scan, whatever code showed:
-	// the engine replays the one just missed.
-	if unscanned(err) && time.Since(asked) < tvboxCodeWait && fullTVBoxClient(ctx) {
+	// the engine replays the one just missed. The device's own engine shows none:
+	// a login card's dialog only crashes it (#1611).
+	if unscanned(err) && time.Since(asked) < tvboxCodeWait && fullTVBoxClient(ctx) && !t.localOnly() {
 		if r, e, ok := t.playAfterLogin(ctx, site, route, ei); ok {
 			res, err, scan = r, e, true
 		}
@@ -586,8 +608,20 @@ func (t *tvboxMode) playDisk(ctx context.Context, scope *PlayScope, libID, fileP
 	if h, ok := t.store.LookupHistory(key, filePath); ok {
 		s.ResumePositionSec = int(h.Position.Seconds())
 	}
+	rule := t.store.GetSkipRule(key, filePath)
+	s.CanSetSkip, s.SkipIntroSec, s.SkipOutroSec = true, rule.IntroSec, rule.OutroSec
 	t.remember(scope, tvboxSession{siteName: lib.Name, flag: lib.Kind.Label(), epName: path.Base(filePath), title: card.Title})
 	return s, nil
+}
+
+// SetSkip keeps the intro and outro to skip in a film's episodes.
+func (t *tvboxMode) SetSkip(id string, rule tvbox.SkipRule) error {
+	siteKey, vodID, err := splitTVBoxID(id, "")
+	if err != nil {
+		return err
+	}
+	_, err = t.store.SetSkipRule(siteKey, vodID, rule)
+	return err
 }
 
 func (t *tvboxMode) remember(scope *PlayScope, s tvboxSession) {
@@ -609,8 +643,12 @@ func (t *tvboxMode) Report(_ context.Context, r ProgressReport) error {
 		return nil
 	}
 	t.mu.Lock()
-	s := t.sessions[r.SessionID]
+	s, streamed := t.sessions[r.SessionID]
 	t.mu.Unlock()
+	if !streamed { // a download plays no line: the one last streamed stays
+		h, _ := t.store.LookupHistory(siteKey, vodID)
+		s.flag, s.epName = h.RouteFlag, r.Card.Subtitle
+	}
 	return t.store.SaveHistory(tvbox.HistoryEntry{
 		SiteKey: siteKey, SiteName: tvFirst(s.siteName, r.Card.Author), VodID: vodID,
 		Title: tvFirst(s.title, r.Card.Title), CoverURL: tvFirst(s.cover, rawCover(r.Card.Cover)),

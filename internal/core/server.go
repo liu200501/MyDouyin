@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log"
 	"net/http"
@@ -22,6 +23,7 @@ import (
 	"douyin/internal/hub"
 	"douyin/internal/netproxy"
 	"douyin/internal/plugin"
+	"douyin/internal/tvbox"
 	"douyin/internal/yt"
 )
 
@@ -63,6 +65,7 @@ func (c *Core) routes() http.Handler {
 	mode("GET /api/v1/modes", c.listModes)
 	mux.HandleFunc("GET /api/v1/modes/{mode}/icon", c.modeIcon)
 	mode("POST /api/v1/modes/{mode}/ai_search", c.modeAISearch)
+	mode("POST /api/v1/modes/{mode}/skip", c.setSkip)
 	mode("GET /api/v1/modes/{mode}/settings", c.modePluginSettings)
 	mode("POST /api/v1/modes/{mode}/settings/action", c.modePluginSettingAction)
 	mode("GET /api/v1/plugins", c.listPlugins)
@@ -78,6 +81,7 @@ func (c *Core) routes() http.Handler {
 	mode("GET /api/v1/modes/{mode}/comments", c.comments)
 	mode("POST /api/v1/modes/{mode}/comments", c.postComment)
 	mode("POST /api/v1/modes/{mode}/comments/like", c.likeComment)
+	mode("POST /api/v1/modes/{mode}/comments/translate", c.translateComment)
 	mode("GET /api/v1/modes/{mode}/emotes", c.emotes)
 	mode("GET /api/v1/modes/{mode}/folders", c.collectFolders)
 	mode("POST /api/v1/modes/{mode}/folders", c.createCollectFolder)
@@ -97,12 +101,17 @@ func (c *Core) routes() http.Handler {
 	mode("POST /api/v1/live/follows", c.liveFollow)
 	mode("GET /api/v1/live/follows/backup", c.liveExportFollows)
 	mode("POST /api/v1/live/follows/backup", c.liveImportFollows)
+	h("GET /api/v1/cast/devices", c.castDevices)
+	h("POST /api/v1/cast", c.castPlay)
+	h("DELETE /api/v1/cast", c.castStop)
 	h("GET /api/v1/downloads", c.listDownloads)
 	h("POST /api/v1/downloads", c.addDownload)
 	h("POST /api/v1/downloads/{jobId}/cancel", c.cancelDownloadJob)
 	h("POST /api/v1/downloads/{jobId}/retry", c.retryDownload)
 	h("DELETE /api/v1/downloads/{jobId}", c.deleteDownload)
+	h("GET /api/v1/downloads/{jobId}/danmaku", c.downloadDanmaku)
 	mux.HandleFunc("GET /api/v1/downloads/{jobId}/file", c.downloadFile)
+	mux.HandleFunc("GET /api/v1/downloads/{jobId}/export", c.exportDownload)
 	mux.HandleFunc("GET /api/v1/downloads/{jobId}/hls/{path...}", c.downloadHLS)
 	mode("GET /api/v1/hub/bookmarks", c.bookmarks)
 	mode("PUT /api/v1/hub/bookmarks", c.bookmarks)
@@ -111,6 +120,7 @@ func (c *Core) routes() http.Handler {
 	mode("DELETE /api/v1/hub/history", c.deleteHistory)
 	mode("GET /api/v1/tvbox/sources", c.tvSources)
 	mode("POST /api/v1/tvbox/sources", c.tvAddSource)
+	mode("POST /api/v1/tvbox/sources/import", c.tvImportSources)
 	mode("DELETE /api/v1/tvbox/sources/{id}", c.tvRemoveSource)
 	mode("POST /api/v1/tvbox/sources/{id}/activate", c.tvActivate)
 	mode("GET /api/v1/tvbox/disk/list", c.tvDiskList)
@@ -160,13 +170,22 @@ func (c *Core) routes() http.Handler {
 	mode("POST /api/v1/modes/{mode}/comic/prompts/{id}", c.comicRespondPrompt)
 	mode("POST /api/v1/fanqie/progress", c.fqProgress)
 	h("POST /api/v1/fanqie/books", c.fqImportBook) // takes the lock itself, once the file is in
+	mode("GET /api/v1/fanqie/sources", c.fqSources)
+	mode("POST /api/v1/fanqie/sources", c.fqImportSources)
+	mode("PUT /api/v1/fanqie/sources/{id}", c.fqUpdateSource)
+	mode("DELETE /api/v1/fanqie/sources/{id}", c.fqDeleteSource)
 	mode("GET /api/v1/fanqie/audio/tones", c.fqAudioTones)
 	mode("GET /api/v1/fanqie/audio/play", c.fqAudioPlay)
 	mode("POST /api/v1/fanqie/audio/stream", c.fqAudioStream)
 	mode("DELETE /api/v1/hongguo/reservations", c.hgDeleteReservation)
+	mode("POST /api/v1/hongguo/reservations", c.hgCreateReservation)
 	mode("POST /api/v1/hongguo/sync", c.hgSync)
+	mode("POST /api/v1/hongguo/check-updates", c.hgCheckUpdates)
 	mode("GET /api/v1/hongguo/backup", c.hgExportBackup)
 	mode("POST /api/v1/hongguo/backup", c.hgImportBackup)
+	mode("POST /api/v1/hongguo/danmaku", c.hgPostDanmaku)
+	mode("POST /api/v1/hongguo/reviews", c.hgPostReview)
+	mode("POST /api/v1/hongguo/reviews/like", c.hgLikeReview)
 	mode("GET /api/v1/douyin/dms", c.dyDMInbox)
 	mode("GET /api/v1/douyin/dms/{id}", c.dyDMThread)
 	mode("POST /api/v1/douyin/dms/{id}", c.dyDMSend)
@@ -202,6 +221,7 @@ func (c *Core) routes() http.Handler {
 	h("GET /api/v1/webdav", c.getWebDAV)
 	h("PUT /api/v1/webdav", c.putWebDAV)
 	h("POST /api/v1/webdav/test", c.webdavTest)
+	h("POST /api/v1/webdav/sync", c.webdavSyncNow)
 	h("POST /api/v1/webdav/upload", c.webdavUpload)
 	h("POST /api/v1/webdav/restore", c.webdavRestore)
 	mux.HandleFunc("GET /api/v1/events", c.ws(c.env.events.serve))
@@ -249,6 +269,7 @@ func (c *Core) handle(fn endpoint) http.HandlerFunc {
 			writeError(w, e)
 			return
 		}
+		c.sync.served(r)
 		writeJSON(w, http.StatusOK, v)
 	}
 }
@@ -340,9 +361,12 @@ func (c *Core) channels(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if m == ModeDouyin {
-		// Every tab, hidden ones too, for 设置 to offer (#753).
+	// Every tab, hidden ones too, for 设置 to offer (#753, #1494).
+	switch m {
+	case ModeDouyin:
 		return map[string]any{"channels": chs, "all": dyChannels}, nil
+	case ModeTVBox:
+		return map[string]any{"channels": chs, "all": tvboxChannels}, nil
 	}
 	return map[string]any{"channels": chs}, nil
 }
@@ -355,7 +379,7 @@ func (c *Core) feed(r *http.Request) (any, error) {
 	q := r.URL.Query()
 	filter, _ := url.ParseQuery(q.Get("filter"))
 	fq := FeedQuery{Channel: q.Get("channel"), Cursor: q.Get("cursor"), Filter: filter}
-	incognito := c.env.hub.Paused()
+	incognito := c.env.hub.Pause().For(hubSource(m))
 	isHistory := historyChannels[string(m)+"/"+fq.Channel] || m == ModeHongguo && fq.Channel == "track" && filter.Get("track") == "recent"
 	if incognito && isHistory {
 		return FeedPage{Items: []MediaCard{}}, nil
@@ -580,6 +604,43 @@ func (c *Core) likeComment(r *http.Request) (any, error) {
 	return map[string]bool{"liked": req.Like}, nil
 }
 
+func (c *Core) translateComment(r *http.Request) (any, error) {
+	_, a, err := c.pathMode(r)
+	if err != nil {
+		return nil, err
+	}
+	tr, ok := a.(commentTranslator)
+	if !ok {
+		return nil, ErrUnsupported("当前模式不支持翻译评论")
+	}
+	var req CommentTranslation
+	if err := decodeBody(r, &req); err != nil {
+		return nil, err
+	}
+	out := CommentTranslation{Texts: make([]string, len(req.Texts))}
+	var at []int
+	var foreign []string
+	for i, text := range req.Texts {
+		if needsTranslation(text) {
+			at, foreign = append(at, i), append(foreign, text)
+		}
+	}
+	if len(foreign) == 0 {
+		return out, nil
+	}
+	translated, err := tr.TranslateTexts(r.Context(), foreign)
+	if err != nil {
+		return nil, err
+	}
+	if strings.Join(translated, "") == "" {
+		return nil, ErrUpstream(errors.New("翻译服务暂不可用"))
+	}
+	for i, text := range translated {
+		out.Texts[at[i]] = text
+	}
+	return out, nil
+}
+
 func (c *Core) emotes(r *http.Request) (any, error) {
 	_, a, err := c.pathMode(r)
 	if err != nil {
@@ -597,6 +658,12 @@ func (c *Core) emotes(r *http.Request) (any, error) {
 }
 
 const searchTimeout = 12 * time.Second
+
+// stagedKey marks a search whose client shows the first sections at once and
+// asks for the others by SearchSection.RestCursor.
+type stagedKey struct{}
+
+func stagedSearch(ctx context.Context) bool { return ctx.Value(stagedKey{}) != nil }
 
 func (c *Core) search(r *http.Request) (any, error) {
 	q := r.URL.Query()
@@ -622,6 +689,9 @@ func (c *Core) search(r *http.Request) (any, error) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), searchTimeout)
 	defer cancel()
+	if q.Get("staged") == "1" {
+		ctx = context.WithValue(ctx, stagedKey{}, true)
+	}
 	if singleMode {
 		return map[string]any{"sections": c.searchModeMulti(ctx, targets[0], text, cursor, filter)}, nil
 	}
@@ -729,7 +799,8 @@ func (c *Core) searchMode(ctx context.Context, m Mode, q, cursor string, filter 
 	case ans := <-got:
 		if ans.err != nil {
 			sec.Error = ans.err.Error()
-			sec.ErrorCode = asError(ans.err).Code
+			e := asError(ans.err)
+			sec.ErrorCode, sec.Verify = e.Code, e.Verify
 			return sec
 		}
 		sec.Items, sec.NextCursor = ans.s.Items, ans.s.NextCursor
@@ -795,9 +866,14 @@ func (c *Core) play(r *http.Request) (any, error) {
 		scope.release()
 		return nil, r.Context().Err()
 	}
-	// Over the cap, ask again for the finest quality within it, before a byte
-	// of the stream is read (#875). Should that fail, the first answer plays.
-	if q := cappedQuality(s.Qualities, req.MaxHeight); q != "" && req.Quality == "" && !s.IsLive {
+	// Over the cap, or not in the quality wanted, ask again for the one that
+	// is, before a byte of the stream is read (#875, #1577). Should that fail,
+	// the first answer plays.
+	q := wantedQuality(s.Qualities, req.WantQuality)
+	if q == "" && !s.IsLive {
+		q = cappedQuality(s.Qualities, req.MaxHeight)
+	}
+	if q != "" && req.Quality == "" {
 		capped := req
 		capped.Quality = q
 		next := newScope(c.env)
@@ -818,6 +894,7 @@ func (c *Core) play(r *http.Request) (any, error) {
 	if s.Headers == nil {
 		s.Headers = map[string]string{}
 	}
+	scope.playURL = s.StreamURL
 	c.addSession(scope, req.KeepLive)
 	return s, nil
 }
@@ -871,9 +948,10 @@ func (c *Core) progress(r *http.Request) (any, error) {
 	if _, ok := c.parseMode(string(p.Source)); !ok || p.ID == "" {
 		return nil, errBadRequest("缺少 source 或 id")
 	}
-	if c.env.hub.Paused() { // 无痕模式: neither the hub nor the site hears of the play (#1151)
+	if c.env.hub.Pause().For(hubSource(p.Source)) { // 无痕模式: neither the hub nor the site hears of the play (#1151)
 		return map[string]bool{"ok": true}, nil
 	}
+	c.downloads.watched(p)
 	it := hub.Item{
 		Source: hubSource(p.Source), ID: p.ID, Episode: p.EpisodeIndex + 1, Ref: p.Ref,
 		Title: p.Card.Title, Author: p.Card.Author, UID: p.Card.AuthorID, Cover: rawCover(p.Card.Cover),
@@ -1077,13 +1155,21 @@ func truncate(s string, n int) string {
 // historyLimit is how many records GET /hub/history returns without a limit,
 // as the phone's 观看记录 lists them (#1116).
 const historyLimit = 500
+var historyProviderTimeout = 5 * time.Second
 
 // historyResponse is GET /hub/history: the newest records, of ?mode= alone
 // when asked, and Modes, every platform that has a record, past the limit
-// too, for 观看记录's filter (#1117).
+// too, for 观看记录's filter (#1117). Failed are the platforms whose own history
+// could not be read, which leaves only this device's records of them (#1515).
 type historyResponse struct {
-	Items []MediaCard `json:"items"`
-	Modes []Mode      `json:"modes"`
+	Items  []MediaCard      `json:"items"`
+	Modes  []Mode           `json:"modes"`
+	Failed []historyFailure `json:"failed,omitempty"`
+}
+
+type historyFailure struct {
+	Mode    Mode   `json:"mode"`
+	Message string `json:"message"`
 }
 
 func (c *Core) history(r *http.Request) (any, error) {
@@ -1091,7 +1177,14 @@ func (c *Core) history(r *http.Request) (any, error) {
 	if limit <= 0 {
 		limit = historyLimit
 	}
-	items := c.mergedHistory(r.Context())
+	remote := r.URL.Query().Get("remote") != "false"
+	var items []hub.Item
+	var failed []historyFailure
+	if remote {
+		items, failed = c.mergedHistory(r.Context())
+	} else {
+		items = c.localHistory()
+	}
 	modes := []Mode{}
 	for _, it := range items {
 		if m := Mode(it.Source); !slices.Contains(modes, m) {
@@ -1112,26 +1205,17 @@ func (c *Core) history(r *http.Request) (any, error) {
 	for _, it := range items {
 		cards = append(cards, c.itemCard(it))
 	}
-	return historyResponse{cards, modes}, nil
+	return historyResponse{cards, modes, failed}, nil
 }
 
-// mergedHistory is the hub's log with the sites' histories of the modes
-// already built, as the desktop's hub page shows it, less what the TV
-// deleted and desktop-only sources outside the TV's Mode set.
-func (c *Core) mergedHistory(ctx context.Context) []hub.Item {
+// localHistory is the device's log without waiting for any site.
+func (c *Core) localHistory() []hub.Item {
 	all := c.allModes()
-	var ps []hub.Provider
-	for _, m := range all {
-		if l := c.lazyModeOf(m); l != nil {
-			if a := l.loaded(); a != nil {
-				ps = append(ps, recentProvider{m: m, a: a})
-			}
-		}
-	}
-	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
-	defer cancel()
-	server, _ := hub.RecentAll(ctx, ps)
-	items := c.hidden.filter(c.env.hub.Visible(hub.Merge(c.env.hub.Recent(0), server)))
+	return c.filterHistory(c.hidden.filter(c.env.hub.Visible(c.env.hub.Recent(0))), all)
+}
+
+// filterHistory keeps the hub records the TV can reopen.
+func (c *Core) filterHistory(items []hub.Item, all []Mode) []hub.Item {
 	return slices.DeleteFunc(items, func(it hub.Item) bool {
 		m, ok := parseModeIn(string(it.Source), all)
 		// The desktop's custom book sources (src:<source>:<book>) have no TV reader.
@@ -1139,14 +1223,62 @@ func (c *Core) mergedHistory(ctx context.Context) []hub.Item {
 	})
 }
 
-type recentProvider struct {
-	m Mode
-	a adapter
+// mergedHistory is the hub's log with the sites' histories of the modes
+// built or signed in, as the desktop's hub page shows it, less what the TV
+// deleted and desktop-only sources outside the TV's Mode set.
+func (c *Core) mergedHistory(ctx context.Context) ([]hub.Item, []historyFailure) {
+	all := c.allModes()
+	var ps []hub.Provider
+	var asked []*recentProvider
+	for _, m := range all {
+		if a := c.signInMode(m); a != nil {
+			p := &recentProvider{m: m, a: a}
+			ps, asked = append(ps, p), append(asked, p)
+		}
+	}
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	server, _ := hub.RecentAll(ctx, ps)
+	var failed []historyFailure
+	for _, p := range asked {
+		if p.err != nil {
+			log.Printf("core: %s's own history: %v", p.m, p.err)
+			failed = append(failed, historyFailure{p.m, asError(p.err).Message})
+		}
+	}
+	items := c.hidden.filter(c.env.hub.Visible(hub.Merge(c.env.hub.Recent(0), server)))
+	return c.filterHistory(items, all), failed
 }
 
-func (p recentProvider) Source() hub.Source                             { return hubSource(p.m) }
-func (p recentProvider) Recent(ctx context.Context) ([]hub.Item, error) { return p.a.Recent(ctx) }
-func (p recentProvider) Search(context.Context, string) ([]hub.Item, error) {
+type recentProvider struct {
+	m   Mode
+	a   adapter
+	err error // Recent's, read once hub.RecentAll is back
+}
+
+func (p *recentProvider) Source() hub.Source { return hubSource(p.m) }
+func (p *recentProvider) Recent(ctx context.Context) (items []hub.Item, err error) {
+	ctx, cancel := context.WithTimeout(ctx, historyProviderTimeout)
+	defer cancel()
+	type result struct {
+		items []hub.Item
+		err   error
+	}
+	done := make(chan result, 1)
+	go func() {
+		items, err := p.a.Recent(ctx)
+		done <- result{items: items, err: err}
+	}()
+	select {
+	case got := <-done:
+		p.err = got.err
+		return got.items, p.err
+	case <-ctx.Done():
+		p.err = ctx.Err()
+		return nil, p.err
+	}
+}
+func (p *recentProvider) Search(context.Context, string) ([]hub.Item, error) {
 	return nil, nil
 }
 
@@ -1163,7 +1295,8 @@ func (c *Core) itemCard(it hub.Item) MediaCard {
 		Source: m, ID: it.ID, Title: it.Title, Author: it.Author, AuthorID: it.UID,
 		Cover: cover, CoverFormat: "auto", Aspect: Aspect16x9,
 		DurationSec: int(it.Duration.Seconds()), ProgressSec: int(it.Progress.Seconds()),
-		Episode: it.Episode, TotalEpisodes: it.TotalEpisodes, Ref: it.Ref, IsLive: it.Live, IsVertical: meta.IsVertical,
+		Episode: it.Episode, TotalEpisodes: it.TotalEpisodes, Ref: it.Ref, IsLive: it.Live,
+		IsVertical: meta.IsVertical || meta.Player.Flow == plugin.PlayerFlowVertical,
 		Subtitle: meta.Label, Extra: map[string]any{},
 	}
 	if meta.IsVertical {
@@ -1226,6 +1359,8 @@ func (c *Core) deleteHistory(r *http.Request) (any, error) {
 	default:
 		key := hub.Item{Source: hub.Source(src), ID: id}.Key()
 		c.hidden.hide(key)
+		c.env.hub.Forget(hub.Source(src), id)
+		c.comp.historyChanged()
 		if m, ok := c.parseMode(src); ok {
 			var a adapter
 			if l := c.lazyModeOf(m); l != nil {
@@ -1353,6 +1488,45 @@ func (c *Core) verified(r *http.Request) (any, error) {
 	return map[string]bool{"ok": true}, nil
 }
 
+// SkipRule is POST /api/v1/modes/{mode}/skip: the seconds left out at either end
+// of each episode of the title ID, both 0 for none. The desktop keeps the same.
+type SkipRule struct {
+	ID       string `json:"id"`
+	IntroSec int    `json:"introSec"`
+	OutroSec int    `json:"outroSec"`
+}
+
+// skipSetter is a mode whose titles take a SkipRule (PlaySession.CanSetSkip).
+type skipSetter interface {
+	SetSkip(id string, rule tvbox.SkipRule) error
+}
+
+func (c *Core) setSkip(r *http.Request) (any, error) {
+	m, a, err := c.pathMode(r)
+	if err != nil {
+		return nil, err
+	}
+	var in SkipRule
+	if err := decodeBody(r, &in); err != nil {
+		return nil, err
+	}
+	in.IntroSec, in.OutroSec = max(in.IntroSec, 0), max(in.OutroSec, 0)
+	s, ok := a.(skipSetter)
+	if !ok {
+		return nil, errNoSkip
+	}
+	if err := s.SetSkip(in.ID, tvbox.SkipRule{IntroSec: in.IntroSec, OutroSec: in.OutroSec}); err != nil {
+		return nil, err
+	}
+	c.downloads.update(m, in.ID, func(it *DownloadItem) bool {
+		it.SkipIntroSec, it.SkipOutroSec = in.IntroSec, in.OutroSec
+		return true
+	})
+	return in, nil
+}
+
+var errNoSkip = ErrUnsupported("这个平台不能设置片头片尾")
+
 func (c *Core) emitAuth(ctx context.Context, m Mode, a adapter) {
 	st := a.Auth(ctx)
 	c.env.events.Emit(EvAuthUpdated, map[string]any{"mode": m, "signedIn": st.SignedIn, "account": st.Account})
@@ -1448,7 +1622,7 @@ func (c *Core) applySettings(patch []byte) (Settings, error) {
 	if err != nil {
 		return cur, err
 	}
-	c.env.hub.SetPaused(cur.Incognito)
+	c.env.hub.SetPause(cur.incognitoPause())
 	netproxy.SetReleaseSource(cur.ReleaseSource)
 	if old.ProxyURL != cur.ProxyURL {
 		c.syncWebProxy(cur.ProxyURL, true, true)

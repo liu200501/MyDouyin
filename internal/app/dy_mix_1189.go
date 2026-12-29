@@ -70,11 +70,7 @@ type dyMixStore struct {
 	cloudCollected map[string]bool
 }
 
-var dyMixStores struct {
-	mu sync.Mutex
-	m  map[*app]*dyMixStore
-}
-
+// dyMixStore is the app's 合集 progress, read from disk the first time.
 func (a *app) dyMixStore() *dyMixStore {
 	if a == nil {
 		return nil
@@ -83,21 +79,12 @@ func (a *app) dyMixStore() *dyMixStore {
 	if a.settingsFile != "" {
 		wantPath = filepath.Join(filepath.Dir(a.settingsFile), dyMixProgressFilename)
 	}
-	dyMixStores.mu.Lock()
-	if dyMixStores.m == nil {
-		dyMixStores.m = make(map[*app]*dyMixStore)
-	}
-	s := dyMixStores.m[a]
-	if s == nil {
-		s = &dyMixStore{
-			mixes:          make(map[string]*dyMixEntry),
-			cloudCollected: make(map[string]bool),
-		}
-		dyMixStores.m[a] = s
-	}
-	dyMixStores.mu.Unlock()
-
+	s := &a.dyMixes
 	s.mu.Lock()
+	if s.mixes == nil {
+		s.mixes = make(map[string]*dyMixEntry)
+		s.cloudCollected = make(map[string]bool)
+	}
 	if !s.loaded || s.path != wantPath {
 		s.path = wantPath
 		s.loaded = true
@@ -335,7 +322,7 @@ func (a *app) recordMixWatched(v dy.Video) {
 	if v.Mix.ID == "" || (v.ID == "" && v.Mix.Episode <= 0) {
 		return
 	}
-	if a.hub != nil && a.hub.Paused() {
+	if a.hub != nil && a.hub.Pause().For(hub.Douyin) {
 		return
 	}
 	s := a.dyMixStore()
@@ -955,7 +942,7 @@ func (a *app) mixCollectButton(c *ui.Context, key, mixID string, onToggle func()
 		btn.Border(1, pal.pillBorder)
 	}
 	btn.Background(bg).Children(func() {
-		ui.Text(c, tl(label)).FontSize(12).FontWeight(onOff(saved, 600, 500)).TextColor(tc).SingleLine()
+		ui.Text(c, tl(label)).FontSize(12).FontWeight(boldWeight(onOff(saved, 600, 500))).TextColor(tc).SingleLine()
 	})
 	if btn.Clicked() {
 		onToggle()
@@ -986,17 +973,17 @@ func (a *app) mixSideRow(c *ui.Context, key string, v dy.Video, lead string, cov
 			}
 			if length != "" {
 				ui.Box(c).Absolute().Right(5).Bottom(5).Padding(1, 5).Radius(4).Background(ui.RGBA(0, 0, 0, 0.72)).Children(func() {
-					ui.Text(c, tl(length)).FontSize(11).FontWeight(600).TextColor(white).SingleLine()
+					ui.Text(c, tl(length)).FontSize(11).FontWeight(boldWeight(600)).TextColor(white).SingleLine()
 				})
 			}
 		})
 		ui.Column(c).Gap(5).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-			ui.Text(c, tl(v.Desc)).FontSize(14).FontWeight(fw).LineHeight(1.4).TextColor(tc).MaxLines(2)
+			ui.Text(c, tl(v.Desc)).FontSize(14).FontWeight(boldWeight(fw)).LineHeight(1.4).TextColor(tc).MaxLines(2)
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 				switch {
 				case !watched && !active:
 					ui.Box(c).Size(5, 5).Radius(3).Background(pal.accent).Shrink(0)
-					ui.Text(c, tl("未看")).FontSize(11).FontWeight(600).TextColor(pal.accent).SingleLine().Shrink(0)
+					ui.Text(c, tl("未看")).FontSize(11).FontWeight(boldWeight(600)).TextColor(pal.accent).SingleLine().Shrink(0)
 				case watched && !active:
 					ui.Text(c, tl("已看")).FontSize(11).TextColor(pal.faint).SingleLine().Shrink(0)
 				}
@@ -1022,15 +1009,15 @@ func (a *app) savesMixesPill(c *ui.Context, active bool) bool {
 		bg, tc = pal.pillHoverBg, pal.text
 	}
 	btn.Background(bg).Children(func() {
-		ui.Text(c, tl("合集收藏")).FontSize(12.5).FontWeight(onOff(active, 600, 500)).TextColor(tc).SingleLine()
+		ui.Text(c, tl("合集收藏")).FontSize(12.5).FontWeight(boldWeight(onOff(active, 600, 500))).TextColor(tc).SingleLine()
 		switch {
 		case totalNew > 0:
 			ui.Box(c).Padding(1, 5).Radius(4).Background(pal.accent).Children(func() {
-				ui.Text(c, fmt.Sprintf("+%d", totalNew)).FontSize(10.5).FontWeight(700).TextColor(white).SingleLine()
+				ui.Text(c, fmt.Sprintf("+%d", totalNew)).FontSize(10.5).FontWeight(boldWeight(700)).TextColor(white).SingleLine()
 			})
 		case totalUnwatched > 0:
 			badgeColor := onOff(active, pal.accent.Alpha(0.85), pal.accent)
-			ui.Text(c, strconv.Itoa(totalUnwatched)).FontSize(11.5).FontWeight(600).TextColor(badgeColor).SingleLine()
+			ui.Text(c, strconv.Itoa(totalUnwatched)).FontSize(11.5).FontWeight(boldWeight(600)).TextColor(badgeColor).SingleLine()
 		}
 	})
 	return btn.Clicked()

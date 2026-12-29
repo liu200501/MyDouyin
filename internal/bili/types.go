@@ -513,6 +513,9 @@ type CommentPage struct {
 	// NoPictures is that this account may not post pictures here: the
 	// site's comment box greys its button, or has none.
 	NoPictures bool
+	// PostBarred is the site's word on why this account may not comment
+	// here, such as a thread only for those who paid; "" when it may.
+	PostBarred string
 }
 
 // HotWord is one trending search query from /x/web-interface/wbi/search/square.
@@ -856,9 +859,9 @@ type CollectionService interface {
 // user's complete following list (关注博主). It stays optional so existing
 // Service stubs keep compiling.
 type FollowingService interface {
-	// Followings reads one page (1-based page, at most 50 per page) of the
+	// FollowingList reads one page (1-based page, at most 50 per page) of the
 	// signed-in user's follows; order is "desc" (newest first) or "asc".
-	Followings(ctx context.Context, page, ps int, order string) (FollowingPage, error)
+	FollowingList(ctx context.Context, page, ps int, order string) (FollowingPage, error)
 }
 
 // SpaceCollectionService lists what an uploader groups their videos in: 合集,
@@ -985,6 +988,7 @@ type Service interface {
 	CleanInvalidFavResources(ctx context.Context, folderID int64) error
 	FollowAuthor(ctx context.Context, mid int64, follow bool) error
 	SetAuthorBlocked(ctx context.Context, mid int64, blocked bool) error
+	BlockedAuthors(ctx context.Context) ([]Author, error)
 	PostComment(ctx context.Context, aid, rootRPID, parentRPID int64, message string) (Comment, error)
 	LikeComment(ctx context.Context, aid, rpid int64, like bool) error
 	EmotePanel(ctx context.Context) ([]EmotePackage, error)
@@ -994,6 +998,7 @@ type Service interface {
 	// Phase 3: Dynamic, Library, UP Space, Multi-Search, Live, and PGC
 	DynamicVideos(ctx context.Context, q DynamicQuery) (DynamicPage, error)
 	DynamicUps(ctx context.Context) ([]DynamicUp, error)
+	Followings(ctx context.Context, mid int64, page int) (ups []SearchUser, hasMore bool, err error)
 	History(ctx context.Context, cursor HistoryCursor) (HistoryPage, error)
 	FavResources(ctx context.Context, folderID int64, page int) ([]Video, bool, error)
 	WatchLater(ctx context.Context) ([]Video, error)

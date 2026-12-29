@@ -15,12 +15,12 @@ final class CreatorProfileNavigationTests: XCTestCase {
         let browseVC = try XCTUnwrap(nav.topViewController as? BrowseViewController)
         let shortFeedVC = try XCTUnwrap(browseVC.children.compactMap { $0 as? ShortFeedViewController }.first)
         let feedCollectionView = try XCTUnwrap(firstCollectionView(in: shortFeedVC.view))
-        let searchButton = try XCTUnwrap(visibleControl(labeled: "搜索", in: browseVC.view))
+        let channelBar = browseVC.immersiveChannelBar
 
         let baselineSafeTop = browseVC.view.safeAreaInsets.top
         let baselineFeedFrame = shortFeedVC.view.convert(shortFeedVC.view.bounds, to: window)
         let baselineOffset = feedCollectionView.contentOffset
-        let baselineSearchTop = searchButton.convert(searchButton.bounds, to: window).minY
+        let baselineBarTop = channelBar.convert(channelBar.bounds, to: window).minY
 
         XCTAssertTrue(nav.isNavigationBarHidden)
 
@@ -40,17 +40,17 @@ final class CreatorProfileNavigationTests: XCTestCase {
         XCTAssertEqual(shortFeedVC.view.convert(shortFeedVC.view.bounds, to: window).minY, baselineFeedFrame.minY, accuracy: 0.5)
         XCTAssertEqual(shortFeedVC.view.convert(shortFeedVC.view.bounds, to: window).height, baselineFeedFrame.height, accuracy: 0.5)
         XCTAssertEqual(feedCollectionView.contentOffset.y, baselineOffset.y, accuracy: 0.5)
-        XCTAssertEqual(searchButton.convert(searchButton.bounds, to: window).minY, baselineSearchTop, accuracy: 0.5)
+        XCTAssertEqual(channelBar.convert(channelBar.bounds, to: window).minY, baselineBarTop, accuracy: 0.5)
     }
 
     func testNonDouyinCreatorProfileShowsNavBarAndRestoresBrowseOnReturn() throws {
         let (shell, router, window) = makeShell(mode: .bili)
         let nav = shell.activeNavigationController
         let browseVC = try XCTUnwrap(nav.topViewController as? BrowseViewController)
-        let searchButton = try XCTUnwrap(visibleControl(labeled: "搜索", in: browseVC.view))
+        let channelBar = browseVC.browseChannelBar
 
         let baselineSafeTop = browseVC.view.safeAreaInsets.top
-        let baselineSearchTop = searchButton.convert(searchButton.bounds, to: window).minY
+        let baselineBarTop = channelBar.convert(channelBar.bounds, to: window).minY
         XCTAssertTrue(nav.isNavigationBarHidden)
 
         router.openCreator(authorId: "up-42", name: "B站UP主", source: .bili, from: browseVC)
@@ -65,17 +65,17 @@ final class CreatorProfileNavigationTests: XCTestCase {
         XCTAssertTrue(nav.topViewController === browseVC)
         XCTAssertTrue(nav.isNavigationBarHidden)
         XCTAssertEqual(browseVC.view.safeAreaInsets.top, baselineSafeTop, accuracy: 0.5)
-        XCTAssertEqual(searchButton.convert(searchButton.bounds, to: window).minY, baselineSearchTop, accuracy: 0.5)
+        XCTAssertEqual(channelBar.convert(channelBar.bounds, to: window).minY, baselineBarTop, accuracy: 0.5)
     }
 
-    func testDouyinCreatorProfileFromSearchRestoresSearchNavBarOnReturn() throws {
+    func testDouyinCreatorProfileFromSearchKeepsCompactHiddenNavBarOnReturn() throws {
         let (shell, router, _) = makeShell(mode: .douyin)
         shell.selectTab(.search)
         settle(shell)
 
         let nav = shell.activeNavigationController
         let searchVC = try XCTUnwrap(nav.topViewController as? SearchViewController)
-        XCTAssertFalse(nav.isNavigationBarHidden, "Search shows the system navigation bar")
+        XCTAssertTrue(nav.isNavigationBarHidden, "Search hides the redundant top system navigation bar (#1341)")
 
         router.openCreator(authorId: "creator-search", name: "搜索创作者", source: .douyin, from: searchVC)
         settle(shell)
@@ -88,7 +88,26 @@ final class CreatorProfileNavigationTests: XCTestCase {
         settle(shell)
 
         XCTAssertTrue(nav.topViewController === searchVC)
-        XCTAssertFalse(nav.isNavigationBarHidden, "returning to Search must restore the system navigation bar")
+        XCTAssertTrue(nav.isNavigationBarHidden, "returning to Search keeps its compact hidden navigation bar")
+
+        // Verify a bar-showing root (Library) still restores its system navigation bar on return.
+        shell.selectTab(.library)
+        settle(shell)
+        let libraryNav = shell.activeNavigationController
+        let libraryVC = try XCTUnwrap(libraryNav.topViewController)
+        XCTAssertFalse(libraryNav.isNavigationBarHidden, "Library shows the system navigation bar")
+
+        router.openCreator(authorId: "creator-library", name: "片库创作者", source: .douyin, from: libraryVC)
+        settle(shell)
+        let libraryCreator = try XCTUnwrap(libraryNav.topViewController as? CreatorProfileViewController)
+        XCTAssertTrue(libraryNav.isNavigationBarHidden)
+
+        let libBack = try XCTUnwrap(visibleControl(labeled: "返回", in: libraryCreator.view))
+        libBack.sendActions(for: .touchUpInside)
+        settle(shell)
+
+        XCTAssertTrue(libraryNav.topViewController === libraryVC)
+        XCTAssertFalse(libraryNav.isNavigationBarHidden, "returning to Library must restore the system navigation bar")
     }
 
     func testDeepStackFromDouyinRecommendThroughCreatorAndDetailStaysAligned() throws {
@@ -273,6 +292,26 @@ final class DouyinFeedLayoutAndSwitcher1269Tests: XCTestCase {
         XCTAssertTrue(nav.topViewController is CreatorProfileViewController, "right-side left swipe must push creator profile")
     }
 
+    /// 大家都在搜 over the comments closes them and searches its word on 抖音 (#1683).
+    func testTheSuggestedWordOverTheCommentsIsSearched() throws {
+        let (shell, _, _) = makeCompactShell(mode: .douyin)
+        let browseVC = try XCTUnwrap(shell.activeNavigationController.topViewController as? BrowseViewController)
+        let feed = try XCTUnwrap(browseVC.children.compactMap { $0 as? ShortFeedViewController }.first)
+        let comment = try XCTUnwrap(feed.view.shown(UIButton.self).first { button in
+            button.allTargets.contains { button.actions(forTarget: $0, forControlEvent: .touchUpInside)?.contains("didTapComment") == true }
+        })
+        comment.sendActions(for: .touchUpInside)
+        settle(shell)
+        let sheet = try XCTUnwrap(feed.presentedViewController as? CommentsSheetController)
+        try XCTUnwrap(sheet.view.shown(UIButton.self).first {
+            $0.attributedTitle(for: .normal)?.string.hasPrefix("大家都在搜：贵阳漂流攻略") == true
+        }).sendActions(for: .touchUpInside)
+        settle(shell)
+        XCTAssertNil(shell.presentedViewController)
+        let search = try XCTUnwrap(shell.activeNavigationController.topViewController as? SearchViewController)
+        XCTAssertEqual(search.view.shown(UITextField.self).first?.text, "贵阳漂流攻略")
+    }
+
     func testHorizontalSwipeZoneClassifierCoversAllRegions() {
         let width: CGFloat = 393
         XCTAssertEqual(
@@ -297,18 +336,22 @@ final class DouyinFeedLayoutAndSwitcher1269Tests: XCTestCase {
         )
     }
 
-    func testReselectingDiscoverTabAtRootOnPhonePresentsModeDeck() throws {
+    /// #1755: 发现 tapped while it shows goes back to the first video and reloads, and leaves the switcher to a hold.
+    func testReselectingDiscoverTabAtRootOnPhoneRefreshesFromTheTop() throws {
         let (shell, _, _) = makeCompactShell(mode: .douyin)
-        XCTAssertNil(shell.presentedViewController)
+        let browseVC = try XCTUnwrap(shell.activeNavigationController.topViewController as? BrowseViewController)
+        let feed = try XCTUnwrap(browseVC.children.compactMap { $0 as? ShortFeedViewController }.first)
+        feed.scrollToPage(2, animated: false)
+        settle(shell)
+        let loads = browseVC.feedResetLoadCount
 
-        // Tapping the already-selected first bottom tab "发现" at root opens ModeDeckSheetController.
         shell.selectTab(.discover)
         settle(shell)
 
-        XCTAssertTrue(
-            shell.presentedViewController is ModeDeckSheetController,
-            "re-tapping the first bottom tab at root Discover on iPhone should present ModeDeckSheetController"
-        )
+        XCTAssertNil(shell.presentedViewController)
+        XCTAssertEqual(browseVC.feedResetLoadCount, loads + 1)
+        let refreshed = try XCTUnwrap(browseVC.children.compactMap { $0 as? ShortFeedViewController }.first)
+        XCTAssertEqual(refreshed.currentPageIndex, 0)
     }
 
     private func makeCompactShell(mode: ModeID) -> (MainShellController, AppRouter, UIWindow) {

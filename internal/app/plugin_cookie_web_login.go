@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/url"
 	"os"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -21,7 +22,6 @@ import (
 const (
 	pluginCookieWebPollInterval       = 1200 * time.Millisecond
 	pluginCookieWebMaxAutoAuthRetries = 3
-	pluginClipboardSenseDelay         = 1200 * time.Millisecond
 	pluginMaxCookieFileBytes          = 2 << 20 // 2 MiB
 )
 
@@ -80,11 +80,9 @@ type pluginCookieWebLogin struct {
 	scanNow     chan struct{}
 	wakeNow     chan struct{}
 
-	clipCheckedAt time.Time
-	clipRaw       string
-	clipCookie    string
-	clipSummary   string
-	clipDetected  bool
+	clipCookie   string
+	clipSummary  string
+	clipDetected bool
 }
 
 // pluginSupportsCookieWebLogin reports whether m is a cookie_auth plugin that
@@ -118,14 +116,27 @@ func (a *app) pluginDefaultCookieAuthTab() pluginCookieAuthTab {
 // Chrome UA override), Firefox ESR on Windows WebView2 (ytVerifyPageOptions),
 // and no injected preload scripts so Google/Apple OAuth run in a pristine
 // browser context.
-func pluginCookieWebPageOptions(opts mygo.PageOptions, goos string) mygo.PageOptions {
+// A plugin's own userAgent (manifest network.userAgent) replaces both.
+func pluginCookieWebPageOptions(opts mygo.PageOptions, goos, userAgent string) mygo.PageOptions {
 	opts.UserAgent = ""
 	opts.PreloadScript = ""
 	opts.PreloadAllFrames = false
+	if userAgent != "" {
+		return pluginUserAgentPageOptions(opts, userAgent)
+	}
 	if goos == "darwin" {
 		opts.UserAgentSuffix = safariUA
 	}
 	return ytVerifyPageOptions(opts, goos)
+}
+
+// pluginUserAgentPageOptions gives a plugin's login page exactly the user agent
+// of the plugin's requests, when its manifest sets one (network.userAgent).
+func pluginUserAgentPageOptions(opts mygo.PageOptions, userAgent string) mygo.PageOptions {
+	if userAgent != "" {
+		opts.UserAgent, opts.UserAgentSuffix = userAgent, ""
+	}
+	return opts
 }
 
 func (p *pluginApp) closeCookieWebLogin() {
@@ -163,8 +174,6 @@ func (a *app) pluginOpenCookieWebAuth(p *pluginApp) {
 	p.authOpen = true
 	p.authErr = ""
 	p.cookieWeb.relogin = false
-	p.cookieWeb.clipCheckedAt = time.Time{}
-	p.cookieWeb.clipRaw = ""
 	p.cookieWeb.clipCookie = ""
 	p.cookieWeb.clipSummary = ""
 	p.cookieWeb.clipDetected = false
@@ -197,7 +206,6 @@ func (a *app) pluginSwitchCookieAuthTab(p *pluginApp, tab pluginCookieAuthTab) {
 		return
 	}
 	p.closeCookieWebLogin()
-	p.cookieWeb.clipCheckedAt = time.Time{}
 }
 
 func pluginHostMatchesAllowed(host string, allowed []string) bool {
@@ -391,8 +399,8 @@ func (a *app) pluginClearCookieWebSessions(p *pluginApp) {
 		return
 	}
 	sessions := []*mygo.Session{mygo.NewSession("plugin-cookie-login-" + p.id)}
-	if a.overseas.session != nil {
-		sessions = append(sessions, a.overseas.session)
+	if a.hostApp().overseas.session != nil {
+		sessions = append(sessions, a.hostApp().overseas.session)
 	}
 	for _, s := range sessions {
 		for _, dom := range domains {
@@ -539,6 +547,7 @@ func (a *app) pluginCompleteCookieWebSignIn(p *pluginApp, info plugin.AuthInfo) 
 	p.closeCookieWebLogin()
 	p.cookieWeb.relogin = false
 	p.cookieWeb.initialized = false
+	p.authTurned()
 	p.authInfo = info
 	p.authChecked = true
 	p.authOpen = false
@@ -567,13 +576,25 @@ func (a *app) pluginOpenCookieWebLogin(p *pluginApp) {
 		return
 	}
 
+	// The first proxied page copies cookies and can run a nested event loop.
+	st.status = "正在准备网页登录…"
+	gen := st.gen
+	a.post(func() {
+		if !a.quitting && a.pluginAlive(p) && p.authOpen && st.gen == gen && st.tab == pluginCookieTabWeb {
+			a.pluginCreateCookieWebLogin(p, gen)
+		}
+	})
+}
+
+func (a *app) pluginCreateCookieWebLogin(p *pluginApp, gen int) {
+	st := &p.cookieWeb
 	loginURL := strings.TrimSpace(p.manifest.Network.LoginURL)
 	domains := pluginCookieWebDomains(p.manifest)
 
 	var pageOpts mygo.PageOptions
 	var webSess *mygo.Session
-	if a.overseas.upstream != nil && !p.manifest.DefaultDirect(a.proxyURL) {
-		if opts, oerr := a.overseas.pageOptions(); oerr == nil && opts.Session != nil {
+	if a.hostApp().overseas.upstream != nil && !p.manifest.DefaultDirect(a.proxyURL) {
+		if opts, oerr := a.hostApp().overseas.pageOptions(); oerr == nil && opts.Session != nil {
 			pageOpts = opts
 			webSess = opts.Session
 		}
@@ -582,16 +603,22 @@ func (a *app) pluginOpenCookieWebLogin(p *pluginApp) {
 		webSess = mygo.NewSession("plugin-cookie-login-" + p.id)
 		pageOpts.Session = webSess
 	}
-	pageOpts = pluginCookieWebPageOptions(pageOpts, runtime.GOOS)
+	pageOpts = pluginCookieWebPageOptions(pageOpts, runtime.GOOS, p.manifest.Network.UserAgent)
 	bgColor := onOff(pal.dark, "#16181c", "#ffffff")
 
 	// Create at about:blank first so WebKit attaches webSess's WKWebsiteDataStore
 	// before any cookie clearing or snapshotting runs.
-	v, err := a.win.NewWebView(mygo.WebViewOptions{
+	v, err := newWebView(a.win, mygo.WebViewOptions{
 		URL:             "about:blank",
 		Page:            pageOpts,
 		BackgroundColor: bgColor,
 	})
+	if a.quitting || !p.authOpen || st.gen != gen || !a.pluginAlive(p) {
+		if v != nil {
+			v.Destroy()
+		}
+		return
+	}
 	if err != nil {
 		st.status = "打开内置网页登录失败，请切换至「导入凭证」"
 		st.errText = err.Error()
@@ -613,7 +640,6 @@ func (a *app) pluginOpenCookieWebLogin(p *pluginApp) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	st.cancel = cancel
-	gen := st.gen
 	live := func() bool {
 		return ctx.Err() == nil && a.pluginAlive(p) && p.cookieWeb.gen == gen && p.authOpen && p.cookieWeb.tab == pluginCookieTabWeb
 	}
@@ -841,7 +867,6 @@ func (a *app) pluginCookieWebDialog(c *ui.Context, p *pluginApp) {
 		p.cookieWeb.tab = a.pluginDefaultCookieAuthTab()
 		p.cookieWeb.relogin = false
 		p.cookieWeb.initialized = true
-		p.cookieWeb.clipCheckedAt = time.Time{}
 	}
 
 	prefix := "pl-" + p.id
@@ -875,7 +900,7 @@ func (a *app) pluginCookieWebDialog(c *ui.Context, p *pluginApp) {
 		ui.Themed(c, &dlgTheme).FillWidth().Grow(onOff(isWeb, float32(1), 0)).MinHeight(0).Background(ui.Transparent).Children(func() {
 			ui.Column(c).FillWidth().Grow(onOff(isWeb, float32(1), 0)).MinHeight(0).Gap(12).Children(func() {
 				ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, tl(title)).FontSize(16).FontWeight(700).TextColor(pal.strong).Grow(1)
+					ui.Text(c, tl(title)).FontSize(16).FontWeight(boldWeight(700)).TextColor(pal.strong).Grow(1)
 					if !signedCard {
 						segmented(c, prefix+"-cookie-auth-tab", "登录方式",
 							pluginCookieAuthTabLabel(p.cookieWeb.tab),
@@ -894,7 +919,7 @@ func (a *app) pluginCookieWebDialog(c *ui.Context, p *pluginApp) {
 						Background(pal.hover).Border(1, pal.hairline).AlignItems(ui.Center).Children(func() {
 						name := pluginFirstNonEmpty(p.authInfo.Nickname, p.authInfo.UserID, p.displayLabel())
 						ui.Text(c, tl("已登录")).FontSize(12.5).TextColor(pal.muted)
-						rawText(c, name).FontSize(16).FontWeight(700).TextColor(pal.strong).SingleLine()
+						rawText(c, name).FontSize(16).FontWeight(boldWeight(700)).TextColor(pal.strong).SingleLine()
 						if uid := strings.TrimSpace(p.authInfo.UserID); uid != "" && uid != strings.TrimSpace(p.authInfo.Nickname) {
 							rawText(c, uid).FontSize(12).TextColor(pal.muted).SingleLine()
 						}
@@ -902,7 +927,6 @@ func (a *app) pluginCookieWebDialog(c *ui.Context, p *pluginApp) {
 							if ui.Button(c.Key(prefix+"-cookie-relogin"), tl("重新登录")).Clicked() {
 								p.cookieWeb.relogin = true
 								p.authErr = ""
-								p.cookieWeb.clipCheckedAt = time.Time{}
 								p.closeCookieWebLogin()
 								p.cookieWeb.tab = a.pluginDefaultCookieAuthTab()
 							}
@@ -1022,12 +1046,375 @@ func parseCookieHeaderPairs(cookieHeader string) map[string]string {
 	return out
 }
 
+var (
+	curlCookieFlagStartRe = regexp.MustCompile(`(?i)(?:^|[\s])(-b|--cookie|-H|--header)(?:=|\s+)`)
+	psSystemNetCookieRe   = regexp.MustCompile(`(?i)New-Object\s+System\.Net\.Cookie\s*\(\s*`)
+	psHeaderCookieKeyRe   = regexp.MustCompile(`(?i)(?:["']cookie["']|\bcookie)\s*=\s*`)
+)
+
+// unescapeWindowsCmdCurl flattens ^ line continuations and restores Windows
+// cmd caret escapes (^", ^%, ^!, ^&, ^;, ^=, ^|, ^<, ^>, ^(, ^), ^^) in a
+// single left-to-right pass while keeping ^\^" / \^" as \" so the quote
+// scanner recognizes escaped interior quotes instead of truncating early.
+func unescapeWindowsCmdCurl(raw string) string {
+	var b strings.Builder
+	b.Grow(len(raw))
+	for i := 0; i < len(raw); i++ {
+		if raw[i] == '^' {
+			// Line continuation: ^ [spaces/tabs] (\r\n | \n)
+			j := i + 1
+			for j < len(raw) && (raw[j] == ' ' || raw[j] == '\t') {
+				j++
+			}
+			if j < len(raw) && raw[j] == '\r' && j+1 < len(raw) && raw[j+1] == '\n' {
+				b.WriteByte(' ')
+				i = j + 1
+				continue
+			}
+			if j < len(raw) && raw[j] == '\n' {
+				b.WriteByte(' ')
+				i = j
+				continue
+			}
+			if i+3 < len(raw) && raw[i+1] == '\\' && raw[i+2] == '^' && raw[i+3] == '"' {
+				b.WriteString(`\"`)
+				i += 3
+				continue
+			}
+			if i+1 < len(raw) {
+				switch raw[i+1] {
+				case '"', '%', '!', '&', ';', '=', '|', '<', '>', '(', ')', '^':
+					b.WriteByte(raw[i+1])
+					i++
+					continue
+				}
+			}
+		}
+		b.WriteByte(raw[i])
+	}
+	return b.String()
+}
+
+// readShellArg reads one shell argument starting at start, handling POSIX
+// single quotes ('...'), ANSI-C quotes ($'...'), double quotes ("..." with
+// backslash escapes), concatenated adjacent segments ('foo'\''bar'), and
+// unquoted tokens.
+func readShellArg(s string, start int) (val string, next int) {
+	i := start
+	for i < len(s) && (s[i] == ' ' || s[i] == '\t') {
+		i++
+	}
+	if i >= len(s) {
+		return "", i
+	}
+	var b strings.Builder
+	matched := false
+	for i < len(s) && s[i] != ' ' && s[i] != '\t' && s[i] != '\r' && s[i] != '\n' {
+		if s[i] == '$' && i+1 < len(s) && s[i+1] == '\'' {
+			matched = true
+			i += 2
+			for i < len(s) {
+				ch := s[i]
+				i++
+				if ch == '\\' && i < len(s) {
+					esc := s[i]
+					i++
+					switch esc {
+					case 'n':
+						b.WriteByte('\n')
+					case 'r':
+						b.WriteByte('\r')
+					case 't':
+						b.WriteByte('\t')
+					default:
+						b.WriteByte(esc)
+					}
+					continue
+				}
+				if ch == '\'' {
+					break
+				}
+				b.WriteByte(ch)
+			}
+			continue
+		}
+		if s[i] == '\'' {
+			matched = true
+			i++
+			for i < len(s) && s[i] != '\'' {
+				b.WriteByte(s[i])
+				i++
+			}
+			if i < len(s) && s[i] == '\'' {
+				i++
+			}
+			continue
+		}
+		if s[i] == '"' {
+			matched = true
+			i++
+			for i < len(s) {
+				ch := s[i]
+				i++
+				if ch == '\\' && i < len(s) {
+					esc := s[i]
+					i++
+					if esc == '"' || esc == '\\' || esc == '$' || esc == '`' {
+						b.WriteByte(esc)
+					} else {
+						b.WriteByte('\\')
+						b.WriteByte(esc)
+					}
+					continue
+				}
+				if ch == '"' {
+					break
+				}
+				b.WriteByte(ch)
+			}
+			continue
+		}
+		if s[i] == '\\' && i+1 < len(s) {
+			matched = true
+			b.WriteByte(s[i+1])
+			i += 2
+			continue
+		}
+		if matched {
+			break
+		}
+		for i < len(s) && s[i] != ' ' && s[i] != '\t' && s[i] != '\r' && s[i] != '\n' && s[i] != '\'' && s[i] != '"' && s[i] != '\\' {
+			b.WriteByte(s[i])
+			i++
+		}
+		matched = true
+	}
+	return b.String(), i
+}
+
+// extractCurlCookie parses bash and Windows cmd Copy as cURL commands,
+// including ^-escaped cmd syntax, $'...' ANSI-C strings, escaped interior
+// quotes, and both -b/--cookie and -H/--header "cookie: ..." flags.
+func extractCurlCookie(raw string) string {
+	low := strings.ToLower(strings.TrimSpace(raw))
+	isCmd := strings.Contains(raw, `^"`) ||
+		strings.Contains(raw, "^\r\n") ||
+		strings.Contains(raw, "^\n") ||
+		strings.HasPrefix(low, "curl.exe ")
+	flat := raw
+	if isCmd {
+		flat = unescapeWindowsCmdCurl(flat)
+	}
+	flat = strings.ReplaceAll(flat, "\\\r\n", " ")
+	flat = strings.ReplaceAll(flat, "\\\n", " ")
+
+	var parts []string
+	pos := 0
+	for pos < len(flat) {
+		loc := curlCookieFlagStartRe.FindStringSubmatchIndex(flat[pos:])
+		if loc == nil {
+			break
+		}
+		flag := strings.ToLower(flat[pos+loc[2] : pos+loc[3]])
+		argStart := pos + loc[1]
+		arg, next := readShellArg(flat, argStart)
+		if next <= pos {
+			pos = argStart
+		} else {
+			pos = next
+		}
+		v := strings.TrimSpace(arg)
+		if v == "" {
+			continue
+		}
+		if flag == "-b" || flag == "--cookie" {
+			parts = append(parts, v)
+		} else if len(v) >= len("cookie:") && strings.EqualFold(v[:len("cookie:")], "cookie:") {
+			if cv := strings.TrimSpace(v[len("cookie:"):]); cv != "" {
+				parts = append(parts, cv)
+			}
+		}
+	}
+	if len(parts) > 0 {
+		return strings.Join(parts, "; ")
+	}
+	for _, line := range strings.Split(flat, "\n") {
+		l := strings.TrimSpace(strings.TrimRight(line, "\r"))
+		if idx := strings.Index(strings.ToLower(l), "cookie:"); idx >= 0 {
+			val := strings.TrimSpace(l[idx+len("cookie:"):])
+			val = strings.TrimRight(val, `\"'^ `)
+			val = strings.TrimLeft(val, `"' `)
+			if val != "" {
+				return val
+			}
+		}
+	}
+	return ""
+}
+
+func readPowerShellQuoted(s string, start int) (val string, next int, ok bool) {
+	i := start
+	for i < len(s) && (s[i] == ' ' || s[i] == '\t') {
+		i++
+	}
+	if i >= len(s) || (s[i] != '"' && s[i] != '\'') {
+		return "", start, false
+	}
+	quote := s[i]
+	i++
+	var b strings.Builder
+	for i < len(s) {
+		ch := s[i]
+		i++
+		if quote == '"' && ch == '`' && i < len(s) {
+			b.WriteByte(s[i])
+			i++
+			continue
+		}
+		if quote == '\'' && ch == '\'' && i < len(s) && s[i] == '\'' {
+			b.WriteByte('\'')
+			i++
+			continue
+		}
+		if ch == quote {
+			return strings.TrimSpace(b.String()), i, true
+		}
+		b.WriteByte(ch)
+	}
+	return "", start, false
+}
+
+// extractPowerShellCookie parses Chrome/Edge Windows "Copy as PowerShell"
+// scripts, reading either System.Net.Cookie(...) additions or a "cookie"="..."
+// header inside -Headers @{ ... }.
+func extractPowerShellCookie(s string) string {
+	var items []pluginCookieJSONItem
+	pos := 0
+	for pos < len(s) {
+		loc := psSystemNetCookieRe.FindStringIndex(s[pos:])
+		if loc == nil {
+			break
+		}
+		i := pos + loc[1]
+		name, next, ok := readPowerShellQuoted(s, i)
+		if !ok {
+			pos = i
+			continue
+		}
+		j := next
+		for j < len(s) && (s[j] == ' ' || s[j] == '\t') {
+			j++
+		}
+		if j >= len(s) || s[j] != ',' {
+			pos = next
+			continue
+		}
+		val, next2, ok2 := readPowerShellQuoted(s, j+1)
+		if !ok2 {
+			pos = j + 1
+			continue
+		}
+		pos = next2
+		if isValidCookieToken(name) && val != "" {
+			items = append(items, pluginCookieJSONItem{Name: name, Value: val})
+		}
+	}
+	if len(items) > 0 {
+		return joinOrderedCookiePairs(items)
+	}
+	if loc := psHeaderCookieKeyRe.FindStringIndex(s); loc != nil {
+		if val, _, ok := readPowerShellQuoted(s, loc[1]); ok && val != "" {
+			return val
+		}
+	}
+	return ""
+}
+
+// extractMultilineHeaderCookie finds a Cookie header inside a pasted multi-line
+// HTTP request header block (either "cookie: k=v; ..." or Chrome DevTools
+// two-line copy "cookie\nk=v; ...").
+func extractMultilineHeaderCookie(s string) string {
+	lines := strings.Split(s, "\n")
+	for i := 0; i < len(lines); i++ {
+		line := strings.TrimSpace(strings.TrimRight(lines[i], "\r"))
+		if len(line) >= len("cookie:") && strings.EqualFold(line[:len("cookie:")], "cookie:") {
+			rest := strings.TrimSpace(line[len("cookie:"):])
+			if rest != "" {
+				return rest
+			}
+			if i+1 < len(lines) {
+				next := strings.TrimSpace(strings.TrimRight(lines[i+1], "\r"))
+				if strings.Contains(next, "=") {
+					return next
+				}
+			}
+		}
+		if strings.EqualFold(line, "cookie") && i+1 < len(lines) {
+			next := strings.TrimSpace(strings.TrimRight(lines[i+1], "\r"))
+			if strings.Contains(next, "=") {
+				return next
+			}
+		}
+	}
+	return ""
+}
+
+// parseDevToolsCookiesTSV parses rows copied directly from Chrome/Edge
+// DevTools Application -> Cookies (Name\tValue\tDomain\tPath...).
+func parseDevToolsCookiesTSV(s string) (string, bool) {
+	if !strings.Contains(s, "\t") {
+		return "", false
+	}
+	var items []pluginCookieJSONItem
+	for _, rawLine := range strings.Split(s, "\n") {
+		line := strings.TrimSpace(strings.TrimRight(rawLine, "\r"))
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		fields := strings.Split(line, "\t")
+		if len(fields) < 2 {
+			continue
+		}
+		// Netscape cookies.txt has TRUE/FALSE flags in columns 1 and 3.
+		if len(fields) >= 7 &&
+			(strings.EqualFold(strings.TrimSpace(fields[1]), "true") || strings.EqualFold(strings.TrimSpace(fields[1]), "false")) &&
+			(strings.EqualFold(strings.TrimSpace(fields[3]), "true") || strings.EqualFold(strings.TrimSpace(fields[3]), "false")) &&
+			strings.HasPrefix(strings.TrimSpace(fields[2]), "/") {
+			return "", false
+		}
+		name := strings.TrimSpace(fields[0])
+		val := strings.TrimSpace(fields[1])
+		if !isValidCookieToken(name) || val == "" {
+			continue
+		}
+		if strings.EqualFold(name, "name") && strings.EqualFold(val, "value") {
+			continue
+		}
+		if len(fields) >= 4 {
+			dom := strings.TrimSpace(fields[2])
+			path := strings.TrimSpace(fields[3])
+			if !strings.HasPrefix(path, "/") || (!strings.Contains(dom, ".") && !strings.EqualFold(dom, "localhost")) {
+				continue
+			}
+		} else if len(fields) != 2 || strings.HasPrefix(strings.ToLower(val), "http://") || strings.HasPrefix(strings.ToLower(val), "https://") {
+			continue
+		}
+		items = append(items, pluginCookieJSONItem{Name: name, Value: val})
+	}
+	if len(items) == 0 {
+		return "", false
+	}
+	return joinOrderedCookiePairs(items), true
+}
+
 func isStructuredCookieExport(raw string) bool {
 	s := strings.TrimSpace(raw)
 	low := strings.ToLower(s)
 	if strings.HasPrefix(low, "curl ") || strings.HasPrefix(low, "curl.exe ") ||
 		strings.HasPrefix(low, "fetch(") || strings.HasPrefix(low, "await fetch(") ||
 		strings.HasPrefix(low, "cookie:") ||
+		strings.Contains(low, "invoke-webrequest") ||
+		strings.Contains(low, "system.net.cookie") ||
 		strings.HasPrefix(s, "[") || strings.HasPrefix(s, "{") {
 		return true
 	}
@@ -1036,7 +1423,10 @@ func isStructuredCookieExport(raw string) bool {
 	}
 	for _, line := range strings.Split(s, "\n") {
 		line = strings.TrimSpace(strings.TrimRight(line, "\r"))
-		if strings.Count(line, "\t") >= 6 {
+		if strings.Count(line, "\t") >= 3 {
+			return true
+		}
+		if len(line) >= len("cookie:") && strings.EqualFold(line[:len("cookie:")], "cookie:") {
 			return true
 		}
 	}
@@ -1074,31 +1464,22 @@ func pluginDetectClipboardCookie(m plugin.Manifest, raw string) (cookieStr, summ
 		}
 		return "", "", false
 	}
+	if strings.EqualFold(strings.TrimSpace(m.ID), "xhs") {
+		if pairs["web_session"] == "" {
+			return "", "", false
+		}
+		return cookieStr, fmt.Sprintf("已识别 %d 项 Cookie", len(pairs)), true
+	}
+	if strings.EqualFold(strings.TrimSpace(m.ID), "reddit") {
+		if pairs["reddit_session"] != "" || pairs["token_v2"] != "" {
+			return cookieStr, fmt.Sprintf("已识别 %d 项 Cookie", len(pairs)), true
+		}
+		return "", "", false
+	}
 	if !structured && len(pairs) < 2 {
 		return "", "", false
 	}
 	return cookieStr, fmt.Sprintf("已识别 %d 项 Cookie", len(pairs)), true
-}
-
-func (a *app) pluginPollClipboardSense(p *pluginApp) {
-	if p == nil {
-		return
-	}
-	st := &p.cookieWeb
-	now := time.Now()
-	if !st.clipCheckedAt.IsZero() && now.Sub(st.clipCheckedAt) < pluginClipboardSenseDelay {
-		return
-	}
-	st.clipCheckedAt = now
-	raw := pluginAuthClipboardReadFn()
-	if raw == st.clipRaw {
-		return
-	}
-	st.clipRaw = raw
-	cs, sum, ok := pluginDetectClipboardCookie(p.manifest, raw)
-	st.clipCookie = cs
-	st.clipSummary = sum
-	st.clipDetected = ok
 }
 
 func pluginReadCookieFileBounded(path string, maxBytes int64) ([]byte, error) {

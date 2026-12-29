@@ -23,6 +23,7 @@ import (
 	"douyin/internal/hub"
 	"douyin/internal/netproxy"
 	"douyin/internal/plugin"
+	"douyin/internal/securestore"
 	"douyin/internal/tvbox"
 	"douyin/internal/yt"
 )
@@ -65,6 +66,8 @@ var exportFilesByPart = map[string][]string{
 		"Douyin/ximalaya-session.json",
 		"Douyin/huya-cookies.json",
 		"Douyin/douyu-cookies.json",
+		"Douyin/twitch-cookies.json",
+		"Douyin/soop-cookies.json",
 		"Douyin/cookies.json",
 		"Douyin/" + dy.LoginsFile,
 		"Douyin/fanqie/fanqie-session.json",
@@ -535,7 +538,7 @@ func (s *Server) exportCompanionFiles(_ context.Context, parts []string) (compan
 		if part == companion.PartSessions && !s.accounts.IsSessionExportable(rel) {
 			return
 		}
-		raw, err := os.ReadFile(filepath.Join(s.dataDir, filepath.FromSlash(rel)))
+		raw, err := securestore.ReadFile(filepath.Join(s.dataDir, filepath.FromSlash(rel)))
 		if err != nil || len(raw) == 0 {
 			return
 		}
@@ -582,28 +585,9 @@ func (s *Server) exportCompanionFiles(_ context.Context, parts []string) (compan
 			if s.plugins == nil {
 				continue
 			}
-			if bundles, err := s.plugins.ExportExternal(); err == nil {
-				for _, b := range bundles {
-					id := strings.TrimSpace(b.ID)
-					if id == "" || len(b.ManifestJSON) == 0 {
-						continue
-					}
-					mrel := "Douyin/plugins/" + id + "/manifest.json"
-					if _, dup := seen[mrel]; !dup {
-						seen[mrel] = struct{}{}
-						out.Files = append(out.Files, companion.File{Path: mrel, Data: b.ManifestJSON})
-					}
-					for name, content := range b.Files {
-						clean := filepath.ToSlash(filepath.Clean(name))
-						if strings.HasPrefix(clean, "..") || strings.HasPrefix(clean, "/") || len(content) == 0 {
-							continue
-						}
-						frel := "Douyin/plugins/" + id + "/" + clean
-						if _, dup := seen[frel]; !dup {
-							seen[frel] = struct{}{}
-							out.Files = append(out.Files, companion.File{Path: frel, Data: content})
-						}
-					}
+			if packages, err := s.plugins.SyncFiles(); err == nil {
+				for rel, raw := range packages {
+					out.Files = append(out.Files, companion.File{Path: rel, Data: raw})
 				}
 			}
 		}

@@ -13,6 +13,7 @@ import (
 // with any combination of Ctrl/Alt/Shift/Super), trigger in-app actions, and
 // can be picked directly in 设置 without a physical F13–F24 key.
 func TestShortcutsF13ToF24AndManualPicker1210(t *testing.T) {
+	t.Parallel()
 	for k := ui.KeyF13; k <= ui.KeyF24; k++ {
 		want := fmt.Sprintf("F%d", k-ui.KeyF1+1)
 		got, ok := parseCombos("Ctrl+Shift+Super+" + want)
@@ -30,7 +31,7 @@ func TestShortcutsF13ToF24AndManualPicker1210(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "settings.json")
 	a := newBrowserChromeTestApp()
 	a.loadSettings(file)
-	t.Cleanup(a.settingsSave.cancel)
+	t.Cleanup(func() { stopSettingsSave(a) })
 	a.openSettings(settingsKeys)
 	tt := newTester(a)
 	tt.Frame()
@@ -69,7 +70,7 @@ func TestShortcutsF13ToF24AndManualPicker1210(t *testing.T) {
 	}
 	reloaded := newBrowserChromeTestApp()
 	reloaded.loadSettings(file)
-	t.Cleanup(reloaded.settingsSave.cancel)
+	t.Cleanup(func() { stopSettingsSave(reloaded) })
 	if got := reloaded.bound(actBrowserNewTab).combos; len(got) != 1 || got[0] != wantCombo {
 		t.Fatalf("reloaded actBrowserNewTab = %v, want [%v]", got, wantCombo)
 	}

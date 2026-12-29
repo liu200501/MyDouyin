@@ -34,6 +34,7 @@ type fakeCookieWebPlugin struct {
 	guestChannels   []plugin.ChannelSpec
 	signedInChans   []plugin.ChannelSpec
 	requireTwitterK bool
+	authGate        chan struct{} // when set, AuthStatus answers what it found once this closes
 }
 
 func newTwitterCookieWebManifest() plugin.Manifest {
@@ -65,7 +66,18 @@ func newTwitterCookieWebManifest() plugin.Manifest {
 	}
 }
 
-func (f *fakeCookieWebPlugin) AuthStatus(context.Context) (plugin.AuthInfo, error) {
+func (f *fakeCookieWebPlugin) AuthStatus(ctx context.Context) (plugin.AuthInfo, error) {
+	f.mu.Lock()
+	gate := f.authGate
+	f.mu.Unlock()
+	info, err := f.authStatus()
+	if gate != nil {
+		<-gate
+	}
+	return info, err
+}
+
+func (f *fakeCookieWebPlugin) authStatus() (plugin.AuthInfo, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.authStatusCalls++
@@ -142,6 +154,7 @@ func registerFakeCookieWebTwitter(t *testing.T, a *app, fake *fakeCookieWebPlugi
 }
 
 func TestPluginCookieFromInputAllFiveFormats(t *testing.T) {
+	t.Parallel()
 	futureExp := time.Now().Add(24 * time.Hour).Unix()
 	pastExp := time.Now().Add(-24 * time.Hour).Unix()
 
@@ -225,7 +238,97 @@ func TestPluginCookieFromInputAllFiveFormats(t *testing.T) {
 	}
 }
 
+func TestPluginCookieFromInputWindowsDevTools1243(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{
+			name: "Windows cmd cURL with ^% escapes and escaped inner quotes before web_session",
+			raw: "curl ^\"https://edith.xiaohongshu.com/api/sns/web/v2/user/me^\" ^\r\n" +
+				"  -H ^\"accept: application/json, text/plain, */*^\" ^\r\n" +
+				"  -b ^\"a1=a1tok; unread=^%7B^%22ub^%22^%3A^%22694^%22^%7D; foo=^\\^\"bar^\\^\"; web_session=040069member^\" ^\r\n" +
+				"  -H ^\"origin: https://www.xiaohongshu.com^\"",
+			want: `a1=a1tok; unread=%7B%22ub%22%3A%22694%22%7D; foo="bar"; web_session=040069member`,
+		},
+		{
+			name: "Windows cmd cURL single line",
+			raw:  `curl ^"https://edith.xiaohongshu.com/api/sns/web/v2/user/me^" -b ^"a1=a1tok; web_session=040069member^"`,
+			want: "a1=a1tok; web_session=040069member",
+		},
+		{
+			name: "Bash cURL with ANSI-C $'...' quoting",
+			raw:  "curl 'https://edith.xiaohongshu.com/api/sns/web/v2/user/me' \\\n  -b $'a1=a1tok; web_session=040069member'",
+			want: "a1=a1tok; web_session=040069member",
+		},
+		{
+			name: "Bash cURL with POSIX escaped single quote",
+			raw:  "curl 'https://edith.xiaohongshu.com/api/sns/web/v2/user/me' \\\n  -H 'cookie: note='\\''hi'\\''; web_session=040069member'",
+			want: "note='hi'; web_session=040069member",
+		},
+		{
+			name: "Windows Copy as PowerShell WebRequestSession cookies",
+			raw: "$session = New-Object Microsoft.PowerShell.Commands.WebRequestSession\r\n" +
+				"$session.Cookies.Add((New-Object System.Net.Cookie(\"a1\", \"a1tok\", \"/\", \".xiaohongshu.com\")))\r\n" +
+				"$session.Cookies.Add((New-Object System.Net.Cookie(\"web_session\", \"040069member\", \"/\", \".xiaohongshu.com\")))\r\n" +
+				"Invoke-WebRequest -UseBasicParsing -Uri \"https://edith.xiaohongshu.com/api/sns/web/v2/user/me\" -WebSession $session",
+			want: "a1=a1tok; web_session=040069member",
+		},
+		{
+			name: "Windows Copy as PowerShell Headers cookie",
+			raw: "Invoke-WebRequest -Uri \"https://edith.xiaohongshu.com/api/sns/web/v2/user/me\" -Headers @{\r\n" +
+				"  \"accept\"=\"application/json\"\r\n" +
+				"  \"cookie\"=\"a1=a1tok; web_session=040069member\"\r\n}",
+			want: "a1=a1tok; web_session=040069member",
+		},
+		{
+			name: "Multiline HTTP Request Headers block",
+			raw: "GET /api/sns/web/v2/user/me HTTP/2\r\n" +
+				"accept: application/json\r\n" +
+				"cookie: a1=a1tok; web_session=040069member\r\n" +
+				"origin: https://www.xiaohongshu.com",
+			want: "a1=a1tok; web_session=040069member",
+		},
+		{
+			name: "Chrome DevTools two-line Headers copy",
+			raw:  "accept\r\napplication/json\r\ncookie\r\na1=a1tok; web_session=040069member\r\norigin\r\nhttps://www.xiaohongshu.com",
+			want: "a1=a1tok; web_session=040069member",
+		},
+		{
+			name: "Chrome DevTools Application Cookies TSV (must not be misparsed as Netscape)",
+			raw: "a1\ta1tok\t.xiaohongshu.com\t/\t2027-12-22T00:00:00.000Z\t54\t\t\tMedium\r\n" +
+				"web_session\t040069member\t.xiaohongshu.com\t/\t2027-12-22T00:00:00.000Z\t50\t✓\t✓\tNone\tMedium",
+			want: "a1=a1tok; web_session=040069member",
+		},
+		{
+			name: "Quoted raw cookie string",
+			raw:  `"a1=a1tok; web_session=040069member"`,
+			want: "a1=a1tok; web_session=040069member",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := pluginCookieFromInput(tc.raw); got != tc.want {
+				t.Fatalf("pluginCookieFromInput() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+
+	xhsM := plugin.Manifest{ID: "xhs"}
+	if _, _, ok := pluginDetectClipboardCookie(xhsM, "a1=a1tok; webId=wid123"); ok {
+		t.Fatal("XHS clipboard auto-sense should ignore cookies without web_session")
+	}
+	ps := "$session.Cookies.Add((New-Object System.Net.Cookie(\"a1\", \"a1tok\", \"/\", \".xiaohongshu.com\")))\n" +
+		"$session.Cookies.Add((New-Object System.Net.Cookie(\"web_session\", \"040069member\", \"/\", \".xiaohongshu.com\")))"
+	if got, _, ok := pluginDetectClipboardCookie(xhsM, ps); !ok || got != "a1=a1tok; web_session=040069member" {
+		t.Fatalf("pluginDetectClipboardCookie(xhs PowerShell) = (%q, %v)", got, ok)
+	}
+}
+
 func TestPluginSupportsCookieWebLogin(t *testing.T) {
+	t.Parallel()
 	twitter := newTwitterCookieWebManifest()
 	if !pluginSupportsCookieWebLogin(twitter) {
 		t.Fatal("expected twitter manifest with https loginUrl to support cookie web login")
@@ -257,6 +360,7 @@ func TestPluginSupportsCookieWebLogin(t *testing.T) {
 }
 
 func TestPluginCookieWebPageOptions(t *testing.T) {
+	t.Parallel()
 	sess := &mygo.Session{}
 	dirty := mygo.PageOptions{
 		Session:          sess,
@@ -265,7 +369,7 @@ func TestPluginCookieWebPageOptions(t *testing.T) {
 		PreloadAllFrames: true,
 	}
 
-	mac := pluginCookieWebPageOptions(dirty, "darwin")
+	mac := pluginCookieWebPageOptions(dirty, "darwin", "")
 	if mac.UserAgent != "" {
 		t.Fatalf("darwin UserAgent = %q, want empty (native WKWebView Safari UA)", mac.UserAgent)
 	}
@@ -279,7 +383,7 @@ func TestPluginCookieWebPageOptions(t *testing.T) {
 		t.Fatal("darwin lost Session")
 	}
 
-	win := pluginCookieWebPageOptions(dirty, "windows")
+	win := pluginCookieWebPageOptions(dirty, "windows", "")
 	if win.UserAgent != ytVerifyFirefoxUA {
 		t.Fatalf("windows UserAgent = %q, want %q", win.UserAgent, ytVerifyFirefoxUA)
 	}
@@ -289,9 +393,27 @@ func TestPluginCookieWebPageOptions(t *testing.T) {
 	if win.Session != sess {
 		t.Fatal("windows lost Session")
 	}
+
+	// network.userAgent wins over the Google sign-in UA (Cloudflare clearance is
+	// bound to the User-Agent).
+	ua := "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+	dirty.Untrusted, dirty.UserAgentSuffix = true, "Version/1 Safari/1"
+	for _, goos := range []string{"windows", "darwin", "linux"} {
+		custom := pluginCookieWebPageOptions(dirty, goos, ua)
+		if custom.UserAgent != ua || custom.UserAgentSuffix != "" {
+			t.Fatalf("%s custom UserAgent = %q suffix %q, want %q and empty suffix", goos, custom.UserAgent, custom.UserAgentSuffix, ua)
+		}
+		if custom.PreloadScript != "" || custom.PreloadAllFrames {
+			t.Fatalf("%s custom UA must not inject preload scripts: script=%q allFrames=%v", goos, custom.PreloadScript, custom.PreloadAllFrames)
+		}
+		if custom.Session != sess || !custom.Untrusted {
+			t.Fatalf("%s custom UA lost Session or Untrusted", goos)
+		}
+	}
 }
 
 func TestPluginRewriteBlockedLoginRedirectAndPopupAllowlist(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		raw     string
 		wantURL string
@@ -373,6 +495,7 @@ func TestPluginRewriteBlockedLoginRedirectAndPopupAllowlist(t *testing.T) {
 }
 
 func TestPluginDetectClipboardCookie(t *testing.T) {
+	t.Parallel()
 	tw := newTwitterCookieWebManifest()
 	dp := plugin.Manifest{ID: "dongpian", Capabilities: []string{plugin.CapCookieAuth}}
 
@@ -400,6 +523,7 @@ func TestPluginDetectClipboardCookie(t *testing.T) {
 }
 
 func TestPluginCookieWebPollStatePreLoadSnapshotAndTransientAuthRetries(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	fake := &fakeCookieWebPlugin{requireTwitterK: true}
 	fake.M = newTwitterCookieWebManifest()
@@ -568,7 +692,9 @@ func TestPluginClipboardAutoSenseAndWaterfallReloadOnSignInAndSignOut(t *testing
 		pluginAuthClipboardReadFn = origClip
 	})
 	pluginCookieWebViewAvailableFn = func() bool { return false }
+	reads := 0
 	pluginAuthClipboardReadFn = func() string {
+		reads++
 		return "curl 'https://x.com/i/api/graphql/HomeTimeline' -H 'cookie: auth_token=clip_tok; ct0=clip_ct0'"
 	}
 
@@ -606,7 +732,11 @@ func TestPluginClipboardAutoSenseAndWaterfallReloadOnSignInAndSignOut(t *testing
 	if p.cookieWeb.tab != pluginCookieTabImport {
 		t.Fatalf("expected 导入凭证 default when WebView unavailable, got %v", p.cookieWeb.tab)
 	}
-	if !env.tt.HasText("检测到剪贴板中已有可用登录凭证") || !env.tt.HasText("已识别 auth_token + ct0") {
+	if reads != 0 {
+		t.Fatal("read the clipboard while drawing the login dialog")
+	}
+	env.wait(t, "clipboard suggestion", func() bool { return env.tt.HasText("检测到剪贴板中已有可用登录凭证") })
+	if reads != 1 || !env.tt.HasText("已识别 auth_token + ct0") {
 		t.Fatalf("clipboard auto-sense banner missing: %q", env.tt.Texts())
 	}
 
@@ -633,6 +763,50 @@ func TestPluginClipboardAutoSenseAndWaterfallReloadOnSignInAndSignOut(t *testing
 	env.wait(t, "logged out and guest waterfall reloaded", func() bool {
 		return !p.authInfo.SignedIn && !p.logoutBusy && env.tt.HasText("Guest public post")
 	})
+}
+
+// A check of the sign-in still on its way as 退出登录 is pressed found the
+// account signed in: its answer, come late, does not sign it in again.
+func TestPluginSignOutOutlastsAnEarlierCheck(t *testing.T) {
+	t.Parallel()
+	env := newPluginTestEnv(t)
+	fake := &fakeCookieWebPlugin{signedIn: true, nickname: "@elonmusk"}
+	registerFakeCookieWebTwitter(t, env.a, fake)
+	env.a.switchMode(pluginMode("twitter"))
+	p := env.a.activePlugin()
+	idle := func() bool {
+		for _, l := range p.wf.lists {
+			if l.loading {
+				return false
+			}
+		}
+		return !p.wf.chansBusy && len(p.wf.lists) > 0
+	}
+	env.wait(t, "signed in", func() bool { return p.authInfo.SignedIn && !p.authLoading && idle() })
+
+	gate := make(chan struct{})
+	checks := func(gate chan struct{}) int {
+		fake.mu.Lock()
+		defer fake.mu.Unlock()
+		fake.authGate = gate
+		return fake.authStatusCalls
+	}
+	before := checks(gate)
+	env.a.pluginRefreshAuthFor(p)
+	env.wait(t, "the check to reach the site", func() bool { return checks(gate) == before+1 })
+	checks(nil)
+
+	env.a.pluginLogoutFor(p)
+	env.wait(t, "signed out", func() bool { return !p.logoutBusy && idle() })
+	close(gate)
+	(<-env.a.posted)() // the answer held back, unless the fresh check's comes first
+	if p.authInfo.SignedIn {
+		t.Fatalf("signed out, then shown as %s again", p.authInfo.Nickname)
+	}
+	env.wait(t, "a fresh check", func() bool { return checks(nil) == before+2 && !p.authLoading })
+	if p.authInfo.SignedIn {
+		t.Fatal("signed in again after the fresh check")
+	}
 }
 
 func TestPluginCookieFileImportNetscape(t *testing.T) {

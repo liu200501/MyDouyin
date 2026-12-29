@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"math"
 	"net/url"
@@ -122,23 +123,23 @@ func (a *app) pluginClearWebQRAuthCookies(p *pluginApp) {
 	if webSess == nil || webSess.IsEphemeral() {
 		return
 	}
-	domain := pluginWebCookieDomain(p.manifest)
-	urls := pluginWebCookieURLs(p.manifest, domain)
-	list, err := pluginReadWebCookiesFn(webSess, urls, domain)
-	if err != nil || len(list) == 0 {
-		return
-	}
-	seen := make(map[string]bool, len(list))
-	for _, ck := range list {
-		if !p.manifest.ShouldClearWebQRCookie(domain, ck.Name, ck.Domain) {
+	seen := map[string]bool{}
+	for _, site := range pluginWebCookieSites(p.manifest) {
+		list, err := pluginReadWebCookiesFn(webSess, site.urls, site.domain)
+		if err != nil {
 			continue
 		}
-		key := ck.Name + "\x00" + ck.Domain + "\x00" + ck.Path
-		if seen[key] {
-			continue
+		for _, ck := range list {
+			if !p.manifest.ShouldClearWebQRCookie(site.domain, ck.Name, ck.Domain) {
+				continue
+			}
+			key := ck.Name + "\x00" + ck.Domain + "\x00" + ck.Path
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			_ = webSess.Cookies.Delete(ck)
 		}
-		seen[key] = true
-		_ = webSess.Cookies.Delete(ck)
 	}
 }
 
@@ -251,6 +252,25 @@ func pluginWebCookieURLs(m plugin.Manifest, domain string) []string {
 	return out
 }
 
+// pluginWebCookieSite is one site a web sign-in's cookies are read from.
+type pluginWebCookieSite struct {
+	domain string
+	urls   []string
+}
+
+// pluginWebCookieSites are the login page's own site, then the manifest's
+// auth.cookieDomains.
+func pluginWebCookieSites(m plugin.Manifest) []pluginWebCookieSite {
+	domain := pluginWebCookieDomain(m)
+	sites := []pluginWebCookieSite{{domain, pluginWebCookieURLs(m, domain)}}
+	if m.Auth != nil {
+		for _, d := range m.Auth.CookieDomains {
+			sites = append(sites, pluginWebCookieSite{d, []string{"https://" + d, "https://www." + d}})
+		}
+	}
+	return sites
+}
+
 func readPluginWebCookies(sess *mygo.Session, urls []string, domain string) ([]mygo.Cookie, error) {
 	if sess == nil {
 		return nil, nil
@@ -330,10 +350,24 @@ func pluginWebCookiesReady(pluginID, domain, cookieStr, initialCookieStr string,
 		}
 		return zc0, true
 	}
+	if domain == "xiaohongshu.com" || strings.EqualFold(strings.TrimSpace(pluginID), "xhs") {
+		ws := strings.TrimSpace(vals["web_session"])
+		if ws == "" {
+			return "", false
+		}
+		return ws + "|" + strings.TrimSpace(vals["web_session_sec"]) + "|" + strings.TrimSpace(vals["id_token"]), true
+	}
 	if !initialSeen || cookieStr == initialCookieStr {
 		return "", false
 	}
 	return cookieStr, true
+}
+
+func pluginQRFallbackToWeb(msg string) bool {
+	return strings.Contains(msg, "40352") ||
+		strings.Contains(msg, "风控") ||
+		strings.Contains(msg, "安全验证") ||
+		strings.Contains(msg, "人机验证")
 }
 
 func (a *app) pluginStartWebQR(p *pluginApp) {
@@ -361,12 +395,12 @@ func (a *app) pluginStartWebQR(p *pluginApp) {
 		p.qr.webStatus = "正在加载网页登录…"
 	}
 	webSess := a.pluginWebQRSession(p)
-	v, err := a.win.NewWebView(mygo.WebViewOptions{
+	v, err := newWebView(a.win, mygo.WebViewOptions{
 		URL: initialURL,
-		Page: mygo.PageOptions{
+		Page: pluginUserAgentPageOptions(mygo.PageOptions{
 			Session:         webSess,
 			UserAgentSuffix: safariUA,
-		},
+		}, p.manifest.Network.UserAgent),
 		BackgroundColor: onOff(pal.dark, "#1b1c23", "#ffffff"),
 	})
 	if err != nil {
@@ -477,39 +511,46 @@ func (a *app) pluginStartWebCookieWatcher(
 ) {
 	inst := p.inst
 	pluginID := p.id
-	domain := pluginWebCookieDomain(p.manifest)
-	urls := pluginWebCookieURLs(p.manifest, domain)
+	sites := pluginWebCookieSites(p.manifest)
 	readCookies := pluginReadWebCookiesFn
 
 	go func() {
 		tk := time.NewTicker(pluginWebPollInterval)
 		defer tk.Stop()
-		var (
-			initialSeen      bool
+		type seen struct {
+			initial          bool
 			initialCookieStr string
 			lastFailedSig    string
-		)
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-tk.C:
+		}
+		state := make([]seen, len(sites))
+		for turn := 0; ; turn++ {
+			if turn%len(sites) == 0 {
+				select {
+				case <-ctx.Done():
+					return
+				case <-tk.C:
+				}
 			}
-			list, err := readCookies(webSess, urls, domain)
+			site, st := sites[turn%len(sites)], &state[turn%len(sites)]
+			list, err := readCookies(webSess, site.urls, site.domain)
 			if ctx.Err() != nil {
 				return
 			}
 			if err != nil {
 				continue
 			}
-			cookieStr, vals := pluginExtractWebCookies(list, domain, time.Now())
-			if !initialSeen {
-				initialSeen = true
-				initialCookieStr = cookieStr
+			cookieStr, vals := pluginExtractWebCookies(list, site.domain, time.Now())
+			if !st.initial {
+				st.initial = true
+				st.initialCookieStr = cookieStr
 			}
-			sig, ready := pluginWebCookiesReady(pluginID, domain, cookieStr, initialCookieStr, initialSeen, vals)
-			if !ready || sig == lastFailedSig {
+			sig, ready := pluginWebCookiesReady(pluginID, site.domain, cookieStr, st.initialCookieStr, st.initial, vals)
+			if !ready || sig == st.lastFailedSig {
 				continue
+			}
+			if len(sites) > 1 { // the plugin needs to know whose session it is
+				b, _ := json.Marshal(map[string]string{"url": "https://www." + site.domain + "/", "cookie": cookieStr})
+				cookieStr = string(b)
 			}
 			post(func() {
 				p.qr.webBusy = true
@@ -517,8 +558,18 @@ func (a *app) pluginStartWebCookieWatcher(
 				p.qr.webErr = ""
 			})
 			if ierr := inst.ImportCookie(cookieStr); ierr != nil {
-				lastFailedSig = sig
+				st.lastFailedSig = sig
 				errStr := ierr.Error()
+				// XHS sets a guest web_session immediately on page load; ignore guest-state
+				// rejections quietly so the user isn't shown a red error before scanning.
+				if strings.Contains(errStr, "访客") {
+					post(func() {
+						p.qr.webBusy = false
+						p.qr.webStatus = "请使用手机扫码或完成登录，成功后将自动导入"
+						p.qr.webErr = ""
+					})
+					continue
+				}
 				post(func() {
 					p.qr.webBusy = false
 					p.qr.webStatus = "登录凭证验证未通过，请重新扫码登录"
@@ -540,7 +591,7 @@ func (a *app) pluginStartWebCookieWatcher(
 				})
 				return
 			}
-			lastFailedSig = sig
+			st.lastFailedSig = sig
 			post(func() {
 				p.qr.webBusy = false
 				p.qr.webStatus = "登录凭证验证未通过，请重新扫码登录"
@@ -585,6 +636,10 @@ func (a *app) pluginStartQR(p *pluginApp) {
 			}
 			p.qr.loading = false
 			if err != nil || bmp == nil {
+				if err != nil && a.pluginCanWebQR(p) && pluginQRFallbackToWeb(err.Error()) {
+					a.pluginSetAuthMode(p, pluginAuthModeWeb)
+					return
+				}
 				p.qr.status = qrFailed
 				p.qr.msg = "获取二维码失败，请刷新重试"
 				if err != nil {
@@ -641,8 +696,7 @@ func (a *app) pluginStartQR(p *pluginApp) {
 				if !live() {
 					return
 				}
-				if res.Status == qrFailed && a.pluginCanWebQR(p) &&
-					(strings.Contains(res.Message, "40352") || strings.Contains(res.Message, "风控")) {
+				if res.Status == qrFailed && a.pluginCanWebQR(p) && pluginQRFallbackToWeb(res.Message) {
 					a.pluginSetAuthMode(p, pluginAuthModeWeb)
 					return
 				}
@@ -685,7 +739,7 @@ func (a *app) pluginSignedIn(p *pluginApp, account string) {
 	} else {
 		a.toast = "已登录" + label
 	}
-	p.authLoading = false
+	p.authTurned()
 	a.pluginRefreshAuthFor(p)
 	a.pluginReloadAfterAuth(p)
 }
@@ -751,7 +805,7 @@ func (a *app) pluginQRDialog(c *ui.Context, p *pluginApp) {
 		panel.Width(panelW).Padding(20, 22, 24, 22).Gap(14).Radius(16).Background(pal.popover).
 			Border(1, pal.popoverBd).Shadow(0, 24, 64, -12, pal.cardShadow).Label(tl(title))
 		ui.Row(c).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, tl(title)).FontSize(16).FontWeight(700).TextColor(pal.strong).Grow(1)
+			ui.Text(c, tl(title)).FontSize(16).FontWeight(boldWeight(700)).TextColor(pal.strong).Grow(1)
 			if iconButton(c.Key(prefix+"-qr-close"), iconClose, 15, pal.muted, "关闭").Clicked() {
 				p.authOpen = false
 				a.pluginStopQR(p)
@@ -761,7 +815,7 @@ func (a *app) pluginQRDialog(c *ui.Context, p *pluginApp) {
 			ui.Column(c).Gap(12).AlignItems(ui.Center).Padding(12, 0).Children(func() {
 				name := pluginFirstNonEmpty(p.authInfo.Nickname, p.authInfo.UserID)
 				ui.Text(c, tl("已登录")).FontSize(13).TextColor(pal.muted)
-				rawText(c, name).FontSize(16).FontWeight(700).TextColor(pal.strong)
+				rawText(c, name).FontSize(16).FontWeight(boldWeight(700)).TextColor(pal.strong)
 				if ui.Button(c.Key(prefix+"-qr-logout"), tl("退出登录")).Disabled(p.logoutBusy).Clicked() {
 					a.pluginLogoutFor(p)
 				}
@@ -852,7 +906,7 @@ func (a *app) pluginQRDialog(c *ui.Context, p *pluginApp) {
 							return
 						}
 						ui.Text(c, tl(onOff(p.qr.status == qrExpired, "二维码已失效", "获取失败"))).
-							FontSize(13.5).FontWeight(600).TextColor(ui.Hex("#333333"))
+							FontSize(13.5).FontWeight(boldWeight(600)).TextColor(ui.Hex("#333333"))
 						if ui.Button(c.Key(prefix+"-qr-refresh"), tl("刷新")).Clicked() {
 							a.pluginStartQR(p)
 						}
@@ -860,7 +914,7 @@ func (a *app) pluginQRDialog(c *ui.Context, p *pluginApp) {
 				}
 			})
 			hint := pluginFirstNonEmpty(p.qr.hint, "打开"+p.displayLabel()+" App 扫码登录")
-			ui.Text(c, tl(hint)).FontSize(13).FontWeight(600).TextColor(pal.text).MaxLines(2)
+			ui.Text(c, tl(hint)).FontSize(13).FontWeight(boldWeight(600)).TextColor(pal.text).MaxLines(2)
 			if p.qr.msg != "" && !dead {
 				ui.Text(c, tl(p.qr.msg)).FontSize(12).TextColor(pal.muted).MaxLines(2)
 			} else if dead && p.qr.msg != "" && p.qr.status == qrFailed {

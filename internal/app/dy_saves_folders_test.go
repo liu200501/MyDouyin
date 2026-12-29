@@ -144,7 +144,15 @@ func TestDouyinSavesFolderFilter(t *testing.T) {
 		t.Fatalf("folder grid not restored after back: %q", tt.Texts())
 	}
 
-	// Switch back to 全部.
+	if err := tt.Click("搜索当前列表"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("小舟")
+	if tt.HasText("云南vlog") || !tt.HasText("川西自驾") {
+		t.Fatalf("folder search: %q", tt.Texts())
+	}
+
+	// Switching back to 全部 clears the previous folder's query.
 	if err := tt.Click("全部"); err != nil {
 		t.Fatal(err)
 	}
@@ -253,7 +261,7 @@ func TestDouyinSavesFolderInvalidatedByPickerCreate(t *testing.T) {
 	}
 	tt.Move(star.X+star.W/2, star.Y+star.H/2)
 	tt.Advance(1100 * time.Millisecond)
-	waitFor(t, a, tt, func() bool { return tt.HasText("新建") })
+	waitFor(t, a, tt, func() bool { return tt.HasText("新建") && !tt.HasText("正在读取收藏夹…") }) // 新建 takes no click until then
 	for _, label := range []string{"新建", "收藏夹名称"} {
 		if err := tt.Click(label); err != nil {
 			t.Fatal(err)

@@ -5,12 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"douyin/internal/securestore"
 )
 
 // AccountsFile keeps every login beside bilibili-session.json, the one in use.
@@ -239,7 +240,7 @@ func MergeAccounts(kept, keptSession, in, inSession []byte) []byte {
 func (c *Client) loadSavedAccounts() {
 	accPath := c.accountsFile()
 	if accPath != "" {
-		if data, err := os.ReadFile(accPath); err == nil {
+		if data, err := securestore.ReadFile(accPath); err == nil {
 			var file savedAccountsFile
 			if json.Unmarshal(data, &file) == nil {
 				seen := make(map[string]bool, len(file.Accounts))
@@ -296,7 +297,7 @@ func (c *Client) readSessionFile() (Session, bool) {
 	if path == "" {
 		return Session{}, false
 	}
-	data, err := os.ReadFile(path)
+	data, err := securestore.ReadFile(path)
 	if err != nil {
 		return Session{}, false
 	}
@@ -312,7 +313,6 @@ func (c *Client) saveAccountsLocked() {
 	if path == "" {
 		return
 	}
-	_ = os.MkdirAll(filepath.Dir(path), 0o755)
 	payload := savedAccountsFile{
 		ActiveMID: c.activeMID,
 		Accounts:  c.accounts,
@@ -321,10 +321,7 @@ func (c *Client) saveAccountsLocked() {
 	if err != nil {
 		return
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err == nil {
-		_ = os.Rename(tmp, path)
-	}
+	_ = securestore.WriteFile(path, raw)
 }
 
 func (c *Client) upsertAccountLocked(s Session, makeActive bool) {
@@ -436,10 +433,11 @@ func (c *Client) SwitchAccount(mid string) error {
 		return errors.New("bili: empty account mid")
 	}
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	found := false
 	for i := range c.accounts {
 		if c.accounts[i].MID == mid {
 			if !sessionValid(c.accounts[i].Session) {
+				c.mu.Unlock()
 				return fmt.Errorf("bili: account %s has no valid session", mid)
 			}
 			c.accounts[i].UpdatedAt = c.now()
@@ -449,10 +447,16 @@ func (c *Client) SwitchAccount(mid string) error {
 			c.wbiAt = time.Time{}
 			c.saveSessionLocked()
 			c.saveAccountsLocked()
-			return nil
+			found = true
+			break
 		}
 	}
-	return fmt.Errorf("bili: account %s not found", mid)
+	c.mu.Unlock()
+	if !found {
+		return fmt.Errorf("bili: account %s not found", mid)
+	}
+	c.resetAppFeedState()
+	return nil
 }
 
 // RemoveAccount removes the saved account mid. If mid is the currently active
@@ -464,9 +468,14 @@ func (c *Client) RemoveAccount(mid string) error {
 		return errors.New("bili: empty account mid")
 	}
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	if !c.removeAccountLocked(mid) {
+	wasActive := c.activeMID == mid
+	removed := c.removeAccountLocked(mid)
+	c.mu.Unlock()
+	if !removed {
 		return fmt.Errorf("bili: account %s not found", mid)
+	}
+	if wasActive {
+		c.resetAppFeedState()
 	}
 	return nil
 }
@@ -525,19 +534,12 @@ func (c *Client) vipStreamCandidates() []SavedAccount {
 	return out
 }
 
-func vipStreamLooksUnauthed(pb Playback, wantQN int) bool {
-	if wantQN > 0 && wantQN < 80 {
-		return false
+// streamLooksUnauthed reports whether pb is what Bilibili gives a login it does
+// not take: below 1080P, or the lower wantQN asked for, though the video has it.
+func streamLooksUnauthed(pb Playback, wantQN int) bool {
+	want := 80
+	if wantQN > 0 {
+		want = min(want, wantQN)
 	}
-	hasHD := false
-	for _, opt := range pb.AcceptQualities {
-		if opt.QN >= 80 {
-			hasHD = true
-			break
-		}
-	}
-	if !hasHD {
-		return false
-	}
-	return pb.Quality < 80
+	return pb.Quality < want && slices.ContainsFunc(pb.AcceptQualities, func(q QualityOption) bool { return q.QN >= want })
 }

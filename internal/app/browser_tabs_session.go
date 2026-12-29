@@ -1,7 +1,8 @@
-package app
+﻿package app
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -38,6 +39,10 @@ func (a *app) browserTabByID(id uint64) *browserTab {
 // setBrowserMode toggles desktop Browser Tab Mode on or off without losing the
 // active session.
 func (a *app) setBrowserMode(on bool) {
+	if a.host != nil {
+		a.host.setBrowserMode(on)
+		return
+	}
 	if a.browser.on == on {
 		if on && len(a.browser.tabs) == 0 {
 			a.browserBootstrapInitialTab()
@@ -53,6 +58,9 @@ func (a *app) setBrowserMode(on bool) {
 			a.browserBootstrapInitialTab()
 		}
 	} else {
+		for _, w := range slices.Clone(a.windows) { // classic mode has the one
+			w.closeWindow()
+		}
 		a.browserTeardownToClassic()
 		a.browser.on = false
 	}
@@ -95,6 +103,8 @@ func (a *app) browserBootstrapInitialTab() {
 	a.browserCaptureCurrentIntoTab(tab)
 	a.browser.tabs = []*browserTab{tab}
 	a.browser.activeID = id
+	a.browser.mainVolume = a.volume
+	a.keepTabVolume()
 }
 
 func (a *app) browserTabHasSession(t *browserTab) bool {
@@ -261,6 +271,8 @@ func (a *app) browserCaptureCurrentIntoTab(t *browserTab) {
 			sheet:       a.sheet,
 			picks:       a.picks,
 			feed:        a.feed,
+			appFeed:     a.appFeed,
+			nearby:      a.nearby,
 			home:        a.home,
 			orbitPicks:  a.orbitPicks,
 			follow:      a.follow,
@@ -319,13 +331,7 @@ func (a *app) browserCaptureStage(t *browserTab) {
 	if t == nil || t.kind != browserTabMode || a.split.on {
 		return
 	}
-	var m modeMemory
-	switch {
-	case a.fullScreen():
-		m.stage, m.theaterPrev = modeStageFullScreen, a.theaterPrev
-	case a.theater && !a.autoTheater:
-		m.stage = modeStageTheater
-	}
+	m := a.playerStage()
 	if m.stage != modeStageNormal && a.canRestoreModeStage() {
 		t.stage = m
 	} else {
@@ -388,6 +394,9 @@ func (a *app) browserSyncYTAuthIn(y *ytApp) {
 // --- Shared canonical instance accessors (preserve active foreground pointers) ---
 
 func (a *app) browserEnsureSharedBili() *biliApp {
+	if a.host != nil {
+		return a.host.browserEnsureSharedBili()
+	}
 	if a.browser.sharedBili != nil {
 		return a.browser.sharedBili
 	}
@@ -404,6 +413,9 @@ func (a *app) browserEnsureSharedBili() *biliApp {
 }
 
 func (a *app) browserEnsureSharedYT() *ytApp {
+	if a.host != nil {
+		return a.host.browserEnsureSharedYT()
+	}
 	if a.browser.sharedYT != nil {
 		return a.browser.sharedYT
 	}
@@ -420,6 +432,9 @@ func (a *app) browserEnsureSharedYT() *ytApp {
 }
 
 func (a *app) browserEnsureSharedHG() *hgApp {
+	if a.host != nil {
+		return a.host.browserEnsureSharedHG()
+	}
 	if a.browser.sharedHG != nil {
 		return a.browser.sharedHG
 	}
@@ -436,6 +451,9 @@ func (a *app) browserEnsureSharedHG() *hgApp {
 }
 
 func (a *app) browserEnsureSharedFQ() *fqApp {
+	if a.host != nil {
+		return a.host.browserEnsureSharedFQ()
+	}
 	if a.browser.sharedFQ != nil {
 		return a.browser.sharedFQ
 	}
@@ -452,6 +470,9 @@ func (a *app) browserEnsureSharedFQ() *fqApp {
 }
 
 func (a *app) browserEnsureSharedRR() *rrApp {
+	if a.host != nil {
+		return a.host.browserEnsureSharedRR()
+	}
 	if a.browser.sharedRR != nil {
 		return a.browser.sharedRR
 	}
@@ -468,6 +489,9 @@ func (a *app) browserEnsureSharedRR() *rrApp {
 }
 
 func (a *app) browserEnsureSharedTV() *tvApp {
+	if a.host != nil {
+		return a.host.browserEnsureSharedTV()
+	}
 	if a.browser.sharedTV != nil {
 		return a.browser.sharedTV
 	}
@@ -484,6 +508,9 @@ func (a *app) browserEnsureSharedTV() *tvApp {
 }
 
 func (a *app) browserEnsureSharedML() *liveApp {
+	if a.host != nil {
+		return a.host.browserEnsureSharedML()
+	}
 	if a.browser.sharedML != nil {
 		return a.browser.sharedML
 	}
@@ -513,6 +540,9 @@ func (a *app) browserEnsureSharedML() *liveApp {
 }
 
 func (a *app) browserEnsureSharedXM() *xmApp {
+	if a.host != nil {
+		return a.host.browserEnsureSharedXM()
+	}
 	if a.browser.sharedXM != nil {
 		return a.browser.sharedXM
 	}
@@ -529,6 +559,9 @@ func (a *app) browserEnsureSharedXM() *xmApp {
 }
 
 func (a *app) browserEnsureSharedPlugin(id string) *pluginApp {
+	if a.host != nil {
+		return a.host.browserEnsureSharedPlugin(id)
+	}
 	id = strings.TrimSpace(id)
 	if id == "" {
 		return nil
@@ -567,9 +600,7 @@ func (a *app) browserEnsureSharedPlugin(id string) *pluginApp {
 func (a *app) browserNewBiliInstance() *biliApp {
 	shared := a.browserEnsureSharedBili()
 	b := newBiliApp(a.biliConfig())
-	if a.biliSidebar.hidden["home"] {
-		b.root = a.firstBiliRoot()
-	}
+	b.root = a.biliStartRoot()
 	if shared != nil {
 		b.svc = shared.svc
 		b.img = shared.img
@@ -588,6 +619,7 @@ func (a *app) browserNewBiliInstance() *biliApp {
 func (a *app) browserNewYTInstance() *ytApp {
 	shared := a.browserEnsureSharedYT()
 	y := newYTApp(a.ytConfig())
+	a.startInstance(y)
 	if shared != nil {
 		y.svc = shared.svc
 		y.img = shared.img
@@ -603,6 +635,7 @@ func (a *app) browserNewYTInstance() *ytApp {
 func (a *app) browserNewHGInstance() *hgApp {
 	shared := a.browserEnsureSharedHG()
 	h := newHGApp(a.hgConfig())
+	a.startInstance(h)
 	if shared != nil {
 		h.svc = shared.svc
 		h.hist = shared.hist
@@ -622,6 +655,7 @@ func (a *app) browserNewHGInstance() *hgApp {
 func (a *app) browserNewFQInstance() *fqApp {
 	shared := a.browserEnsureSharedFQ()
 	f := newFQApp(a.fqConfig())
+	a.startInstance(f)
 	if shared != nil {
 		f.svc = shared.svc
 		f.img = shared.img
@@ -637,6 +671,7 @@ func (a *app) browserNewFQInstance() *fqApp {
 func (a *app) browserNewRRInstance() *rrApp {
 	shared := a.browserEnsureSharedRR()
 	r := newRRApp(a.rrConfig())
+	a.startInstance(r)
 	if shared != nil {
 		r.svc = shared.svc
 		r.img = shared.img
@@ -653,6 +688,7 @@ func (a *app) browserNewTVInstance() *tvApp {
 		return newTVApp(a.tvConfig(), nil, nil)
 	}
 	tv := newTVApp(a.tvConfig(), shared.svc, shared.store)
+	a.startInstance(tv)
 	tv.img = shared.img
 	tv.activeSub = shared.activeSub
 	tv.activeSubID = shared.activeSubID
@@ -663,9 +699,10 @@ func (a *app) browserNewTVInstance() *tvApp {
 
 func (a *app) browserNewLiveInstance() *liveApp {
 	shared := a.browserEnsureSharedML()
-	l := newLiveApp(!a.liveDanmakuOff)
+	l := a.newLiveGrid()
 	if shared != nil {
 		l.hub = shared.hub
+		l.ytSvc = shared.ytSvc
 		l.svc = shared.svc
 		l.follows = shared.follows
 		l.httpClient = shared.httpClient
@@ -675,12 +712,7 @@ func (a *app) browserNewLiveInstance() *liveApp {
 		_ = l.overseasProxy.Set(a.proxyURL)
 		l.overseasClient = shared.overseasClient
 		l.overseasMedia = shared.overseasMedia
-		shared.cookieMu.RLock()
-		l.huyaCookieStr = shared.huyaCookieStr
-		l.douyuCookieStr = shared.douyuCookieStr
-		l.huyaLoggedIn = shared.huyaLoggedIn
-		l.douyuLoggedIn = shared.douyuLoggedIn
-		shared.cookieMu.RUnlock()
+		l.liveCookies = shared.liveCookies
 	}
 	return l
 }
@@ -691,6 +723,7 @@ func (a *app) browserNewXMInstance() *xmApp {
 		return newXMApp(a.xmConfig(), nil)
 	}
 	x := newXMApp(a.xmConfig(), shared.svc)
+	a.startInstance(x)
 	x.img = shared.img
 	x.signedIn = shared.signedIn
 	x.session = shared.session
@@ -708,6 +741,7 @@ func (a *app) browserNewPluginInstance(id string) *pluginApp {
 	p.authChecked = shared.authChecked
 	p.authInfo = shared.authInfo
 	p.webSession = shared.webSession
+	a.startInstance(p)
 	return p
 }
 
@@ -729,7 +763,7 @@ func (a *app) browserNewShortSession(m appMode) *shortTabSession {
 		}
 		return &shortTabSession{
 			mode:   modeTikTok,
-			pages:  []*page{feed},
+			pages:  []*page{a.ttStartPage(feed, follow, live)},
 			stacks: map[*page][]*page{},
 			feed:   feed,
 			follow: follow,
@@ -737,9 +771,11 @@ func (a *app) browserNewShortSession(m appMode) *shortTabSession {
 		}
 	}
 
-	var feed, picks, home, orbitPicks, follow, friends, live, drama *page
+	var feed, appFeed, nearby, picks, home, orbitPicks, follow, friends, live, drama *page
 	if a.c != nil {
 		feed = &page{title: "推荐", next: a.c.Feed}
+		appFeed = appFeedPage(a.c)
+		nearby = a.nearbyPage(a.c)
 		picks = picksPage(a.c, "精选", 0)
 		home = &page{title: "引力场", grid: true}
 		orbitPicks = a.orbitPicksPage(a.c)
@@ -749,6 +785,8 @@ func (a *app) browserNewShortSession(m appMode) *shortTabSession {
 		drama = picksPage(a.c, "短剧", 300214)
 	} else {
 		feed = &page{title: "推荐"}
+		appFeed = &page{title: "App 推荐"}
+		nearby = &page{title: "同城"}
 		picks = &page{title: "精选", grid: true}
 		home = &page{title: "引力场", grid: true}
 		orbitPicks = &page{title: "精选", grid: true}
@@ -758,6 +796,8 @@ func (a *app) browserNewShortSession(m appMode) *shortTabSession {
 		drama = &page{title: "短剧", grid: true}
 	}
 	a.applyFeedGridPref(feed)
+	a.applyFeedGridPref(appFeed)
+	a.applyFeedGridPref(nearby)
 	root := home
 	switch a.launchPage {
 	case "picks":
@@ -771,6 +811,8 @@ func (a *app) browserNewShortSession(m appMode) *shortTabSession {
 		stacks:     map[*page][]*page{},
 		picks:      picks,
 		feed:       feed,
+		appFeed:    appFeed,
+		nearby:     nearby,
 		home:       home,
 		orbitPicks: orbitPicks,
 		follow:     follow,
@@ -854,11 +896,16 @@ func (a *app) browserOtherTabSharesImg(excludeID uint64, im *images) bool {
 	if im == nil {
 		return false
 	}
-	if a.splitUsesImg(im) {
-		return true
+	var tabs []*browserTab
+	for _, w := range a.allWindows() { // which share the caches
+		if w.splitUsesImg(im) {
+			return true
+		}
+		tabs = append(tabs, w.browser.tabs...)
 	}
-	for _, t := range a.browser.tabs {
-		if t == nil || t.id == excludeID {
+	own := a.browserTabByID(excludeID)
+	for _, t := range tabs {
+		if t == nil || t == own {
 			continue
 		}
 		if (t.bili != nil && t.bili.img == im) ||
@@ -880,9 +927,12 @@ func (a *app) browserHasOtherShortTab(excludeID uint64) bool {
 	if a.split.on && (a.split.side == modeDouyin || a.split.side == modeTikTok) {
 		return true
 	}
-	for _, t := range a.browser.tabs {
-		if t != nil && t.id != excludeID && t.kind == browserTabMode && (t.mode == modeDouyin || t.mode == modeTikTok) {
-			return true
+	own := a.browserTabByID(excludeID)
+	for _, w := range a.allWindows() {
+		for _, t := range w.browser.tabs {
+			if t != nil && t != own && t.kind == browserTabMode && (t.mode == modeDouyin || t.mode == modeTikTok) {
+				return true
+			}
 		}
 	}
 	return false
@@ -1129,6 +1179,7 @@ func (a *app) browserSuspendTabMedia(t *browserTab, backgroundOnly bool) {
 				yp.resume = yp.at()
 			}
 			yp.releasePlayer()
+			yp.chat.stopDanmaku()
 		}
 		if !a.browserOtherTabSharesImg(t.id, y.img) {
 			y.img.clear()
@@ -1240,6 +1291,9 @@ func (a *app) browserSuspendTabMedia(t *browserTab, backgroundOnly bool) {
 			a.liveClosePip()
 		}
 		l.modeSuspended = true
+		if l.dyChat != nil && !l.dyChat.sending() {
+			a.setMyLiveDouyinPage(l, "") // the account leaves the room with the viewer
+		}
 		l.dmSettingsOpen = false
 		for _, cell := range l.cells {
 			if cell == nil {
@@ -1467,6 +1521,8 @@ func (a *app) browserInstallTabPointers(t *browserTab) {
 			a.sheet = s.sheet
 			a.picks = s.picks
 			a.feed = s.feed
+			a.appFeed = s.appFeed
+			a.nearby = s.nearby
 			a.home = s.home
 			a.orbitPicks = s.orbitPicks
 			a.follow = s.follow
@@ -1536,6 +1592,7 @@ func (a *app) browserMountLiveTab(t *browserTab) {
 	prevMode := a.mode
 	a.browserEnsureTabSession(t)
 	a.browserInstallTabPointers(t)
+	a.syncThemeSource()
 	if t.mode == modeLive && t.ml != nil {
 		t.ml.modeSuspended = false
 	}
@@ -1565,6 +1622,7 @@ func (a *app) browserMountTab(t *browserTab, returning bool) {
 	prevMode := a.mode
 	a.browserEnsureTabSession(t)
 	a.browserInstallTabPointers(t)
+	a.syncThemeSource()
 	if t.mode == modeLive && t.ml != nil {
 		t.ml.modeSuspended = false
 	}
@@ -1621,6 +1679,7 @@ func (a *app) browserTeardownToClassic() {
 	a.browser.closed = nil
 	a.browser.groups = nil
 	a.browser.activeID = 0
+	a.browser.quick = browserQuickPanel{}
 	a.browser.sharedBili = nil
 	a.browser.sharedYT = nil
 	a.browser.sharedHG = nil
@@ -1720,6 +1779,9 @@ func (a *app) activateBrowserTab(id uint64) {
 		cur.localSurface = a.localSurface
 		if cur.kind == browserTabMode {
 			a.browserCaptureStage(cur)
+			if a.notes != nil || a.dms != nil { // which stay behind, the comments under them kept
+				a.closeInbox()
+			}
 			a.browserCaptureCurrentIntoTab(cur)
 			if a.browser.autoPip && a.browserModeSupportsPip(cur.mode) && a.browserTabPlaying(cur) {
 				a.setPip(true)
@@ -1769,7 +1831,7 @@ func (a *app) activateBrowserTab(id uint64) {
 	a.browserApplyTabVolume(next)
 
 	if a.win != nil {
-		a.win.SetTitle(tl(a.windowTitle()))
+		a.win.SetTitle(a.osWindowTitle(tl(a.windowTitle())))
 	}
 	a.syncSplitWindowTitle()
 	a.saveSettings()
@@ -1821,6 +1883,14 @@ func (a *app) closeBrowserTab(id uint64) {
 		a.browserPruneEmptyGroup(closingGroupID)
 	}
 	if len(a.browser.tabs) == 0 {
+		if a.host != nil {
+			a.closeWindow()
+			return
+		}
+		if w := a.frontWindow(); w != nil {
+			a.closeFirstWindow(w)
+			return
+		}
 		nt := &browserTab{
 			id:           a.nextBrowserTabID(),
 			kind:         browserTabNew,
@@ -1830,6 +1900,7 @@ func (a *app) closeBrowserTab(id uint64) {
 		}
 		a.browser.tabs = []*browserTab{nt}
 		a.browser.activeID = nt.id
+		a.takeTabVolume(nt)
 		a.sheet = nil
 		a.applyModeStage(modeMemory{})
 		a.releaseIdleWebViews()
@@ -1854,6 +1925,17 @@ func (a *app) closeBrowserTab(id uint64) {
 
 func (a *app) reopenClosedBrowserTab() *browserTab {
 	n := len(a.browser.closed)
+	if n == 0 && a.host != nil { // closed with a window
+		if n = len(a.host.browser.closed); n > 0 {
+			tab := a.host.browser.closed[n-1]
+			a.host.browser.closed = a.host.browser.closed[:n-1]
+			query, target, _ := browserTakeRestoredContext(tab)
+			tab.id = a.nextBrowserTabID()
+			browserSetRestoredContext(a, tab, query, target)
+			a.browser.closed = append(a.browser.closed, tab)
+			n = 1
+		}
+	}
 	if n == 0 {
 		return nil
 	}
@@ -2360,7 +2442,7 @@ func (a *app) browserTabPlaying(t *browserTab) bool {
 			return false
 		}
 		s := p.list[p.idx]
-		return s != nil && (s.vp != nil || s.live != nil || s.ap != nil || s.music != nil)
+		return s != nil && (s.opened() || s.live != nil || s.ap != nil || s.music != nil)
 	case modeBili:
 		b := t.bili
 		if active && a.bili != nil {
@@ -2518,15 +2600,15 @@ func (a *app) browserCloneTabContext(src, dst *browserTab) {
 						a.biliSearch(q)
 					} else {
 						db.stack = append(db.stack, &biliPage{
-							kind:        biliPageSearch,
-							title:       top.title,
-							query:       q,
-							searchTab:   top.searchTab,
-							searchOrder: top.searchOrder,
-							results:     newBiliVideoList(),
-							pgcResults:  newBiliPGCList(),
-							liveResults: newBiliLiveList(),
-							userResults: newBiliUserList(),
+							kind:         biliPageSearch,
+							title:        top.title,
+							query:        q,
+							searchTab:    top.searchTab,
+							searchFilter: top.searchFilter,
+							results:      newBiliVideoList(),
+							pgcResults:   newBiliPGCList(),
+							liveResults:  newBiliLiveList(),
+							userResults:  newBiliUserList(),
 						})
 					}
 				}
@@ -2741,7 +2823,6 @@ func (a *app) browserCloneTabContext(src, dst *browserTab) {
 		}
 		dl.layout = sl.layout
 		dl.platformFilter = sl.platformFilter
-		dl.groupFilter = sl.groupFilter
 		dl.onlyLive = sl.onlyLive
 
 	case modeXimalaya:
@@ -2770,6 +2851,10 @@ func (a *app) browserMatchShortRoot(src, dst *shortTabSession, r *page) *page {
 		return dst.picks
 	case src.feed:
 		return dst.feed
+	case src.appFeed:
+		return dst.appFeed
+	case src.nearby:
+		return dst.nearby
 	case src.home:
 		return dst.home
 	case src.follow:
@@ -2876,6 +2961,103 @@ func (a *app) moveBrowserTab(fromIdx, toIdx int) {
 
 // --- Non-Disruptive Background Execution ---
 
+// postTab posts fn, a player's callback, with its session s (a *ytApp or
+// another mode's; a short video's *slot or its *page) in place though another
+// tab of the mode shows by then: a video still loading as its tab goes to the
+// background plays there (#1572). Of a tab closed or asleep, the callback finds its session gone.
+func (a *app) postTab(s any, fn func()) {
+	a.post(func() {
+		t := a.browserBackgroundTabOf(s)
+		if t == nil {
+			fn()
+			return
+		}
+		a.browserWithTab(t, fn)
+		if a.browserTabPlaying(t) {
+			a.browserApplyTabVolume(t) // silent while in the tray (trayHushed)
+			a.browserFollowBackground()
+		}
+	})
+}
+
+func (a *app) browserBackgroundTabOf(s any) *browserTab {
+	if !a.browser.on {
+		return nil
+	}
+	for _, t := range a.browser.tabs {
+		if t == nil || t.id == a.browser.activeID || t.kind != browserTabMode || t.sleeping {
+			continue
+		}
+		switch s {
+		case t.bili, t.yt, t.hg, t.fq, t.rr, t.tv, t.xm, t.plugin:
+			return t
+		}
+		if t.short.plays(s) {
+			return t
+		}
+	}
+	return nil
+}
+
+// plays reports whether v is the *slot s plays or loads, or the *page it is of.
+func (s *shortTabSession) plays(v any) bool {
+	if s == nil || len(s.pages) == 0 {
+		return false
+	}
+	p := s.pages[len(s.pages)-1]
+	if !p.plays() || p.idx >= len(p.list) {
+		return false
+	}
+	sl := p.list[p.idx]
+	return (sl.loading || sl.opened()) && (v == any(sl) || v == any(p) || v == any(p.from))
+}
+
+// browserWithTab runs fn, which moves background tab t's video on, with t's
+// session in place and the shown tab's picture out of its reach. Unlike
+// browserRunInTab, what fn opens plays on.
+func (a *app) browserWithTab(t *browserTab, fn func()) {
+	defer swapIn(&a.mainVideo, nativeSurface{})()
+	defer swapIn(&a.slide, a.slide)()
+	if a.tabsOwnVolume() {
+		defer swapIn(&a.volume, a.ownTabVolume(t))()
+		defer swapIn(&a.muted, t.muted)()
+	}
+	switch t.mode {
+	case modeDouyin, modeTikTok:
+		defer swapIn(&a.barMoreOpen, false)()
+		defer swapIn(&a.chaptersOpen, false)()
+		defer swapIn(&a.scaleOpen, false)()
+		defer swapIn(&a.stageHUD, a.stageHUD)()
+		defer swapIn(&a.clip, nil)()
+		defer a.closeClip()
+		a.browserSwapTab(t, fn, func() {})
+		return
+	case modeBili:
+		defer swapIn(&a.bili, t.bili)()
+	case modeYouTube:
+		defer swapIn(&a.yt, t.yt)()
+	case modeHongguo:
+		defer swapIn(&a.hg, t.hg)()
+	case modeRenren:
+		defer swapIn(&a.rr, t.rr)()
+	case modeTVBox:
+		defer swapIn(&a.tv, t.tv)()
+	default:
+		if p, ok := a.plugins[t.pluginID]; ok {
+			a.plugins[t.pluginID] = t.plugin
+			defer func() { a.plugins[t.pluginID] = p }()
+		}
+	}
+	fn()
+}
+
+// swapIn sets *p to v until the func it returns runs.
+func swapIn[T any](p *T, v T) func() {
+	old := *p
+	*p = v
+	return func() { *p = old }
+}
+
 // browserRunInTab executes fn against tab t's isolated mode state. When t is a
 // background tab, foreground state and active playback are never disrupted:
 // only state pointers on app are temporarily swapped, any media decoder opened
@@ -2883,6 +3065,13 @@ func (a *app) moveBrowserTab(fromIdx, toIdx int) {
 // and target video/book/query, and foreground pointers are restored verbatim.
 func (a *app) browserRunInTab(t *browserTab, fn func()) {
 	if t == nil || fn == nil {
+		return
+	}
+	if !a.browser.on { // browserTargetTab's stand-in for the one window
+		if a.mode == t.mode {
+			fn()
+			a.redraw()
+		}
 		return
 	}
 	if t.id == a.browser.activeID {
@@ -2902,7 +3091,13 @@ func (a *app) browserRunInTab(t *browserTab, fn func()) {
 	}
 
 	a.browserEnsureTabSession(t)
+	defer a.redraw()
+	a.browserSwapTab(t, fn, func() { a.browserSuspendTabMedia(t, true) })
+}
 
+// browserSwapTab runs fn with background tab t's whole session in place of
+// the shown one's, then after once t holds what fn left.
+func (a *app) browserSwapTab(t *browserTab, fn, after func()) {
 	// Shallow snapshot of foreground pointers without suspending foreground playback.
 	savedMode := a.mode
 	savedPluginID := a.activePluginID
@@ -2942,6 +3137,8 @@ func (a *app) browserRunInTab(t *browserTab, fn func()) {
 	savedSheet := a.sheet
 	savedPicks := a.picks
 	savedFeed := a.feed
+	savedAppFeed := a.appFeed
+	savedNearby := a.nearby
 	savedHome := a.home
 	savedOrbitPicks := a.orbitPicks
 	savedFollow := a.follow
@@ -3042,6 +3239,8 @@ func (a *app) browserRunInTab(t *browserTab, fn func()) {
 			} else {
 				a.picks = s.picks
 				a.feed = s.feed
+				a.appFeed = s.appFeed
+				a.nearby = s.nearby
 				a.home = s.home
 				a.orbitPicks = s.orbitPicks
 				a.follow = s.follow
@@ -3063,7 +3262,7 @@ func (a *app) browserRunInTab(t *browserTab, fn func()) {
 			a.preload.close()
 			a.clipPreload.close()
 		}
-		a.browserSuspendTabMedia(t, true)
+		after()
 
 		a.mode = savedMode
 		a.activePluginID = savedPluginID
@@ -3096,6 +3295,8 @@ func (a *app) browserRunInTab(t *browserTab, fn func()) {
 			a.sheet = savedSheet
 			a.picks = savedPicks
 			a.feed = savedFeed
+			a.appFeed = savedAppFeed
+			a.nearby = savedNearby
 			a.home = savedHome
 			a.orbitPicks = savedOrbitPicks
 			a.follow = savedFollow
@@ -3130,7 +3331,6 @@ func (a *app) browserRunInTab(t *browserTab, fn func()) {
 			a.fetchLiveRoom = savedFetchLive
 			a.sendDanmaku = savedSendDanmaku
 		}
-		a.redraw()
 	}()
 
 	fn()
@@ -3163,6 +3363,10 @@ func (a *app) browserHandleModeSwitch(next appMode, returning bool) bool {
 	if next == modeTikTok && a.tt == nil && a.ensureTikTokClient() == nil {
 		return true
 	}
+	if a.bookOverlap && (cur.mode == modeXimalaya || cur.mode == modeFanqie) && a.browserTabPlaying(cur) {
+		a.openModeBrowserTab(next, false) // the audiobook plays on in its own tab (#1469)
+		return true
+	}
 
 	if cur.kind == browserTabMode && a.browserTabHasSession(cur) {
 		a.browserCaptureCurrentIntoTab(cur)
@@ -3186,7 +3390,7 @@ func (a *app) browserHandleModeSwitch(next appMode, returning bool) bool {
 
 	a.browserApplyTabVolume(cur)
 	if a.win != nil {
-		a.win.SetTitle(tl(a.windowTitle()))
+		a.win.SetTitle(a.osWindowTitle(tl(a.windowTitle())))
 	}
 	a.syncSplitWindowTitle()
 	a.saveSettings()

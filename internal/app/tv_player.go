@@ -44,6 +44,7 @@ const (
 type tvTrackProvider interface {
 	MKVTracks() (audio []media.AudioTrack, activeAudio uint64, subs []media.SubtitleTrack)
 	MKVSubtitleAt(trackNum uint64, at time.Duration) string
+	MKVSubtitlePicture(trackNum uint64, at time.Duration) (pic *media.SubtitlePicture, next time.Duration, reading bool)
 }
 
 // tvPlayer is MyTV's active player: a VOD episode on one route, or a live
@@ -146,7 +147,8 @@ type tvPlayer struct {
 	wantAudioNum  uint64
 	embedSubs     []media.SubtitleTrack
 	embedSubNum   uint64 // active embedded subtitle track number; 0 = off
-	embedSubAuto  bool   // true once initial auto-selection ran or user chose/cleared
+	subPicture    subtitlePicture
+	embedSubAuto  bool // true once initial auto-selection ran or user chose/cleared
 
 	// 4K 海外源 and 在线字幕: the title's every.film IDs, looked up once and
 	// shared by both. onlineSubs marks tracks from the open web, fetched
@@ -195,7 +197,7 @@ func (tp *tvPlayer) sourceLabel() string {
 	if tp.remoteLib != nil {
 		return tvJoin(tp.site.Name, tp.remoteLib.Kind.Label())
 	}
-	return tvJoin(tp.site.Name, tp.site.Type.Label())
+	return tvJoin(tp.site.Name, tp.site.TypeLabel())
 }
 
 func (tp *tvPlayer) title() string {
@@ -503,7 +505,7 @@ func (a *app) tvStopPlayer() {
 		a.tv.player = nil
 	}
 	a.dropPicture(modeTVBox)
-	if a.theater || a.fullScreen() {
+	if a.enlarged() {
 		a.setFullScreen(false)
 	}
 }
@@ -553,7 +555,7 @@ func (a *app) tvCheckpoint(force bool) {
 	route, _ := tp.route()
 	dur := tp.duration()
 	epIdx := tp.vodEpisodeIndex()
-	if t.store != nil {
+	if t.store != nil && !a.incognitoFor(hub.TVBox) { // 无痕模式 leaves no record here either (#1151)
 		_ = t.store.SaveHistory(tvbox.HistoryEntry{
 			SiteKey:     tp.site.Key,
 			SiteName:    tp.site.Name,
@@ -611,7 +613,6 @@ func (a *app) tvTogglePlay() {
 		a.tvCheckpoint(true)
 		tp.pauseMedia()
 	} else {
-		volumeNow.Store(a.loudness())
 		tp.playMedia(a.sound(modeTVBox))
 	}
 }
@@ -669,6 +670,7 @@ func (a *app) tvOpenVod(v tvbox.Vod) {
 // tvOpenVodAt opens v on siteKey at episode epIdx of route (or the first
 // route) from progress, waiting for the subscription when it is not loaded.
 func (a *app) tvOpenVodAt(siteKey string, v tvbox.Vod, epIdx int, route string, progress time.Duration) {
+	a.stopHoverPreview()
 	t := a.ensureTV()
 	if v.Folder && v.ID != "" {
 		// Posted: the click comes from inside the poster list, whose state
@@ -676,7 +678,7 @@ func (a *app) tvOpenVodAt(siteKey string, v tvbox.Vod, epIdx int, route string, 
 		a.post(func() { a.tvOpenFolder(siteKey, v) })
 		return
 	}
-	if v.ID == "" || v.ID == "msearchdetail" || v.ID == "no_data" {
+	if v.SearchOnly() {
 		// Recommendation walls (e.g. 豆瓣 / 片单) emit items with empty vod_id;
 		// clicking them jumps to global search across playable sites.
 		if title := strings.TrimSpace(v.Title); title != "" {
@@ -726,7 +728,7 @@ func (a *app) tvOpenVodAt(siteKey string, v tvbox.Vod, epIdx int, route string, 
 	if t.store != nil {
 		tp.favorite = t.store.IsFavorite(site.Key, v.ID)
 	}
-	if tvIsConfigCenterSite(site) {
+	if tvbox.IsConfigCenterSite(site) {
 		a.tvOpenConfigCard(tp)
 		return
 	}
@@ -774,6 +776,7 @@ func (a *app) tvOpenConfigCard(tp *tvPlayer) {
 // before, else the fastest probed site, else the first; the others become
 // the player's 片源.
 func (a *app) tvOpenMergedVod(m tvbox.MergedVod) {
+	a.stopHoverPreview()
 	t := a.ensureTV()
 	if len(m.Hits) == 0 {
 		return
@@ -892,7 +895,7 @@ var tvOriginalRoute = regexp.MustCompile(`原[画畫]|直[链鏈连連]`)
 
 func tvTranscodeRoute(flag string) bool {
 	name, _, _ := strings.Cut(flag, "#")
-	return strings.Contains(name, "转码") || strings.Contains(name, "轉碼") || strings.HasSuffix(name, "智") && tvMatchesPanApp(name, "夸克")
+	return strings.Contains(name, "转码") || strings.Contains(name, "轉碼") || strings.HasSuffix(name, "智") && tvbox.MatchesPanApp(name, "夸克")
 }
 
 func (a *app) tvTryTranscode(tp *tvPlayer, resume time.Duration) bool {
@@ -914,7 +917,7 @@ func (a *app) tvTryTranscode(tp *tvPlayer, resume time.Duration) bool {
 		if group != "" && otherGroup != "" && group != otherGroup {
 			continue
 		}
-		if !bare && !tvMatchesPanApp(target, name) {
+		if !bare && !tvbox.MatchesPanApp(target, name) {
 			continue
 		}
 		if match := tp.transcodeEpisode(r.Episodes); match >= 0 {
@@ -1079,7 +1082,7 @@ func (a *app) tvLoadDetail(tp *tvPlayer) {
 		ctx, cancel := context.WithTimeout(context.Background(), tvSiteTimeout(site, false))
 		d, err := svc.Detail(ctx, site, id)
 		cancel()
-		a.post(func() {
+		a.postTab(t, func() {
 			if a.tv != t || t.player != tp || tp.detailGen != gen {
 				return
 			}
@@ -1262,7 +1265,7 @@ func (a *app) tvResolve(tp *tvPlayer) {
 			res, err = svc.Play(rctx, site, route.Flag, ep.URL)
 		}
 		rcancel()
-		a.post(func() {
+		a.postTab(t, func() {
 			if a.tv != t || t.player != tp || tp.loadGen != gen || ctx.Err() != nil {
 				return
 			}
@@ -1329,7 +1332,7 @@ func (a *app) tvOpenStreamCore(tp *tvPlayer, resume time.Duration, keepPaused bo
 	ctx, cancel := context.WithCancel(context.Background())
 	tp.cancel = cancel
 	gen := tp.loadGen
-	pauseOnOpen := a.pauseOnOpen()
+	pauseOnOpen := a.pauseOnStreamOpen()
 	tp.loading, tp.errMsg = true, ""
 	tp.status = onOff(tp.live, "正在连接直播源…", "正在打开视频流…")
 	openFn := a.openTVStream
@@ -1350,7 +1353,7 @@ func (a *app) tvOpenStreamCore(tp *tvPlayer, resume time.Duration, keepPaused bo
 	vod := !tp.live
 	go func() {
 		pl, err := openFn(ctx, url, opts, native, vod)
-		a.post(func() { a.tvFinishStream(tp, gen, ctx, cancel, pl, resume, keepPaused || pauseOnOpen(), err) })
+		a.postTab(t, func() { a.tvFinishStream(tp, gen, ctx, cancel, pl, resume, keepPaused || pauseOnOpen(tp.live), err) })
 	}()
 }
 
@@ -1381,8 +1384,7 @@ func (a *app) tvFinishStream(tp *tvPlayer, gen int, ctx context.Context, cancel 
 				a.tvHandoff(tp, true)
 				return
 			}
-			reason := strings.TrimPrefix(err.Error(), media.ErrNeedsExternalPlayer.Error()+": ")
-			tp.errMsg = "内置播放器暂不支持此片源（" + reason + "），请点击「" + a.tvHandoffLabel() + "」使用外部播放器"
+			tp.errMsg = a.extOnlyText(err)
 			return
 		}
 		if !tp.live && a.tvFallbackVOD(tp, resume) {
@@ -1398,13 +1400,12 @@ func (a *app) tvFinishStream(tp *tvPlayer, gen int, ctx context.Context, cancel 
 	tp.watch = pictureWatch{}
 	tp.errMsg, tp.finished, tp.lineTries = "", false, 0
 	a.tvSyncMKVTracks(tp)
-	tp.applySpeed(a.speedOf(modeTVBox))
+	tp.applySpeed(a.rateOf(modeTVBox))
 	tp.lastAt, tp.resume = 0, 0
 	tp.startAt, tp.startPending = max(0, resume), !tp.live
 	if !a.tvApplyStart(tp, tp.duration()) && resume > 0 && !tp.live {
 		tp.seekMedia(resume) // checked again once the duration is known
 	}
-	volumeNow.Store(a.loudness())
 	if c := tp.cast; c != nil {
 		tp.paused = true // the renderer plays it
 		if !c.pending && c.src != tp.streamURL() {
@@ -1460,7 +1461,9 @@ func (a *app) tvSelectStream(tp *tvPlayer, idx int) {
 	}
 	pos := tp.currentPos()
 	tp.streamIdx = idx
+	off := len(tp.embedSubs) > 0 && tp.embedSubAuto && tp.embedSubNum == 0
 	tp.resetContainerTracks()
+	tp.embedSubAuto = off // turned off, it stays off
 	a.tvOpenStream(tp, pos)
 }
 
@@ -1482,7 +1485,7 @@ func (a *app) tvSyncMKVTracks(tp *tvPlayer) {
 	}
 	if len(subs) > 0 && tp.subIdx < 0 && !a.aiSub.manualOn && !tp.embedSubAuto {
 		tp.embedSubAuto = true
-		if pick := tvPickEmbeddedSubtitle(subs); pick != 0 {
+		if pick := pickEmbeddedSubtitle(subs, "zh"); pick != 0 {
 			tp.embedSubNum = pick
 		}
 	}
@@ -1641,7 +1644,7 @@ func (a *app) tvFetchMovy4K(tp *tvPlayer, episodeFallback bool) {
 		} else {
 			res, err = extra.FetchMovy4K(ctx, tmdbID, imdbID, queryTitle, year, series, node, season, ep)
 		}
-		a.post(func() {
+		a.postTab(t, func() {
 			if a.tv != t || t.player != tp {
 				return
 			}
@@ -1758,7 +1761,7 @@ func (a *app) tvSearchOnlineSubs(tp *tvPlayer) {
 		ctx, cancel := context.WithTimeout(context.Background(), tvRequestTimeout)
 		subs, err := extra.SearchOnlineSubtitles(ctx, q)
 		cancel()
-		a.post(func() {
+		a.postTab(t, func() {
 			if a.tv != t || t.player != tp {
 				return
 			}
@@ -1893,7 +1896,7 @@ func (a *app) tvLoadSubtitle(tp *tvPlayer, idx int) {
 		cues, err := svc.FetchSubtitle(ctx, track, hdrs)
 		index := tvbox.IndexSubtitles(cues)
 		cancel()
-		a.post(func() {
+		a.postTab(t, func() {
 			if a.tv != t || tp.subGen != gen {
 				return
 			}
@@ -1936,7 +1939,7 @@ func tvSubChoice(c *ui.Context, i int, name string, nth int, on bool) ui.Element
 		b.Background(vid.press)
 	}
 	return b.Children(func() {
-		ui.Text(c, tl(title)).FontSize(13).FontWeight(onOff(on, 700, 500)).TextColor(onOff(on, vid.accent, vid.text)).SingleLine()
+		ui.Text(c, tl(title)).FontSize(13).FontWeight(boldWeight(onOff(on, 700, 500))).TextColor(onOff(on, vid.accent, vid.text)).SingleLine()
 		if release != "" { // a release name breaks at its dots, having no spaces
 			ui.Text(c, tl(tvBreakDots.Replace(release))).FontSize(11.5).TextColor(vid.text.Alpha(0.55)).TextAlign(ui.Center).MaxLines(2)
 		}
@@ -1952,12 +1955,23 @@ func (a *app) tvHandoffLabel() string {
 	return "外部播放"
 }
 
+// extOnlyText is what a player says of a stream the built-in one cannot play
+// (media.ErrNeedsExternalPlayer), and what does.
+func (a *app) extOnlyText(err error) string {
+	reason := strings.TrimPrefix(err.Error(), media.ErrNeedsExternalPlayer.Error()+": ")
+	if codec, ok := strings.CutPrefix(reason, "MKV audio is "); ok {
+		reason = "声音格式是 " + codec
+	}
+	return "内置播放器暂不支持此片源（" + reason + "），请点击「" + a.tvHandoffLabel() + "」使用外部播放器"
+}
+
 // tvHandoff opens tp's stream in the player 设置 → 通用 chose, through the
-// loopback proxy when the stream needs headers. By hand it pauses the
-// built-in player, and without an external one copies the address. When auto
-// (默认使用外部播放器打开) the episode belongs to the external player: the
-// built-in one stays closed, and a missing or failing external player falls
-// back to it.
+// loopback proxy when the stream needs headers or is a spider's relay on this
+// computer, whose answers to Range only the proxy makes up for (probeRangeSize,
+// #1749). By hand it pauses the built-in player, and without an external one
+// copies the address. When auto (默认使用外部播放器打开) the episode belongs to
+// the external player: the built-in one stays closed, and a missing or failing
+// external player falls back to it.
 func (a *app) tvHandoff(tp *tvPlayer, auto bool) {
 	t := a.tv
 	if t == nil || tp == nil {
@@ -2000,16 +2014,23 @@ func (a *app) tvHandoff(tp *tvPlayer, auto bool) {
 	a.toast = "正在交给 " + player.Name + "…"
 	go func() {
 		target, release := src, func() {}
-		if len(headers) > 0 && (strings.HasPrefix(src, "http://") || strings.HasPrefix(src, "https://")) {
+		var err error
+		web := strings.HasPrefix(src, "http://") || strings.HasPrefix(src, "https://")
+		relay := web && isLoopbackURLHost(pluginURLHost(src))
+		if web && len(headers) > 0 || relay {
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-			u, rel, err := media.ExposeProxy(ctx, src, media.StreamOptions{Headers: headers, Client: client, FilterAds: filterAds}, vod)
+			u, rel, xerr := media.ExposeProxy(ctx, src, media.StreamOptions{Headers: headers, Client: client, FilterAds: filterAds}, vod)
 			cancel()
-			if err == nil {
+			if xerr == nil {
 				target, release, headers = u, rel, nil
+			} else if relay {
+				err = xerr // the relay's own address would only fail in the player, saying nothing
 			}
 		}
-		err := launch(player, target, title, headers)
-		a.post(func() {
+		if err == nil {
+			err = launch(player, target, title, headers)
+		}
+		a.postTab(t, func() {
 			current := a.tv == t && t.player == tp && tp.loadGen == gen
 			if err != nil {
 				release()
@@ -2125,7 +2146,7 @@ func (a *app) tvFinish(tp *tvPlayer) {
 	a.tvCheckpoint(true)
 	if tp.epIdx+1 < len(tp.episodes()) {
 		gen := tp.loadGen
-		a.post(func() {
+		a.postTab(t, func() {
 			if a.tv != t || t.player != tp || tp.loadGen != gen || !tp.finished {
 				return
 			}
@@ -2179,7 +2200,7 @@ func (a *app) tvPlayerView(c *ui.Context, t *tvApp) {
 func (a *app) tvWatchHeader(c *ui.Context, tp *tvPlayer) {
 	ui.Row(c.Key("tv-watch-head")).Gap(10).AlignItems(ui.Center).Children(func() {
 		ui.Column(c).Gap(4).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-			ui.Text(c, tl(tp.title())).FontSize(17).FontWeight(700).TextColor(pal.strong).SingleLine()
+			ui.Text(c, tl(tp.title())).FontSize(17).FontWeight(boldWeight(700)).TextColor(pal.strong).SingleLine()
 			var meta string
 			if tp.live {
 				meta = tvJoin(tp.channel.Group, fmt.Sprintf("线路 %d/%d", tp.lineIdx+1, len(tp.channel.URLs)))
@@ -2277,7 +2298,7 @@ func (a *app) tvStage(c *ui.Context, t *tvApp, tp *tvPlayer) {
 		subBottom := onOff(wantControls, float32(76), 28)
 		hasNative := tp.subLoading || tp.hasSubtitleActive()
 		if !a.syncAndDrawAISubtitle(c, "tv", tp.aiSubSource(), at, tp.paused, hasNative, subBottom, bounds.H) {
-			a.tvSubtitleOverlay(c, tp, at, subBottom, bounds.H)
+			a.tvSubtitleOverlay(c, tp, at, subBottom, bounds, wantControls)
 		}
 		a.tvStageStatus(c, tp)
 		a.boostBadge(c)
@@ -2290,26 +2311,32 @@ func (a *app) tvStage(c *ui.Context, t *tvApp, tp *tvPlayer) {
 		tp.hud.overlayHovered = a.tvStageTop(c, tp, alpha, wantControls)
 		a.tvControls(c, tp, at, dur, bounds.W, alpha, wantControls)
 		if !a.clear && tp.pl.vp != nil {
-			a.miniProgress(c, "tv-mini-progress", tp.at, dur, !tp.paused, alpha, pal.accent)
+			a.miniProgress(c, "tv-mini-progress", a.fullScreen(), tp.at, dur, !tp.paused, alpha, pal.accent)
 		}
 	})
 }
 
-// tvSubtitleOverlay draws the external or container-embedded subtitle cue at at.
-func (a *app) tvSubtitleOverlay(c *ui.Context, tp *tvPlayer, at time.Duration, bottom, stageH float32) {
-	if a.clear {
+// tvSubtitleOverlay draws the external or container-embedded subtitle cue at
+// at, in 清屏 too: the subtitle menu alone turns it off (#1746).
+func (a *app) tvSubtitleOverlay(c *ui.Context, tp *tvPlayer, at time.Duration, bottom float32, stage ui.Rect, controls bool) {
+	if isPictureTrack(tp.embedSubs, tp.embedSubNum) {
+		if prov := tp.trackProvider(); prov != nil {
+			tp.subPicture.draw(c, "tv-subtitle-picture-", prov, tp.embedSubNum, tp.pl.vp, a.mainVideo.orientationOf(tp.pl.vp), at, tp.paused,
+				a.speedOf(modeTVBox), stage, onOff(controls, bottom, 0))
+		}
 		return
 	}
+	tp.subPicture = subtitlePicture{}
 	text := tp.activeSubtitle(at)
 	if text == "" {
 		return
 	}
 	ui.Row(c.Key("tv-subtitle-layer")).Absolute().Left(48).Right(48).Bottom(bottom).
 		Justify(ui.Center).AlignItems(ui.End).PassThrough().ZIndex(6).Children(func() {
-		size := a.subtitleFont(stageH)
+		size := a.subtitleFont(stage.H)
 		ui.Box(c.Key("tv-subtitle-pill")).MaxWidth(size*44).Padding(size*0.36, size*0.82).Radius(10).
 			Background(ui.RGBA(0, 0, 0, 0.62)).PassThrough().Children(func() {
-			ui.Text(c, tl(text)).FontSize(size).FontWeight(600).TextColor(white).MaxLines(3).TextAlign(ui.Center).PassThrough()
+			ui.Text(c, tl(text)).FontSize(size).FontWeight(boldWeight(600)).TextColor(white).MaxLines(3).TextAlign(ui.Center).PassThrough()
 		})
 	})
 }
@@ -2324,7 +2351,7 @@ func (a *app) tvStageTop(c *ui.Context, tp *tvPlayer, alpha float32, active bool
 			hint = "这条线路来自解析接口，内置播放器可能无法播放；推荐用外部播放器打开"
 		}
 	}
-	showTitle := !a.clear && (a.theater || a.fullScreen()) && (alpha > 0.01 || active)
+	showTitle := !a.clear && a.enlarged() && (alpha > 0.01 || active)
 	if hint == "" && !showTitle {
 		return false
 	}
@@ -2349,10 +2376,10 @@ func (a *app) tvStageTop(c *ui.Context, tp *tvPlayer, alpha float32, active bool
 						a.setFullScreen(false)
 					}
 				}
-				ui.Text(c, tl(tp.title())).FontSize(15).FontWeight(700).TextColor(white).SingleLine().Shrink(1).MinWidth(0)
+				ui.Text(c, tl(tp.title())).FontSize(15).FontWeight(boldWeight(700)).TextColor(white).SingleLine().Shrink(1).MinWidth(0)
 				if ep, ok := tp.episode(); ok && !tp.live {
 					ui.Row(c).Height(24).PaddingX(9).Radius(12).AlignItems(ui.Center).Background(ui.RGBA(255, 255, 255, 0.16)).Children(func() {
-						ui.Text(c, tl(ep.Name)).FontSize(12).FontWeight(600).TextColor(white).SingleLine().MaxWidth(240)
+						ui.Text(c, tl(ep.Name)).FontSize(12).FontWeight(boldWeight(600)).TextColor(white).SingleLine().MaxWidth(240)
 					})
 				}
 			})
@@ -2463,7 +2490,7 @@ func (a *app) tvStageStatus(c *ui.Context, tp *tvPlayer) {
 	if tp.ext == tvExtHanded && tp.pl.vp == nil && !tp.loading {
 		ui.Column(c.Key("tv-ext-handed")).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().Padding(24).Gap(14).
 			Background(ui.RGBA(0, 0, 0, 0.6)).ZIndex(14).Children(func() {
-			ui.Text(c, tl("已交由 "+tp.extName+" 打开")).FontSize(15).FontWeight(600).TextColor(white)
+			ui.Text(c, tl("已交由 "+tp.extName+" 打开")).FontSize(15).FontWeight(boldWeight(600)).TextColor(white)
 			ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
 				if tvPrimaryButton(c, "tv-ext-builtin", "改用内置播放器", 32) {
 					a.tvUseBuiltIn(tp)
@@ -2560,7 +2587,7 @@ func (a *app) tvControls(c *ui.Context, tp *tvPlayer, at, dur time.Duration, w, 
 			if tp.live {
 				ui.Row(c).Height(22).PaddingX(8).Gap(5).Radius(11).Margin(0, 6, 0, 4).AlignItems(ui.Center).Background(ui.RGBA(255, 59, 48, 0.85)).Children(func() {
 					ui.Box(c).Size(6, 6).Radius(3).Background(white)
-					ui.Text(c, tl("直播")).FontSize(11.5).FontWeight(700).TextColor(white).SingleLine()
+					ui.Text(c, tl("直播")).FontSize(11.5).FontWeight(boldWeight(700)).TextColor(white).SingleLine()
 				})
 			} else {
 				shown := at
@@ -2592,7 +2619,7 @@ func (a *app) tvControls(c *ui.Context, tp *tvPlayer, at, dur time.Duration, w, 
 				a.tvSpeedMenu(c, tp)
 			}
 			if !tp.live {
-				a.dramaSkipMenu(c, show[tvBarSkip], "tv-skip", &tp.skip, at, dur, 0)
+				a.dramaSkipMenu(c, show[tvBarSkip], "tv-skip", &tp.skip, at, dur, skipHint{})
 			}
 			a.tvVolumeButton(c, tp)
 			a.fitButton(c, "tv-fit", fit)
@@ -2602,7 +2629,7 @@ func (a *app) tvControls(c *ui.Context, tp *tvPlayer, at, dur time.Duration, w, 
 			if iconButton(c.Key("tv-theater"), onOff(a.theater && !a.fullScreen(), iconUnfill, iconFillWindow), 16, white, onOff(a.theater && !a.fullScreen(), "退出网页全屏", "网页全屏")).Clicked() {
 				a.toggleTheater()
 			}
-			full := a.fullScreen()
+			full := a.videoFull()
 			if show[tvBarRotate] {
 				a.rotateVideoButton(c)
 			}
@@ -2787,7 +2814,7 @@ func (a *app) tvCastTo(tp *tvPlayer, dev tvbox.CastDevice) {
 			}
 		}
 		err := be.play(ctx, dev, target, title)
-		a.post(func() {
+		a.postTab(t, func() {
 			if a.tv != t || t.player != tp || tp.cast == nil || tp.cast.gen != gen {
 				release()
 				return
@@ -2833,7 +2860,7 @@ func (a *app) tvCastMenu(c *ui.Context, tp *tvPlayer) {
 	}
 	a.barMenu(c, "tv-cast-menu", btn, &tp.castOpen, 232, func() {
 		ui.Row(c.Key("tv-cast-head")).Height(30).PaddingX(8).Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, tl("投屏到电视")).FontSize(12.5).FontWeight(700).TextColor(vid.text).Grow(1).SingleLine()
+			ui.Text(c, tl("投屏到电视")).FontSize(12.5).FontWeight(boldWeight(700)).TextColor(vid.text).Grow(1).SingleLine()
 			re := ui.ButtonBase(c.Key("tv-cast-rescan")).Height(24).PaddingX(8).Radius(6).Center().FocusRing(false).Label(tl("重新扫描"))
 			if re.Hovered() {
 				re.Background(vid.press)
@@ -3003,9 +3030,9 @@ func tvEmbedSubChoice(c *ui.Context, trackNum uint64, title string, nth int, on 
 	return b.Children(func() {
 		ui.Row(c).Height(18).PaddingX(5).Radius(4).AlignItems(ui.Center).
 			Background(onOff(on, vid.accent.Alpha(0.22), ui.RGBA(255, 255, 255, 0.12))).Children(func() {
-			ui.Text(c, tl("内嵌")).FontSize(10.5).FontWeight(700).TextColor(onOff(on, vid.accent, vid.text.Alpha(0.75))).SingleLine()
+			ui.Text(c, tl("内嵌")).FontSize(10.5).FontWeight(boldWeight(700)).TextColor(onOff(on, vid.accent, vid.text.Alpha(0.75))).SingleLine()
 		})
-		ui.Text(c, tl(title)).FontSize(13).FontWeight(onOff(on, 700, 500)).TextColor(onOff(on, vid.accent, vid.text)).SingleLine().Shrink(1).MinWidth(0)
+		ui.Text(c, tl(title)).FontSize(13).FontWeight(boldWeight(onOff(on, 700, 500))).TextColor(onOff(on, vid.accent, vid.text)).SingleLine().Shrink(1).MinWidth(0)
 	})
 }
 
@@ -3088,7 +3115,7 @@ func (a *app) tvVolumeButton(c *ui.Context, tp *tvPlayer) {
 	btn := iconButton(c.Key("tv-volume"), onOff(a.muted || a.volume == 0, iconMuted, iconVolume), 17, white, "音量").HandleInput(a.volumeWheel(a.nudgeVolume))
 	a.volumeMenu(c, "tv-volume-menu", btn, &tp.volumeOpen, a.nudgeVolume, func() {
 		if v, ok := a.volumeControl(c, "tv-volume", "音量大小", a.loudness(), &a.bar().held); ok {
-			a.setVolume(v, false)
+			a.setVolumeManually(v, false)
 		}
 		m := iconButton(c.Key("tv-mute"), onOff(a.muted, iconMuted, iconVolume), 15, vid.text, onOff(a.muted, "取消静音", "静音")).AlignSelf(ui.Center)
 		if m.Clicked() {
@@ -3116,7 +3143,7 @@ func (a *app) tvDrawer(c *ui.Context, t *tvApp, tp *tvPlayer, width float32) {
 				})
 			}
 			ui.Column(c).Gap(3).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-				ui.Text(c, tl(onOff(tp.live, tvFirst(tp.channel.Group, "直播频道"), tp.title()))).FontSize(14).FontWeight(700).TextColor(pal.strong).SingleLine()
+				ui.Text(c, tl(onOff(tp.live, tvFirst(tp.channel.Group, "直播频道"), tp.title()))).FontSize(14).FontWeight(boldWeight(700)).TextColor(pal.strong).SingleLine()
 				sub := tp.sourceLabel()
 				if tp.live {
 					sub = fmt.Sprintf("%d 个频道", len(t.liveChannels()))
@@ -3165,7 +3192,7 @@ func (a *app) tvAltSources(c *ui.Context, tp *tvPlayer) {
 	}
 	siteSeen := make(map[string]int, len(tp.altSources))
 	ui.Column(c.Key("tv-alts")).Padding(10, 14, 2, 14).Gap(6).Children(func() {
-		ui.Text(c, tl(fmt.Sprintf("片源 (%d)", len(tp.altSources)))).FontSize(11.5).FontWeight(600).TextColor(pal.faint)
+		ui.Text(c, tl(fmt.Sprintf("片源 (%d)", len(tp.altSources)))).FontSize(11.5).FontWeight(boldWeight(600)).TextColor(pal.faint)
 		ui.Row(c.Key("tv-alts-wrap")).Wrap().Gap(6).Children(func() {
 			for i, v := range tp.altSources {
 				label := tvFirst(v.SiteName, v.SiteKey)
@@ -3260,7 +3287,7 @@ func (a *app) tvEpisodesBody(c *ui.Context, tp *tvPlayer) {
 		a.tvAltSources(c, tp)
 		if len(tp.detail.Routes) > 1 || (tp.site.Type == tvbox.SiteSpider && len(tp.detail.Routes) == 1) {
 			ui.Column(c.Key("tv-routes")).Padding(10, 14, 6, 14).Gap(6).Children(func() {
-				ui.Text(c, tl("线路")).FontSize(11.5).FontWeight(600).TextColor(pal.faint)
+				ui.Text(c, tl("线路")).FontSize(11.5).FontWeight(boldWeight(600)).TextColor(pal.faint)
 				ui.Row(c.Key("tv-routes-wrap")).Wrap().Gap(6).Children(func() {
 					for i, r := range tp.detail.Routes {
 						label := tvFirst(r.Flag, fmt.Sprintf("线路 %d", i+1))
@@ -3348,7 +3375,7 @@ func (a *app) tvEpisodesBody(c *ui.Context, tp *tvPlayer) {
 							btn.Background(pal.pillBg).Border(1, pal.cardBorder)
 						}
 						btn.Children(func() {
-							ui.Text(c, tl(label)).FontSize(12.5).FontWeight(onOff(active, 700, 500)).
+							ui.Text(c, tl(label)).FontSize(12.5).FontWeight(boldWeight(onOff(active, 700, 500))).
 								TextColor(onOff(active, pal.accent, pal.text)).SingleLine()
 						})
 						if btn.Clicked() && !active {
@@ -3546,7 +3573,7 @@ func (a *app) tvDetailBody(c *ui.Context, t *tvApp, tp *tvPlayer) {
 				}
 			})
 			ui.Column(c).Gap(8).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-				ui.Text(c, tl(tp.title())).FontSize(16).FontWeight(700).TextColor(pal.strong).MaxLines(3)
+				ui.Text(c, tl(tp.title())).FontSize(16).FontWeight(boldWeight(700)).TextColor(pal.strong).MaxLines(3)
 				ui.Row(c).Wrap().Gap(6).Children(func() {
 					for _, tag := range []string{v.Year, v.Area, v.TypeName, v.Lang, v.Remarks} {
 						if s := strings.TrimSpace(tag); s != "" {
@@ -3562,7 +3589,7 @@ func (a *app) tvDetailBody(c *ui.Context, t *tvApp, tp *tvPlayer) {
 		tvDetailLine(c, "导演", v.Director)
 		tvDetailLine(c, "主演", v.Actor)
 		if s := strings.TrimSpace(v.Content); s != "" {
-			ui.Text(c, tl("简介")).FontSize(12).FontWeight(600).TextColor(pal.faint)
+			ui.Text(c, tl("简介")).FontSize(12).FontWeight(boldWeight(600)).TextColor(pal.faint)
 			ui.Text(c, tl(s)).FontSize(13).LineHeight(1.55).TextColor(pal.text)
 		}
 		ui.Box(c).FillWidth().Height(1).Background(pal.hairline)
@@ -3580,7 +3607,7 @@ func tvDetailLine(c *ui.Context, k, v string) {
 		return
 	}
 	ui.Row(c).Gap(10).AlignItems(ui.Start).Children(func() {
-		ui.Text(c, tl(k)).FontSize(12).FontWeight(600).TextColor(pal.faint).Width(34).Shrink(0)
+		ui.Text(c, tl(k)).FontSize(12).FontWeight(boldWeight(600)).TextColor(pal.faint).Width(34).Shrink(0)
 		ui.Text(c, tl(v)).FontSize(12.5).TextColor(pal.text).MaxLines(4).Grow(1).Shrink(1).MinWidth(0)
 	})
 }
@@ -3617,7 +3644,7 @@ func (a *app) tvLiveDrawerBody(c *ui.Context, t *tvApp, tp *tvPlayer) {
 		}
 		row.Children(func() {
 			ui.Icon(c, iconLive).Size(14, 14).TextColor(onOff(active, pal.accent, pal.faint))
-			ui.Text(c, tl(ch.Name)).FontSize(13).FontWeight(onOff(active, 700, 500)).TextColor(onOff(active, pal.accent, pal.text)).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+			ui.Text(c, tl(ch.Name)).FontSize(13).FontWeight(boldWeight(onOff(active, 700, 500))).TextColor(onOff(active, pal.accent, pal.text)).SingleLine().Grow(1).Shrink(1).MinWidth(0)
 			if len(ch.URLs) > 1 {
 				ui.Text(c, tl(fmt.Sprintf("%d 线", len(ch.URLs)))).FontSize(11).TextColor(pal.faint).SingleLine()
 			}
@@ -3632,7 +3659,7 @@ func (a *app) tvLiveDrawerBody(c *ui.Context, t *tvApp, tp *tvPlayer) {
 func tvPrimaryButton(c *ui.Context, key, label string, h float32) bool {
 	b := ui.ButtonBase(c.Key(key)).Height(h).PaddingX(14).Radius(h / 2).Center().FocusRing(false).Label(tl(label))
 	b.Background(onOff(b.Hovered(), pal.accent.Alpha(0.86), pal.accent)).Children(func() {
-		ui.Text(c, tl(label)).FontSize(12.5).FontWeight(600).TextColor(white).SingleLine()
+		ui.Text(c, tl(label)).FontSize(12.5).FontWeight(boldWeight(600)).TextColor(white).SingleLine()
 	})
 	return b.Clicked()
 }

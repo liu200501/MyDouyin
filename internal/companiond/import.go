@@ -14,6 +14,7 @@ import (
 	"douyin/internal/companion"
 	"douyin/internal/davsync"
 	"douyin/internal/plugin"
+	"douyin/internal/securestore"
 	"douyin/internal/tvbox"
 )
 
@@ -82,7 +83,7 @@ func (s *Server) dataPath(rel string) string {
 }
 
 func (s *Server) mergeDataFile(rel string, in []byte, merge func(kept, in []byte) ([]byte, error)) error {
-	kept, _ := os.ReadFile(s.dataPath(rel))
+	kept, _ := securestore.ReadFile(s.dataPath(rel))
 	out, err := merge(kept, in)
 	if err != nil {
 		return errBadInput(rel + " 格式无效：" + err.Error())
@@ -106,25 +107,7 @@ func mergeTVFavorites(kept, in []byte) ([]byte, error) {
 // importPlugins installs the plugin packages in files, leaving one this
 // machine has at the same version or a newer one.
 func (s *Server) importPlugins(files map[string][]byte) (applied, skipped []string) {
-	const dir = "Douyin/plugins/"
-	bundles := map[string]plugin.Bundle{}
-	for rel, data := range files {
-		id, name, ok := strings.Cut(strings.TrimPrefix(rel, dir), "/")
-		if !ok || !strings.HasPrefix(rel, dir) || sanitizeBackupPluginID(id) == "" {
-			continue
-		}
-		b := bundles[id]
-		if b.Files == nil {
-			b = plugin.Bundle{ID: id, Files: map[string][]byte{}}
-		}
-		if name == "manifest.json" {
-			b.ManifestJSON = data
-		} else {
-			b.Files[name] = data
-		}
-		bundles[id] = b
-	}
-	for id, b := range bundles {
+	for id, b := range plugin.SyncBundles(files) {
 		var m plugin.Manifest
 		if json.Unmarshal(b.ManifestJSON, &m) != nil {
 			skipped = append(skipped, "plugin:"+id)
@@ -196,12 +179,12 @@ func (s *Server) importLogins(files map[string][]byte) (applied, skipped []strin
 		}
 	}
 	in = davsync.MergeAccountLists(in, func(rel string) []byte {
-		b, _ := os.ReadFile(s.dataPath(rel))
+		b, _ := securestore.ReadFile(s.dataPath(rel))
 		return b
 	})
 	for _, f := range in {
 		dest := s.dataPath(f.Path)
-		old, readErr := os.ReadFile(dest)
+		old, readErr := securestore.ReadFile(dest)
 		if err := writeAtomic0600(dest, f.Data); err != nil {
 			return applied, skipped, err
 		}

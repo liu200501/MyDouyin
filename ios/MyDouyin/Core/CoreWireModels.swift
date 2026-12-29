@@ -49,6 +49,32 @@ extension KeyedDecodingContainer {
     }
 }
 
+/// A switch that is on until turned off: `null` or a missing key decodes as true, where `Lenient` would turn it off.
+@propertyWrapper
+struct LenientOn: Codable, Sendable, Hashable {
+    var wrappedValue: Bool
+
+    init(wrappedValue: Bool) {
+        self.wrappedValue = wrappedValue
+    }
+
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        wrappedValue = container.decodeNil() ? true : try container.decode(Bool.self)
+    }
+
+    func encode(to encoder: any Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(wrappedValue)
+    }
+}
+
+extension KeyedDecodingContainer {
+    func decode(_ type: LenientOn.Type, forKey key: Key) throws -> LenientOn {
+        try decodeIfPresent(type, forKey: key) ?? LenientOn(wrappedValue: true)
+    }
+}
+
 // MARK: - JSON values
 
 /// Any JSON value: `extra` maps, event payloads and bridge params.
@@ -142,10 +168,23 @@ struct CoreErrorAction: RawRepresentable, WireDefaultable, Sendable, Expressible
 
 // MARK: - Errors (internal/core/errors.go)
 
+/// A read the platform held back for its verification (internal/core/errors.go VerifyChallenge).
+struct CoreVerifyChallenge: Codable, Sendable, Hashable {
+    @Lenient var pageUrl: String = ""
+    @Lenient var probeUrl: String = ""
+    /// Sign the probe for a page without keys of its own (#1520).
+    @Lenient var probeHeaders: [String: String] = [:]
+    /// The page would show no captcha, the login being another device's: only signing in here helps (#1704).
+    @Lenient var unsigned: Bool = false
+
+    var actionTitle: String { unsigned ? "本机重新登录" : "去验证" }
+}
+
 struct CoreErrorDetail: Codable, Sendable, Hashable {
     @Lenient var code: String = ""
     @Lenient var message: String = ""
     @Lenient var action: CoreErrorAction = .none
+    var verify: CoreVerifyChallenge? = nil
 }
 
 struct CoreErrorEnvelope: Codable, Sendable, Hashable {
@@ -162,6 +201,10 @@ struct CoreStartConfig: Codable, Sendable, Hashable {
     var enableRemoteWeb: Bool = false
     var apiPort: Int = 0
     var remotePort: Int = 0
+    /// Seconds east of UTC: Go cannot read the device's time zone, and would date everything in UTC (#1467).
+    var utcOffsetSec: Int = 0
+    /// What the core seals its login files with (`CoreRuntime.loginKey`), in base64.
+    var secretKey: String = ""
 }
 
 /// What `MyDouyinCoreStart` returns: where the API listens and its token.
@@ -186,6 +229,25 @@ struct CoreOK: Codable, Sendable, Hashable {
 
 // MARK: - Modes & browsing
 
+/// How a plugin asks for its works to be played (internal/plugin PlayerSpec, #1449); the user's own choice wins.
+struct CorePluginPlayer: WireDefaultable, Sendable {
+    @Lenient var flow: String = ""
+    @Lenient var fit: String = ""
+    @Lenient var title: String = ""
+
+    var playsVertically: Bool { flow == "vertical" }
+    var hidesTitle: Bool { title == "hidden" }
+
+    /// The scale `fit` names; nil when the plugin leaves it to the settings.
+    var scale: VideoScaleOption? {
+        switch fit {
+        case "cover": return .cropZoom
+        case "contain": return .fitCenter
+        default: return nil
+        }
+    }
+}
+
 struct CoreModeInfo: Codable, Sendable, Hashable {
     var id: ModeID
     @Lenient var name: String = ""
@@ -202,6 +264,7 @@ struct CoreModeInfo: Codable, Sendable, Hashable {
     @Lenient var isPlugin: Bool = false
     /// A plugin's manifest layout, e.g. "waterfall" for a note community.
     @Lenient var layout: String = ""
+    @Lenient var player: CorePluginPlayer = CorePluginPlayer()
 }
 
 struct CoreModesResponse: Codable, Sendable, Hashable {
@@ -243,6 +306,8 @@ struct CoreChannelTab: Codable, Sendable, Hashable {
 
 struct CoreChannelsResponse: Codable, Sendable, Hashable {
     @Lenient var channels: [CoreChannelTab] = []
+    /// 抖音 only: every tab, hidden ones too.
+    @Lenient var all: [CoreChannelTab] = []
 }
 
 struct CoreFilterOption: Codable, Sendable, Hashable {
@@ -272,6 +337,10 @@ struct CoreFeedPage: Codable, Sendable, Hashable {
     @Lenient var filters: [CoreFilterGroup] = []
     @Lenient var nextCursor: String = ""
     @Lenient var hasMore: Bool = false
+    /// Reads the items before these, in a list opened part way down.
+    @Lenient var prevCursor: String = ""
+    /// Why the items did not come when the hero did. Empty items without it are all there are.
+    var itemsError: CoreErrorDetail? = nil
 }
 
 struct CoreEpisode: Codable, Sendable, Hashable {
@@ -346,6 +415,7 @@ struct CoreCommentReply: Codable, Sendable, Hashable {
     @Lenient var liked: Bool = false
     @Lenient var images: [String] = []
     @Lenient var segments: [CoreCommentSegment] = []
+    @Lenient var translatable: Bool = false
 }
 
 /// A run of a comment's text (internal/core/model.go CommentSegment).
@@ -375,6 +445,8 @@ struct CoreComment: Codable, Sendable, Hashable {
     @Lenient var images: [String] = []
     @Lenient var replies: [CoreCommentReply] = []
     @Lenient var segments: [CoreCommentSegment] = []
+    /// Whether POST /api/v1/modes/{mode}/comments/translate has anything to do for `text`.
+    @Lenient var translatable: Bool = false
 }
 
 struct CoreCommentPage: Codable, Sendable, Hashable {
@@ -384,6 +456,8 @@ struct CoreCommentPage: Codable, Sendable, Hashable {
     /// The signed-in account may post here (POST /api/v1/modes/{mode}/comments).
     @Lenient var canPost: Bool = false
     @Lenient var total: Int64 = 0
+    /// Douyin's 大家都在搜 for the video, on the first page (#1683).
+    @Lenient var searchWord: String = ""
 }
 
 /// POST /api/v1/modes/{mode}/comments: a top-level comment, or a reply under `replyId`.
@@ -405,6 +479,11 @@ struct CoreCommentLikeResult: Codable, Sendable, Hashable {
     @Lenient var liked: Bool = false
 }
 
+/// POST /api/v1/modes/{mode}/comments/translate: texts, answered in Chinese, "" for one that is already or could not be.
+struct CoreCommentTranslation: Codable, Sendable, Hashable {
+    var texts: [String]
+}
+
 /// POST /api/v1/live/follows: a room link, share text or room number to follow (#1111).
 struct CoreLiveFollowRequest: Codable, Sendable, Hashable {
     var input: String
@@ -416,6 +495,14 @@ struct CoreBackupImportResult: Codable, Sendable, Hashable {
     @Lenient var added: Int = 0
     @Lenient var updated: Int = 0
     @Lenient var skipped: Int = 0
+}
+
+/// POST /api/v1/hongguo/check-updates: the 追剧 checked, and how many dramas have an update not seen yet.
+struct CoreHongguoUpdates: Codable, Sendable, Hashable {
+    @Lenient var checked: Int = 0
+    @Lenient var updated: Int = 0
+    /// The 出品方 followed that put out dramas not seen yet (#1707).
+    @Lenient var producers: Int = 0
 }
 
 /// The room followed; `added` is false when it already was.
@@ -452,7 +539,9 @@ struct CoreSearchSection: Codable, Sendable, Hashable {
     @Lenient var items: [CoreMediaCard] = []
     @Lenient var error: String = ""
     @Lenient var errorCode: String = ""
+    var verify: CoreVerifyChallenge? = nil
     @Lenient var nextCursor: String = ""
+    @Lenient var restCursor: String = ""
     @Lenient var localType3: [String] = []
     @Lenient var skippedType3: [String] = []
 }
@@ -476,6 +565,8 @@ struct CorePlayRequest: Codable, Sendable, Hashable {
     @Lenient var episodeIndex: Int = 0
     @Lenient var episodeId: String = ""
     @Lenient var quality: String = ""
+    /// The label of the quality to start in when `quality` names none (#1577); the core finds the nearest one.
+    @Lenient var wantQuality: String = ""
     @Lenient var audioQuality: String = ""
     @Lenient var audioTrack: String = ""
     @Lenient var extra: [String: JSONValue] = [:]
@@ -493,6 +584,7 @@ struct CoreRouteRef: Codable, Sendable, Hashable {
     @Lenient var id: String = ""
     @Lenient var name: String = ""
     @Lenient var active: Bool = false
+    @Lenient var episode: Int = 0
 }
 
 struct CoreSubtitle: Codable, Sendable, Hashable {
@@ -544,6 +636,11 @@ struct CorePlaySession: Codable, Sendable, Hashable {
     @Lenient var author: String = ""
     @Lenient var authorId: String = ""
     @Lenient var authorAvatar: String = ""
+    /// The day a short video was posted, as "2026-12-13", and the region, as "广东" (#1467).
+    @Lenient var pubTime: String = ""
+    @Lenient var ipLabel: String = ""
+    /// 抖音's words that AI made it or may have (#1685).
+    @Lenient var aiNotice: String = ""
     @Lenient var cover: String = ""
     @Lenient var isLive: Bool = false
     @Lenient var isVertical: Bool = false
@@ -558,6 +655,8 @@ struct CorePlaySession: Codable, Sendable, Hashable {
     @Lenient var resumePositionSec: Int = 0
     @Lenient var skipIntroSec: Int = 0
     @Lenient var skipOutroSec: Int = 0
+    /// The user sets the two for the title, as its site does not say them (`CoreSkipRule`).
+    @Lenient var canSetSkip: Bool = false
     @Lenient var qualities: [CoreQuality] = []
     @Lenient var audioQualities: [CoreQuality] = []
     @Lenient var audioTracks: [CoreQuality] = []
@@ -569,6 +668,24 @@ struct CorePlaySession: Codable, Sendable, Hashable {
     var danmaku: CoreDanmakuInfo = CoreDanmakuInfo()
     var actions: CorePlayActions = CorePlayActions()
     var nextCard: CoreMediaCard? = nil
+    /// A 图文 post's pictures; `streamUrl` is the music under them.
+    @Lenient var photos: [CoreSessionPhoto] = []
+    @Lenient var skipSegments: [CoreSkipSegment] = []
+}
+
+/// A stretch the SponsorBlock community marked, `category` its type; 空降助手 skips those whose `action` is "skip" (#1716).
+struct CoreSkipSegment: Codable, Sendable, Hashable {
+    @Lenient var id: String = ""
+    @Lenient var category: String = ""
+    @Lenient var action: String = ""
+    @Lenient var startSec: Double = 0
+    @Lenient var endSec: Double = 0
+}
+
+struct CoreSessionPhoto: Codable, Sendable, Hashable {
+    @Lenient var url: String = ""
+    @Lenient var width: Int = 0
+    @Lenient var height: Int = 0
 }
 
 struct CoreProgressReport: Codable, Sendable, Hashable {
@@ -722,6 +839,8 @@ struct CoreReadChapter: Codable, Sendable, Hashable {
     @Lenient var locked: Bool = false
     @Lenient var notice: String = ""
     @Lenient var images: [CoreReadImage] = []
+    /// "已完结" or "连载中" when the source reports it; empty when unknown (#1319).
+    @Lenient var bookStatus: String = ""
 }
 
 struct CoreReadProgress: Codable, Sendable, Hashable {
@@ -1051,6 +1170,27 @@ struct CoreCookie: Codable, Sendable, Hashable {
 
 // MARK: - Settings (internal/core/settings.go)
 
+/// What 推荐 and App 推荐 leave out, as the desktop's rule of the same name does (#1373).
+struct CoreDouyinFilter: Codable, Sendable, Hashable, WireDefaultable {
+    @Lenient var blockedAuthors: [CoreBlockedAuthor] = []
+    /// 增强过滤: `skipAds` leaves out shopping and sponsored videos too.
+    @Lenient var skipCommerce: Bool = false
+    /// `skipAds` applies to 精选 as well.
+    @Lenient var adsInPicks: Bool = false
+    /// 屏蔽关键词 (#1479), in 精选 as well.
+    @Lenient var keywords: [String] = []
+    /// 过滤图文 (#1681).
+    @Lenient var skipPhotos: Bool = false
+}
+
+struct CoreBlockedAuthor: Codable, Sendable, Hashable {
+    @Lenient var secUid: String = ""
+    @Lenient var uid: String = ""
+    @Lenient var name: String = ""
+
+    var label: String { [name, uid, secUid].first { !$0.isEmpty } ?? "" }
+}
+
 struct CoreSettings: Codable, Sendable, Hashable {
     /// "dark" or "oled".
     @Lenient var theme: String = "dark"
@@ -1062,12 +1202,18 @@ struct CoreSettings: Codable, Sendable, Hashable {
     @Lenient var skipLive: Bool = false
     /// Douyin tabs left out of its top bar, by channel id (#753).
     @Lenient var hiddenDouyinChannels: [String] = []
+    /// 跳过广告带货, off until turned on.
+    @Lenient var skipAds: Bool = false
+    @Lenient var douyinFilter = CoreDouyinFilter()
     @Lenient var autoNext: Bool = true
+    @Lenient var autoNextShuffle: Bool = false
     @Lenient var danmaku: Bool = true
     @Lenient var danmakuDensity: Double = 1
     @Lenient var danmakuSize: Double = 1
     @Lenient var danmakuOpacity: Double = 0.85
     @Lenient var danmakuArea: Double = 0.35
+    @Lenient var danmakuBehindHeader: Bool = false
+    @Lenient var showAINotice: Bool = false
     @Lenient var danmakuBlock: [String] = []
     @Lenient var subtitles: Bool = true
     @Lenient var subtitleBilingual: Bool = true
@@ -1082,11 +1228,21 @@ struct CoreSettings: Codable, Sendable, Hashable {
     @Lenient var defaultMode: ModeID = "tvbox"
     /// A quality name, or "" for automatic.
     @Lenient var preferredQuality: String = ""
+    /// YouTube videos play as the account where that spares them an ad's wait (#1349); off, only when YouTube wants a sign-in.
+    @LenientOn var youtubeSignedPlay: Bool = true
     /// "" (Dolby first), flac, 192k, 132k or 64k.
     @Lenient var biliAudioQuality: String = ""
     /// B站空降助手 (#1140): Core asks `biliSponsorServer`, a SponsorBlock-compatible server, for segments to skip.
     @Lenient var biliSponsor: Bool = false
     @Lenient var biliSponsorServer: String = ""
+    /// What it does with each type of segment the user picked for (#1716).
+    @Lenient var biliSponsorPolicy: [String: String] = [:]
+    /// TikTok's and YouTube's captions and comments show in Chinese without a tap on each (#1651).
+    @Lenient var autoTranslate: Bool = false
+    /// 无痕模式 (#1645): plays leave no record and 继续观看 hides what is there until it is off again.
+    @Lenient var incognito: Bool = false
+    /// The platforms, by mode ID, where 无痕模式 differs from `incognito`.
+    @Lenient var incognitoSources: [String: Bool] = [:]
     @Lenient var hiddenModes: [ModeID] = []
     @Lenient var newModesDisabled: Bool = false
     @Lenient var knownModes: [ModeID] = []
@@ -1094,6 +1250,50 @@ struct CoreSettings: Codable, Sendable, Hashable {
 
 struct CoreProxyUpdate: Codable, Sendable, Hashable {
     var proxyUrl: String
+}
+
+// MARK: - WebDAV sync (internal/core/webdav.go, webdav_sync.go)
+
+/// `GET/PUT /api/v1/webdav`: the folder devices sync through, its secrets told only as set.
+struct CoreWebDAVView: Codable, Sendable, Hashable {
+    @Lenient var url: String = ""
+    @Lenient var dir: String = ""
+    @Lenient var user: String = ""
+    @Lenient var passwordSet: Bool = false
+    @Lenient var passphraseSet: Bool = false
+    @Lenient var autoSync: Bool = false
+    /// When the last sync went through, in Unix ms; 0 for never. It sent `syncUp` items and took in `syncDown`.
+    @Lenient var syncedAt: Int = 0
+    @Lenient var syncUp: Int = 0
+    @Lenient var syncDown: Int = 0
+    @Lenient var syncError: String = ""
+
+    /// 同步状态: the last sync and what it moved, or why it failed.
+    func status(in timeZone: TimeZone = .current) -> String {
+        if !syncError.isEmpty { return "同步失败：\(syncError)" }
+        guard syncedAt > 0 else { return "还没有同步过" }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = timeZone
+        formatter.dateFormat = "MM-dd HH:mm"
+        let at = formatter.string(from: Date(timeIntervalSince1970: Double(syncedAt) / 1000))
+        return "上次同步 \(at) · 上传 \(syncUp) / 拉取 \(syncDown)"
+    }
+}
+
+/// `PUT /api/v1/webdav`: the fields to change; nil leaves one as it is.
+struct CoreWebDAVPatch: Codable, Sendable, Hashable {
+    var url: String?
+    var dir: String?
+    var user: String?
+    var password: String?
+    var passphrase: String?
+    var autoSync: Bool?
+}
+
+/// `POST /api/v1/webdav/sync`: a sync now, or with `resumed`, as the app comes and goes, one if it is on and due.
+struct CoreWebDAVSyncRequest: Codable, Sendable, Hashable {
+    var resumed: Bool
 }
 
 // MARK: - Companion (internal/core/companion.go)
@@ -1154,9 +1354,35 @@ struct CoreCompanionStatus: Codable, Sendable, Hashable {
     @Lenient var saved: [CoreSavedCompanion] = []
 }
 
+/// A television on the LAN the core can send a stream to (#1587).
+struct CoreCastDevice: Codable, Sendable, Hashable {
+    var id: String
+    var name: String
+}
+
+/// What a television was sent.
+struct CoreCastSession: Codable, Sendable, Hashable {
+    var device: CoreCastDevice
+    @Lenient var title: String = ""
+}
+
+/// GET /api/v1/cast/devices: a fresh scan, some 3 s long, and the cast under way.
+struct CoreCastStatus: Codable, Sendable, Hashable {
+    @Lenient var devices: [CoreCastDevice] = []
+    var casting: CoreCastSession? = nil
+}
+
+struct CoreCastRequest: Codable, Sendable, Hashable {
+    var sessionId: String
+    var deviceId: String
+    var title: String
+}
+
 struct CoreCompanionSyncResult: Codable, Sendable, Hashable {
     @Lenient var files: Int = 0
     @Lenient var history: Int = 0
+    /// The computer's plugins this device did not take, each with why (#1215).
+    @Lenient var skippedPlugins: [String] = []
 }
 
 struct CoreActivateCompanionRequest: Codable, Sendable, Hashable {
@@ -1191,6 +1417,28 @@ struct CoreDownloadRequest: Encodable, Sendable, Hashable {
 }
 
 /// One download job; the `download.updated` event carries the same shape.
+/// One of 番茄's 自定义书源 (#1652); one not `readable` only finds books.
+struct CoreFanqieSource: Codable, Sendable, Hashable {
+    @Lenient var id: String = ""
+    @Lenient var name: String = ""
+    @Lenient var baseUrl: String = ""
+    @Lenient var enabled: Bool = false
+    @Lenient var readable: Bool = false
+}
+
+struct CoreFanqieSources: Codable, Sendable, Hashable {
+    @Lenient var sources: [CoreFanqieSource] = []
+    /// How many an import added.
+    @Lenient var added: Int = 0
+}
+
+/// How many seconds are left out at either end of each episode of the title `id`; both 0 for none.
+struct CoreSkipRule: Codable, Sendable, Hashable {
+    @Lenient var id: String = ""
+    @Lenient var introSec: Int = 0
+    @Lenient var outroSec: Int = 0
+}
+
 struct CoreDownloadItem: Codable, Sendable, Hashable {
     @Lenient var jobId: String = ""
     @Lenient var source: ModeID = ModeID()
@@ -1203,7 +1451,7 @@ struct CoreDownloadItem: Codable, Sendable, Hashable {
     @Lenient var episodeIndex: Int = 0
     @Lenient var episodeId: String = ""
     @Lenient var quality: String = ""
-    /// "video" or "audio".
+    /// "video", "audio" or "comic", a chapter the reader opens and no player.
     @Lenient var mediaType: String = ""
     /// "progressive" (one file at `filePath`) or "hls" (a local bundle the core serves at `fileUrl`).
     @Lenient var streamType: String = ""
@@ -1215,6 +1463,9 @@ struct CoreDownloadItem: Codable, Sendable, Hashable {
     @Lenient var bytesTotal: Int64 = 0
     @Lenient var filePath: String = ""
     @Lenient var fileUrl: String = ""
+    @Lenient var skipIntroSec: Int = 0
+    @Lenient var skipOutroSec: Int = 0
+    @Lenient var canSetSkip: Bool = false
     @Lenient var error: String = ""
     @Lenient var createdAt: String = ""
     @Lenient var updatedAt: String = ""
@@ -1231,6 +1482,7 @@ struct CoreDownloadItem: Codable, Sendable, Hashable {
     }
 
     var isAudio: Bool { mediaType == "audio" }
+    var isComic: Bool { mediaType == "comic" }
 
     /// The finished single file, when it is still on disk.
     func localFile(fileExists: (String) -> Bool = FileManager.default.fileExists(atPath:)) -> URL? {
@@ -1272,6 +1524,7 @@ struct CoreEvent: Codable, Sendable, Hashable {
     static let downloadUpdated = "download.updated"
     static let pluginSettingsUpdated = "plugin.settings_updated"
     static let toast = "toast"
+    static let webdavSynced = "webdav.synced"
 }
 
 // MARK: - Plugin settings (internal/core/model.go PluginSettingsWire)
@@ -1353,6 +1606,73 @@ struct CoreWebEvalParams: Codable, Sendable, Hashable {
 struct CoreWebEvalResult: Codable, Sendable, Hashable {
     var value: String
     var cookies: [CoreCookie]
+}
+
+// MARK: - Douyin share to friends (internal/core/mode_douyin_dm.go)
+
+struct CoreDouyinShareFriend: Codable, Sendable, Hashable {
+    var id: String
+    @Lenient var uid: String = ""
+    @Lenient var name: String = ""
+    @Lenient var nickname: String = ""
+    @Lenient var avatar: String = ""
+    @Lenient var group: Bool = false
+}
+
+struct CoreDouyinShareFriendsResponse: Codable, Sendable, Hashable {
+    @Lenient var friends: [CoreDouyinShareFriend] = []
+}
+
+struct CoreDouyinShareRequest: Codable, Sendable, Hashable {
+    var videoId: String
+    var targetId: String
+    var name: String
+    @Lenient var avatar: String = ""
+    @Lenient var group: Bool = false
+    @Lenient var note: String = ""
+}
+
+struct CoreDouyinShareResult: Codable, Sendable, Hashable {
+    @Lenient var ok: Bool = false
+    @Lenient var unconfirmed: Bool = false
+    @Lenient var noteError: String = ""
+    @Lenient var message: String = ""
+}
+
+// MARK: - Douyin 私信 (internal/core/mode_douyin_dm.go)
+
+struct CoreDMConversation: Codable, Sendable, Hashable {
+    @Lenient var id: String = ""
+    @Lenient var name: String = ""
+    @Lenient var avatar: String = ""
+    @Lenient var group: Bool = false
+    @Lenient var lastText: String = ""
+    /// Unix ms, 0 with no message.
+    @Lenient var lastAt: Int64 = 0
+    @Lenient var unread: Int = 0
+}
+
+struct CoreDMInbox: Codable, Sendable, Hashable {
+    @Lenient var conversations: [CoreDMConversation] = []
+}
+
+struct CoreDMMessage: Codable, Sendable, Hashable {
+    /// "text", "tip", "sticker", "share" or "picture".
+    @Lenient var kind: String = ""
+    @Lenient var mine: Bool = false
+    @Lenient var sender: String = ""
+    @Lenient var senderAvatar: String = ""
+    @Lenient var text: String = ""
+    @Lenient var image: String = ""
+    var share: CoreMediaCard?
+    /// Unix ms.
+    @Lenient var at: Int64 = 0
+}
+
+/// A conversation's messages, oldest first.
+struct CoreDMThread: Codable, Sendable, Hashable {
+    var conversation: CoreDMConversation
+    @Lenient var messages: [CoreDMMessage] = []
 }
 
 // MARK: - Coding

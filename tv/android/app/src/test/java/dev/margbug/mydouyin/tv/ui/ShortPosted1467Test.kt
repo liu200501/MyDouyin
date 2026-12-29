@@ -43,6 +43,7 @@ class ShortPosted1467Test {
     private var author = "作者"
     private var pubTime = ""
     private var ipLabel = ""
+    private var aiNotice = ""
 
     @Before fun setUp() {
         core.start()
@@ -53,10 +54,11 @@ class ShortPosted1467Test {
                     val r = CoreJson.decodeFromString(PlayRequest.serializer(), body)
                     PhoneTestCore.json(CoreJson.encodeToString(PlaySession(
                         "s-${r.id}", Mode.DOUYIN, r.id, title = "一条旧新闻", author = author, authorId = "sec",
-                        pubTime = pubTime, ipLabel = ipLabel,
+                        pubTime = pubTime, ipLabel = ipLabel, aiNotice = aiNotice,
                         streamUrl = core.server.url("/${r.id}.mp4").toString(), isVertical = true, durationSec = 15,
                     )))
                 }
+                path == "/api/v1/settings" && req.method == "PUT" -> PhoneTestCore.json(body)
                 path.endsWith(".mp4") -> PhoneTestCore.json("", code = 404)
                 else -> null
             }
@@ -100,6 +102,17 @@ class ShortPosted1467Test {
         pubTime = "2024-05-03"
         open()
         assertEquals(1, inCaption(" · 2024-05-03").size)
+    }
+
+    /** #1685: 抖音's notice that AI made it is the caption's last line, so it hides with the caption; off until asked for (#1698). */
+    @Test fun theAINoticeStandsUnderTheTitleOnceTurnedOn() {
+        aiNotice = "作者声明：内容由 AI 生成"
+        open()
+        assertEquals(0, inCaption(aiNotice).size)
+        compose.runMain { vms.last().updateSettings { it.copy(showAINotice = true) } }
+        compose.waitForIdle()
+        compose.saveUiCapture("1685-android")
+        assertTrue(inCaption("一条旧新闻").single().boundsInRoot.bottom <= inCaption(aiNotice).single().boundsInRoot.top)
     }
 
     @Test fun nothingFollowsAnUndatedVideo() {

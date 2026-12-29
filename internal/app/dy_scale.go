@@ -94,7 +94,9 @@ func (a *app) setVideoZoom(z float32) {
 	if !st.zoomed() && a.dyScale.option().zoom > 1 {
 		a.dyScale = dyScaleFit
 	}
-	a.toast = zoomToast(st.zoom)
+	if !a.scaleOpen { // its menu shows the zoom, and the toast would lie over the menu's buttons
+		a.toast = zoomToast(st.zoom)
+	}
 }
 
 // wheelZoom is the zoom z goes to for ev, a Ctrl/Cmd+Wheel turn or a
@@ -271,7 +273,7 @@ func (a *app) scaleMenu(c *ui.Context, w float32, live bool) {
 		color = white
 	}
 	b.Children(func() {
-		ui.Text(c, tl(shown)).FontSize(12.5).FontWeight(600).TextColor(color).SingleLine()
+		ui.Text(c, tl(shown)).FontSize(12.5).FontWeight(boldWeight(600)).TextColor(color).SingleLine()
 	})
 	if b.Clicked() {
 		a.scaleOpen = !a.scaleOpen

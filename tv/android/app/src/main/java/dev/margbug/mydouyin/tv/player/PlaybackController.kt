@@ -19,6 +19,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
+import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
@@ -47,13 +48,15 @@ import dev.margbug.mydouyin.tv.core.ProgressReport
 import dev.margbug.mydouyin.tv.core.QualityOption
 import dev.margbug.mydouyin.tv.core.StreamType
 import dev.margbug.mydouyin.tv.core.SubtitleTrack
+import dev.margbug.mydouyin.tv.core.SkipSegment
 import dev.margbug.mydouyin.tv.core.TvSettings
-import dev.margbug.mydouyin.tv.core.isDouyinShortVideo
+import dev.margbug.mydouyin.tv.core.turnsForOneVideo
 import dev.margbug.mydouyin.tv.core.legacyAmlogic
 import dev.margbug.mydouyin.tv.core.legacyHevcDecoder
 import java.io.EOFException
 import java.net.ProtocolException
 import java.net.SocketException
+import java.util.Locale
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -132,12 +135,17 @@ class PlaybackController(
      * names none.
      */
     private val onVodDecodeFailure: (failedLines: Int?) -> Boolean = { false },
-    /** Re-resolves a TVBox stream after its pinned direct URL expires or returns malformed media. */
-    private val onVodStreamError: (PlaybackException, Long) -> Boolean = { _, _ -> false },
+    /**
+     * An on-demand stream broke or stands still at a position: the owner resolves it again there, or opens the
+     * plugin line after it (nextLine), and returns false when there is none (#1127, #1752).
+     */
+    private val onVodStreamError: (positionMs: Long, nextLine: Boolean) -> Boolean = { _, _ -> false },
     /** Nothing decodes the title, live or not: the owner may move a feed on to its next card (#1451). */
     private val onUndecodable: () -> Unit = {},
     /** YouTube 空降助手 (#758): whether playing into a sponsor, intro or outro SponsorBlock marked skips it. */
     private val youtubeSponsorBlock: () -> Boolean = { false },
+    /** The label of the embedded subtitle picked last (#1610), "" when a file beside the stream was. */
+    private val embeddedSubtitlePick: () -> String = { "" },
     /** Whether this is a TV, whose old MediaTek decoders garble portrait 1080P without failing (#1030). */
     private val isTv: Boolean = false,
     /** Whether the TV interface shows, which a box detected as a touch device gets too (#489). */
@@ -225,6 +233,12 @@ class PlaybackController(
     /** Embedded audio tracks exposed by ExoPlayer for DirectPlay containers (e.g. multi-audio MKV/MP4). */
     var embeddedAudioTracks by mutableStateOf<List<QualityOption>>(emptyList())
         private set
+    /** The subtitle tracks inside the stream, as an MKV's (#1610). [subtitleId] is one's id while it shows. */
+    var embeddedSubtitles by mutableStateOf<List<EmbeddedSubtitle>>(emptyList())
+        private set
+    /** What the embedded subtitle shows now: text, or PGS's pictures. */
+    var embeddedCues by mutableStateOf<List<androidx.media3.common.text.Cue>>(emptyList())
+        private set
 
     val danmaku = DanmakuScheduler()
     /** The live room's newest chat lines (at most [MAX_LIVE_CHAT]) for the phone player's 弹幕 tab. */
@@ -280,7 +294,7 @@ class PlaybackController(
     private var endedFired = false
     /** True while paused by the sleep timer, so [suspend] tears down instead of keeping audio alive. */
     private var pausedForSleep = false
-    /** True while [MainActivity.onStop] left pure-audio Ximalaya playback running in the background. */
+    /** True while [AppActivity.onStop] left pure-audio Ximalaya playback running in the background. */
     private var suspendedInBackground = false
     private var audioServiceRunning = false
     private var lastAudioNotifTitle = ""
@@ -315,6 +329,8 @@ class PlaybackController(
             buffering = state == Player.STATE_BUFFERING
             if (state == Player.STATE_READY) {
                 vodStreamReady = true
+                vodRecovering = false
+                vodRetryAtMs = null
                 player?.let { p ->
                     if (p.playbackParameters.speed != rate) p.setPlaybackSpeed(rate)
                     applyPendingTailSeek(p.duration)
@@ -332,9 +348,14 @@ class PlaybackController(
             handlePlayerError(e)
         }
         override fun onVideoSizeChanged(size: VideoSize) = onVideoSize(size)
+        override fun onCues(cueGroup: CueGroup) {
+            embeddedCues = cueGroup.cues
+        }
         override fun onTracksChanged(tracks: Tracks) {
             if (switching) return
             embeddedAudioTracks = extractEmbeddedAudioTracks(tracks)
+            embeddedSubtitles = extractEmbeddedSubtitles(tracks)
+            pickEmbeddedSubtitle()
             checkVideoDecodable(tracks)
         }
     }
@@ -363,11 +384,14 @@ class PlaybackController(
         liveEchoes.clear()
         loadedSegments.clear()
         embeddedAudioTracks = emptyList()
+        embeddedSubtitles = emptyList()
         switching = true
         switchingTo = null
         pausedForSleep = false
         renderedFirstFrame = false
         vodStreamReady = false
+        vodRecovering = false
+        vodRetryAtMs = null
         preserveSeriesFrame = false
         buffering = true
         error = null
@@ -376,7 +400,7 @@ class PlaybackController(
         resetLiveRecovery()
         placeholderAspect = targetCard?.let { expectedAspectFor(it) } ?: videoAspect
         // A queued card can repeat the same video ID. Restore orientation before it resolves.
-        if (targetCard != null && session?.isDouyinShortVideo == true && !landscapeLocked) manualLandscape = null
+        if (targetCard != null && session?.turnsForOneVideo == true && !landscapeLocked) manualLandscape = null
         measuredAspect = null
         player?.let { p ->
             p.playWhenReady = false
@@ -420,12 +444,15 @@ class PlaybackController(
         vodDanmaku = VodDanmaku()
         loadedSegments.clear()
         embeddedAudioTracks = emptyList()
+        embeddedSubtitles = emptyList()
         switching = true
         switchingTo = null
         preserveSeriesFrame = true
         pausedForSleep = false
         renderedFirstFrame = false
         vodStreamReady = false
+        vodRecovering = false
+        vodRetryAtMs = null
         buffering = true
         error = null
         endedFired = false
@@ -510,11 +537,16 @@ class PlaybackController(
         if (!sameItem) {
             sponsorDone.clear()
             sponsorSkip = null
+            sponsorOffer = null
         }
-        val sameHongguoDrama = sameItem && session.source == Mode.HONGGUO
-        if (!sameEpisode && !sameHongguoDrama && !landscapeLocked) manualLandscape = null
+        // A series keeps the way it was turned from episode to episode (#673, #1542). MyTV may open the next one
+        // on another site, under that site's id. B 站's parts are videos of their own.
+        val sameSeries = previous?.source == session.source && session.source != Mode.BILI &&
+            (sameItem || this.request?.id == request.id)
+        if (!sameEpisode && !sameSeries && !landscapeLocked) manualLandscape = null
         measuredAspect = null
         embeddedAudioTracks = emptyList()
+        embeddedSubtitles = emptyList()
         if (session.source != Mode.BILI || session.isLive != previous?.isLive) biliAudioOnly = false
         this.session = session.keepingWatchedFrom(previous)
         this.request = request
@@ -525,6 +557,7 @@ class PlaybackController(
         pausedForSleep = false
         renderedFirstFrame = keepRendered
         vodStreamReady = keepRendered
+        vodRetryAtMs = null
         preserveSeriesFrame = keepSeriesFrame
         error = null
         endedFired = false
@@ -543,7 +576,9 @@ class PlaybackController(
         } else {
             clearPendingTailSeek()
             var start = if (session.isLive) 0 else (startAtSec ?: session.resumePositionSec)
-            if (!session.isLive && settings().skipIntroOutro && session.skipIntroSec > 0 && start < session.skipIntroSec) start = session.skipIntroSec
+            // As on the desktop, a rule longer than the episode is left alone.
+            val hasIntro = session.durationSec == 0 || session.durationSec > session.skipIntroSec + 15
+            if (!session.isLive && settings().skipIntroOutro && hasIntro && start < session.skipIntroSec) start = session.skipIntroSec
             resumeAtMs = start * 1000L
         }
         firstFrameAnchorMs = resumeAtMs
@@ -583,7 +618,9 @@ class PlaybackController(
         buffering = false
         error = null
         cues = null
+        embeddedCues = emptyList()
         embeddedAudioTracks = emptyList()
+        embeddedSubtitles = emptyList()
         danmaku.clear()
         vodDanmaku = VodDanmaku()
         liveChatItems = emptyList()
@@ -592,6 +629,8 @@ class PlaybackController(
         boosted = false
         resetLiveRecovery()
         vodStreamReady = false
+        vodRecovering = false
+        vodRetryAtMs = null
         vodStreamRecoveryKey = null
         vodStreamRecoveries.clear()
     }
@@ -615,6 +654,10 @@ class PlaybackController(
      * before it can break at the same spot again, so the budget is by time, not reset by readiness (#1198).
      */
     private val vodStreamRecoveries = ArrayList<Long>()
+    /** True from resolving a stream again until it plays: should it fail before that, its line has failed (#1752). */
+    private var vodRecovering = false
+    /** Where to resolve the title again from when 播放 is pressed after the core could not do so, or null (#1752). */
+    private var vodRetryAtMs: Long? = null
 
     private fun onVodCodecOrFreezeError(
         s: PlaySession,
@@ -625,8 +668,8 @@ class PlaybackController(
         if (player == null || s.isLive || s.source == Mode.XIMALAYA) return false
         // Software decoding was the way to keep the quality (#1030); failing too, the quality goes.
         if (builtSoftwareVideo && s.decodesInSoftware) return softwareDecodeFailed(s, reason, failed)
-        // A format past every decoder's declared profile or level fails the same way on a fresh
-        // player, as High@5.2 AVC on MTK tablets (#930): step down at once instead. Not one that has
+        // A format past every decoder's declared profile or level that none would start on fails the same
+        // way on a fresh player, as High@5.2 AVC on MTK tablets (#930): step down at once instead. Not one that has
         // played here: 红果 declares Level 5.1 at every quality, past what old TV decoders claim, so a
         // single failure between episodes took 1080P to 720P, and the next one to 540P (#1278).
         val beyondDecoders = beyondDevice && failed?.decodeKey !in playedFormats
@@ -719,8 +762,8 @@ class PlaybackController(
 
     /**
      * Software decoding of [s] failed, fell behind or is not there (#1030): back to hardware at the finest
-     * lower quality, which later titles from the source start at. With nothing lower, software stays, the
-     * best this device does, and false says nothing changed.
+     * lower quality, for this title alone. With nothing lower, software stays, the best this device
+     * does, and false says nothing changed.
      */
     private fun softwareDecodeFailed(s: PlaySession, reason: String, failed: Format?): Boolean {
         diagnostics.record("software_decode_failed $reason")
@@ -781,6 +824,7 @@ class PlaybackController(
      * surface first, so a new player on the same view does not find it still connected (#930).
      */
     private fun releasePlayer(p: ExoPlayer) {
+        tvAudioFocus?.stopAsking()
         p.removeListener(listener)
         p.addListener(releaseWatch)
         p.clearVideoSurface()
@@ -808,8 +852,12 @@ class PlaybackController(
             e.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED ||
             interruptedStream(e)
 
-    private fun tryVodStreamRecovery(s: PlaySession, e: PlaybackException): Boolean {
-        if (s.isLive || s.source != Mode.TVBOX || !vodStreamReady || !recoverableVodStreamError(e)) return false
+    /**
+     * Resolves an on-demand stream that broke or stands still again where it got to, as leaving the video and coming
+     * back does (#1127, #1752). When that did not help, a plugin's next line opens. False when nothing is left to try.
+     */
+    private fun recoverVodStream(s: PlaySession, reason: String, budget: Int = 1): Boolean {
+        if (s.isLive || s.source == Mode.XIMALAYA || s.sessionId.isEmpty() || !vodStreamReady && !vodRecovering) return false
         val r = request ?: return false
         val key = listOf(r.source.id, r.id, r.routeId, r.episodeIndex, r.episodeId, r.quality, r.audioQuality).joinToString("|")
         if (key != vodStreamRecoveryKey) {
@@ -818,11 +866,19 @@ class PlaybackController(
         }
         val now = clockMs()
         vodStreamRecoveries.removeAll { now - it >= VOD_STREAM_RECOVERY_WINDOW_MS }
-        if (vodStreamRecoveries.size >= MAX_VOD_STREAM_RECOVERIES) return false
-        vodStreamRecoveries += now
+        val nextLine = !vodStreamReady || vodStreamRecoveries.size >= budget
         val positionMs = player?.currentPosition?.coerceAtLeast(0L) ?: 0L
-        diagnostics.record("stream_recovery ${e.errorCodeName} @${positionMs}ms")
-        return onVodStreamError(e, positionMs)
+        if (!resolveVodAgain(positionMs, nextLine)) return false
+        if (!nextLine) vodStreamRecoveries += now
+        diagnostics.record("${if (nextLine) "line_switch" else "stream_recovery"} $reason @${positionMs}ms")
+        return true
+    }
+
+    private fun resolveVodAgain(positionMs: Long, nextLine: Boolean = false): Boolean {
+        if (!onVodStreamError(positionMs, nextLine)) return false
+        vodRecovering = true
+        vodRetryAtMs = positionMs
+        return true
     }
 
     internal fun handlePlayerError(e: PlaybackException) {
@@ -830,7 +886,9 @@ class PlaybackController(
         player?.let(diagnostics::sample)
         diagnostics.record(e)
         val s = session
-        if (s != null && tryVodStreamRecovery(s, e)) return
+        // A cloud drive cuts MyTV's streams off now and then, and each goes on once resolved again (#1198).
+        val budget = if (s?.source == Mode.TVBOX) MAX_VOD_STREAM_RECOVERIES else 1
+        if (s != null && recoverableVodStreamError(e) && recoverVodStream(s, e.errorCodeName, budget)) return
         // A codec that took too long to let go of a surface stopped the player (#1054): a fresh one
         // starts the stream again once, and a second timeout leaves a retryable error.
         if (s != null && e.errorCode == PlaybackException.ERROR_CODE_TIMEOUT && timeoutRecoveredSessionId != s.sessionId) {
@@ -851,7 +909,11 @@ class PlaybackController(
             val recovered = when {
                 !s.isLive -> onVodCodecOrFreezeError(
                     s, e.errorCodeName, video?.rendererFormat ?: player?.videoFormat,
-                    beyondDevice = video?.rendererFormatSupport == C.FORMAT_EXCEEDS_CAPABILITIES,
+                    // Only a decoder that would not start proves the declared limit. One that broke while decoding
+                    // had taken the stream: an MTK TV plays HEVC past the level it declares, and a single
+                    // failure there cost playable videos their quality (#1546).
+                    beyondDevice = e.errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED &&
+                        video?.rendererFormatSupport == C.FORMAT_EXCEEDS_CAPABILITIES,
                 )
                 renderer == null || video != null -> onLiveDecodeFailure(s, e.errorCodeName)
                 else -> false
@@ -1096,15 +1158,13 @@ class PlaybackController(
         // Play on a failed or stalled on-demand stream starts it again instead of toggling a dead
         // player (#735). A switch that failed to resolve leaves the old player stopped: not that one.
         val playerFailed = p.playerError != null || p.playbackState != Player.STATE_IDLE
+        val retryAtMs = vodRetryAtMs
+        if (error != null && retryAtMs != null && resolveVodAgain(retryAtMs)) return
         if (error != null && playerFailed && s != null && !s.isLive) {
-            if (s.source == Mode.TVBOX) {
+            if (s.source == Mode.TVBOX || p.playerError?.let(::recoverableVodStreamError) == true) {
                 val positionMs = p.currentPosition.coerceAtLeast(0L)
                 diagnostics.record("manual_retry @${positionMs}ms")
-                if (onVodStreamError(
-                        p.playerError ?: PlaybackException("manual retry", null, PlaybackException.ERROR_CODE_UNSPECIFIED),
-                        positionMs,
-                    )
-                ) return
+                if (resolveVodAgain(positionMs)) return
             }
             if (rebuildPlayer(s, "manual_retry", play = true)) return
         }
@@ -1118,6 +1178,7 @@ class PlaybackController(
         }
         player?.playWhenReady = playing
         if (!playing) {
+            tvAudioFocus?.stopAsking()
             isPlaying = false
             if (!switching && !endedFired) reportProgress(flush = true)
         }
@@ -1240,6 +1301,7 @@ class PlaybackController(
     }
 
     fun seekBy(seconds: Int) {
+        if (session?.isLive == true) return
         clearPendingTailSeek()
         val p = player ?: return
         val dur = p.duration.takeIf { it != C.TIME_UNSET } ?: Long.MAX_VALUE
@@ -1274,11 +1336,40 @@ class PlaybackController(
     fun selectSubtitle(track: SubtitleTrack?) {
         subtitleId = track?.id
         cues = null
+        playTextTrack(null)
         if (track == null) return
         scope.launch {
             val text = runCatching { client()?.subtitleText(track.url) }.getOrNull() ?: return@launch
             if (subtitleId == track.id) cues = CueTrack(SubtitleParser.parse(text), track.bilingual)
         }
+    }
+
+    /** Shows a subtitle inside the stream in place of one beside it. */
+    fun selectEmbeddedSubtitle(track: EmbeddedSubtitle) {
+        subtitleId = track.id
+        cues = null
+        playTextTrack(track.id)
+    }
+
+    /** The tracks came: the embedded subtitle picked last shows, or with no file beside the stream its default one. */
+    private fun pickEmbeddedSubtitle() {
+        if (embeddedSubtitles.isEmpty()) return
+        val pick = embeddedSubtitles.firstOrNull { it.label == embeddedSubtitlePick() }
+            ?: embeddedSubtitles.firstOrNull { it.default && session?.subtitles.isNullOrEmpty() }
+        if (pick != null && settings().subtitlesEnabled) selectEmbeddedSubtitle(pick) else playTextTrack(null)
+    }
+
+    /** Has the player decode the text track [id] only, or with null none. */
+    private fun playTextTrack(id: String?) {
+        val p = player ?: return
+        val params = p.trackSelectionParameters.buildUpon()
+            .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, id == null)
+        if (id != null) {
+            val (group, track) = parseEmbeddedAudioTrackId(id) ?: return
+            params.addOverride(TrackSelectionOverride(p.currentTracks.groups[group].mediaTrackGroup, track))
+        }
+        p.trackSelectionParameters = params.build()
     }
 
     /** Switches to an embedded ExoPlayer audio track identified by `exo:<groupIndex>:<trackIndex>`. */
@@ -1356,7 +1447,11 @@ class PlaybackController(
                 it.addListener(listener)
                 loudnessProcessor?.follow(it)
                 diagnostics.attach(it, managesFocus)
-                tvAudioFocus = if (managesFocus) TvAudioFocus(it, showsTv, clockMs, ::onFocusGivenUp).also(it::addListener) else null
+                tvAudioFocus = if (!managesFocus) null else TvAudioFocus(
+                    it, showsTv, clockMs, ::onFocusGivenUp,
+                    canAskAgain = { !switching && !pausedForSleep && !suspendedInBackground && !heldInBackground && error == null },
+                    onAskAgain = { diagnostics.record("audio_focus_asked_again") },
+                ).also(it::addListener)
                 it.addAnalyticsListener(DecoderSizeWatch(isTv, ::onDecoderSizeUnsupported))
                 it.videoScalingMode = videoScaling
                 player = it
@@ -1452,7 +1547,8 @@ class PlaybackController(
                     loadedSegments.remove(i)
                     return@launch
                 }
-                if (session?.sessionId == s.sessionId) {
+                // Offline episodes all have an empty session id; their endpoints differ.
+                if (session?.sessionId == s.sessionId && session?.danmaku == s.danmaku) {
                     danmaku.add(items)
                     vodDanmaku = vodDanmaku.of(s.sessionId).copy(items = danmaku.loaded())
                 }
@@ -1547,6 +1643,7 @@ class PlaybackController(
             var ticks = 0
             val freeze = VodFreezeTracker()
             val stall = VodStallTracker()
+            val noData = VodNoDataTracker()
             while (isActive) {
                 delay(1_000)
                 val p = player ?: continue
@@ -1582,6 +1679,8 @@ class PlaybackController(
                         }
                         continue
                     }
+                    val waiting = !s.isLive && p.playWhenReady && p.playbackState == Player.STATE_BUFFERING
+                    if (noData.observe(now, waiting, p.bufferedPosition) && recoverVodStream(s, "no_data")) continue
                     val lag = if (builtSoftwareVideo && s.decodesInSoftware && p.isPlaying) {
                         p.videoDecoderCounters?.run {
                             ensureUpdated()
@@ -1596,31 +1695,54 @@ class PlaybackController(
                 sponsorTick(p.currentPosition)
                 // Skip the outro: treat reaching it like the end.
                 val dur = durationMs()
-                if (!s.isLive && settings().skipIntroOutro && s.skipOutroSec > 0 && dur > 0 &&
-                    p.currentPosition >= dur - s.skipOutroSec * 1000L
-                ) fireEnded()
+                if (!s.isLive && settings().skipIntroOutro && inOutro(p.currentPosition, dur, s.skipOutroSec)) fireEnded()
                 if (!s.isLive && dur > 0 && p.currentPosition >= dur - EPISODE_TAIL_MS) markEpisodeWatched()
                 if (++ticks % 15 == 0 && p.isPlaying) reportProgress()
             }
         }
     }
 
+    /** The title playing skips [introSec] and [outroSec] from now on (#1542). */
+    internal fun setSkip(id: String, introSec: Int, outroSec: Int) {
+        val s = session?.takeIf { it.id == id } ?: return
+        session = s.copy(skipIntroSec = introSec, skipOutroSec = outroSec)
+    }
+
     /** The skip just made by 空降助手, offering 撤销 for [SPONSOR_UNDO_MS]; null when none is. */
     var sponsorSkip: SponsorSkip? by mutableStateOf(null)
         private set
 
-    /** The segments of this video skipped already, or gone back into by 撤销: each skips once. */
+    /** The segment playing that 空降助手 offers to skip (#1716); null when none is. */
+    var sponsorOffer: SponsorOffer? by mutableStateOf(null)
+        private set
+
+    /** The segments of this video skipped already, gone back into by 撤销, or offered and left: each comes up once. */
     private val sponsorDone = mutableSetOf<String>()
 
     /**
-     * Skips the SponsorBlock segment [positionMs] has played into, when 空降助手 is on, and lets the
-     * 撤销 offer lapse; the position it seeks to, or null.
+     * Skips the SponsorBlock segment [positionMs] has played into, or offers to, as 空降助手 is set for its type,
+     * and lets the 撤销 and 跳过 offers lapse; the position it seeks to, or null.
      */
     internal fun sponsorTick(positionMs: Long): Long? {
         sponsorSkip?.let { if (clockMs() - it.atMs > SPONSOR_UNDO_MS) sponsorSkip = null }
-        val s = session ?: return null
-        if (s.isLive || switching || !skipsSponsors(s, youtubeSponsorBlock(), settings())) return null
-        val seg = s.skipSegments.skipAt(positionMs, sponsorDone) ?: return null
+        sponsorOffer?.let { if (clockMs() - it.atMs > SPONSOR_OFFER_MS) sponsorDone += it.segment.id }
+        val s = session?.takeIf { !it.isLive && !switching && skipsSponsors(it, youtubeSponsorBlock(), settings()) }
+        val auto = s?.skipSegments?.skipAt(positionMs, sponsorDone, settings(), SponsorPolicy.AUTO)
+        if (auto != null) return skipSegment(auto, positionMs)
+        val offered = s?.skipSegments?.skipAt(positionMs, sponsorDone, settings(), SponsorPolicy.MANUAL)
+        if (offered != sponsorOffer?.segment) {
+            sponsorOffer = offered?.let { SponsorOffer(it, SponsorCategory.of(it.category)?.label ?: it.category, clockMs()) }
+        }
+        return null
+    }
+
+    /** 跳过 on the segment offered. */
+    fun takeSponsorOffer() {
+        sponsorOffer?.let { skipSegment(it.segment, positionMs()) }
+    }
+
+    private fun skipSegment(seg: SkipSegment, positionMs: Long): Long {
+        sponsorOffer = null
         sponsorDone += seg.id
         val to = (seg.endSec * 1000).toLong()
         sponsorSkip = SponsorSkip(SponsorCategory.of(seg.category)?.label ?: seg.category, positionMs, clockMs())
@@ -1679,7 +1801,8 @@ class PlaybackController(
             durationSec = dur,
             progressSec = pos,
             episode = if (s.episodes.isNotEmpty()) s.currentEpisodeIndex + 1 else base.episode,
-            totalEpisodes = s.episodes.size.takeIf { it > 0 } ?: base.totalEpisodes,
+            // A download's session lists only the episodes downloaded.
+            totalEpisodes = s.episodes.size.takeIf { it > 0 && s.sessionId.isNotEmpty() } ?: base.totalEpisodes,
         )
         val episode = s.episodes.firstOrNull { it.index == s.currentEpisodeIndex }
         val report = ProgressReport(
@@ -1687,7 +1810,7 @@ class PlaybackController(
             source = s.source,
             id = s.id,
             episodeIndex = r.episodeIndex.takeIf { s.episodes.isEmpty() } ?: s.currentEpisodeIndex,
-            episodeId = if (s.source == Mode.HONGGUO) episode?.id.orEmpty() else "",
+            episodeId = if (s.source == Mode.HONGGUO) episode?.id ?: r.episodeId else "",
             ref = episode?.ref ?: 0,
             positionSec = pos,
             durationSec = dur,
@@ -1714,7 +1837,7 @@ class PlaybackController(
         const val DEFAULT_TARGET_BUFFER_BYTES = 32 * 1024 * 1024
         const val MAX_BEHIND_LIVE_WINDOW_RECOVERIES = 3
         const val BEHIND_LIVE_WINDOW_RESET_MS = 30_000L
-        /** How many times a TVBox stream that broke mid-play is resolved again within [VOD_STREAM_RECOVERY_WINDOW_MS] (#1198). */
+        /** How many times a MyTV stream that broke mid-play is resolved again within [VOD_STREAM_RECOVERY_WINDOW_MS] (#1198). */
         const val MAX_VOD_STREAM_RECOVERIES = 3
         const val VOD_STREAM_RECOVERY_WINDOW_MS = 120_000L
         const val MAX_LIVE_CHAT = 80
@@ -1722,6 +1845,12 @@ class PlaybackController(
         const val BACKGROUND_HOLD_MS = 90_000L
         private const val TAIL_SEEK_TOLERANCE_MS = 1_000L
         private const val MAX_LIVE_ECHOES = 8
+
+        /** Whether [positionMs] is in the last [outroSec] of an episode long enough to have them, as on the desktop. */
+        internal fun inOutro(positionMs: Long, durationMs: Long, outroSec: Int): Boolean {
+            val outroMs = outroSec * 1000L
+            return outroMs > 0 && durationMs > outroMs + 30_000 && positionMs >= durationMs - outroMs
+        }
 
         internal fun targetBufferBytes(isLowRamDevice: Boolean): Int =
             if (isLowRamDevice) LOW_RAM_TARGET_BUFFER_BYTES else DEFAULT_TARGET_BUFFER_BYTES
@@ -1758,7 +1887,7 @@ internal fun buildMediaSource(core: CoreClient, s: PlaySession): MediaSource {
     val video = when (s.streamKind) {
         StreamType.HLS -> HlsMediaSource.Factory(http).setAllowChunklessPreparation(true).createMediaSource(item)
         StreamType.DASH -> DashMediaSource.Factory(http).createMediaSource(item)
-        StreamType.PROGRESSIVE -> ProgressiveMediaSource.Factory(http).createMediaSource(item)
+        StreamType.PROGRESSIVE -> SubtitlesWaitOutLoadErrors(ProgressiveMediaSource.Factory(http).createMediaSource(item))
     }
     if (s.audioUrl.isEmpty()) return video
     val audio = ProgressiveMediaSource.Factory(http).createMediaSource(MediaItem.fromUri(s.audioUrl))
@@ -1808,6 +1937,49 @@ internal fun formatEmbeddedAudioTrackLabel(format: Format, ordinal: Int): String
     val channels = format.channelCount.takeIf { it > 0 }?.let { "${it}ch" }.orEmpty()
     val meta = listOf(codec, channels).filter { it.isNotEmpty() }.joinToString(" · ")
     return if (meta.isEmpty() || base.contains(codec, ignoreCase = true)) base else "$base ($meta)"
+}
+
+/** A subtitle track inside the stream; [label] is unique in it. */
+data class EmbeddedSubtitle(val id: String, val label: String, val default: Boolean = false)
+
+/** The stream's subtitles, but not the closed captions Media3 supposes in every HLS stream. */
+@OptIn(UnstableApi::class)
+internal fun extractEmbeddedSubtitles(tracks: Tracks): List<EmbeddedSubtitle> {
+    val out = mutableListOf<EmbeddedSubtitle>()
+    tracks.groups.forEachIndexed { groupIndex, group ->
+        if (group.type != C.TRACK_TYPE_TEXT) return@forEachIndexed
+        for (trackIndex in 0 until group.length) {
+            val format = group.getTrackFormat(trackIndex)
+            if (!group.isTrackSupported(trackIndex) || format.sampleMimeType in CLOSED_CAPTIONS) continue
+            val label = embeddedSubtitleLabel(format, out.size + 1)
+            out += EmbeddedSubtitle(
+                id = "$EMBEDDED_AUDIO_TRACK_PREFIX$groupIndex:$trackIndex",
+                label = if (out.any { it.label == label }) "$label ${out.size + 1}" else label,
+                default = format.selectionFlags and C.SELECTION_FLAG_DEFAULT != 0,
+            )
+        }
+    }
+    return out
+}
+
+private val CLOSED_CAPTIONS = setOf(MimeTypes.APPLICATION_CEA608, MimeTypes.APPLICATION_CEA708)
+
+/** Name, language and kind, as 简体中文 · 中文 (PGS). */
+@OptIn(UnstableApi::class)
+private fun embeddedSubtitleLabel(format: Format, ordinal: Int): String {
+    val language = format.language?.takeIf { it != C.LANGUAGE_UNDETERMINED }?.let { Locale.forLanguageTag(it).getDisplayName(Locale.CHINA) }
+    val name = listOfNotNull(format.label?.trim(), language).filter { it.isNotEmpty() }.distinct().joinToString(" · ").ifEmpty { "字幕 $ordinal" }
+    // Media3 turns every kind into its own cues as it reads them, and keeps the original in codecs.
+    val mime = if (format.sampleMimeType == MimeTypes.APPLICATION_MEDIA3_CUES) format.codecs else format.sampleMimeType
+    val kind = when (mime) {
+        MimeTypes.APPLICATION_PGS -> "PGS"
+        MimeTypes.APPLICATION_VOBSUB -> "VobSub"
+        MimeTypes.APPLICATION_DVBSUBS -> "DVB"
+        MimeTypes.TEXT_SSA -> "ASS"
+        MimeTypes.APPLICATION_SUBRIP -> "SRT"
+        else -> "文本"
+    }
+    return "$name ($kind)"
 }
 
 /**

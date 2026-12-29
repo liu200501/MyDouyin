@@ -7,6 +7,7 @@ import (
 	"douyin/internal/bili"
 	"douyin/internal/comic"
 	"douyin/internal/media"
+	"douyin/internal/plugin"
 )
 
 // Wire JSON types shared with tv/android (Models.kt), verified by
@@ -66,6 +67,8 @@ type ModeInfo struct {
 	IconURL      string   `json:"iconUrl,omitempty"`
 	IsPlugin     bool     `json:"isPlugin,omitempty"`
 	Layout       string   `json:"layout,omitempty"` // plugin.Manifest.Layout, e.g. "waterfall"
+	// Player is how the plugin asks for its works to be played.
+	Player plugin.PlayerSpec `json:"player,omitzero"`
 }
 
 // Aspect is a card's shape.
@@ -135,7 +138,7 @@ type FeedPage struct {
 	// PrevCursor reads the items before Items, in a list opened part way down:
 	// 抖音's author:<id> with the filter at=<video id> (#1390). "" at the top.
 	PrevCursor string `json:"prevCursor,omitempty"`
-	// ItemsError is why Items did not come when the Hero did: 抖音's author:<id>.
+	// ItemsError is why Items did not come when the Hero did: 抖音's and TikTok's author:<id>.
 	// Empty Items without it are all there are.
 	ItemsError *Error `json:"itemsError,omitempty"`
 }
@@ -210,6 +213,9 @@ type Comment struct {
 	// Segments is Text split into runs a client draws differently (emotes,
 	// mentions, links); empty when Text is plain.
 	Segments []CommentSegment `json:"segments,omitempty"`
+	// Translatable is whether POST /modes/{mode}/comments/translate has
+	// anything to do for Text: it is not Chinese already.
+	Translatable bool `json:"translatable,omitempty"`
 }
 
 // CommentSegment is a run of a comment's text. Kind is "text", "emote"
@@ -245,6 +251,13 @@ type CommentLikeRequest struct {
 	Like      bool   `json:"like"`
 }
 
+// CommentTranslation is the body of POST /modes/{mode}/comments/translate,
+// comments' or videos' texts, and its answer, each in Chinese: "" for one that
+// is Chinese already or that no provider translated.
+type CommentTranslation struct {
+	Texts []string `json:"texts"`
+}
+
 type CommentReply struct {
 	ID        string           `json:"id,omitempty"`
 	Author    string           `json:"author"`
@@ -266,6 +279,9 @@ type CommentPage struct {
 	// CanPost is whether POST /modes/{mode}/comments takes a comment here.
 	CanPost bool  `json:"canPost,omitempty"`
 	Total   int64 `json:"total,omitempty"`
+	// SearchWord is what Douyin suggests searching atop a video's comments
+	// (大家都在搜), on the first page; "" when it suggests nothing.
+	SearchWord string `json:"searchWord,omitempty"`
 }
 
 // CommentPostRequest is POST /api/v1/modes/{mode}/comments: a comment on
@@ -296,6 +312,10 @@ type PlayRequest struct {
 	// MaxHeight caps a video's quality at this many lines when Quality names
 	// none (a phone on mobile data, #875); 0 leaves the mode's pick.
 	MaxHeight int `json:"maxHeight,omitempty"`
+	// WantQuality is the label of the quality to start in when Quality names
+	// none, live rooms too: the one so labelled, else the finest no finer
+	// than it (#1577).
+	WantQuality string `json:"wantQuality,omitempty"`
 }
 
 type Quality struct {
@@ -308,6 +328,9 @@ type RouteRef struct {
 	ID     string `json:"id"`
 	Name   string `json:"name"`
 	Active bool   `json:"active"`
+	// Episode is the playing video's number in a 抖音 合集 it is not played
+	// from, 0 where Douyin gives none (#1687).
+	Episode int `json:"episode,omitempty"`
 	// Episodes lists an inactive route a client shows on its own, as Bili's
 	// 合集 beside 选集; the active route's are PlaySession.Episodes.
 	Episodes []Episode `json:"episodes,omitempty"`
@@ -365,6 +388,7 @@ type PlaySession struct {
 	Description         string            `json:"description,omitempty"` // the uploader's description (Bili videos)
 	PubTime             string            `json:"pubTime,omitempty"`     // the day a short video was posted, as 2026-12-13
 	IPLabel             string            `json:"ipLabel,omitempty"`     // the region it was posted from, as 广东, where the site names one
+	AINotice            string            `json:"aiNotice,omitempty"`    // 抖音's words that AI made it or may have, as 作者声明：内容由 AI 生成
 	IsLive              bool              `json:"isLive"`
 	IsVertical          bool              `json:"isVertical"`
 	AspectRatio         float64           `json:"aspectRatio"`
@@ -378,6 +402,7 @@ type PlaySession struct {
 	ResumePositionSec   int               `json:"resumePositionSec"`
 	SkipIntroSec        int               `json:"skipIntroSec"`
 	SkipOutroSec        int               `json:"skipOutroSec"`
+	CanSetSkip          bool              `json:"canSetSkip,omitempty"` // the user sets the two for the title (POST /modes/{mode}/skip)
 	Qualities           []Quality         `json:"qualities"`
 	AudioQualities      []Quality         `json:"audioQualities,omitempty"`
 	AudioTracks         []Quality         `json:"audioTracks,omitempty"` // a dubbed video's languages, when it has more than one
@@ -410,6 +435,10 @@ type SessionPhoto struct {
 	URL    string `json:"url"`
 	Width  int    `json:"width"`
 	Height int    `json:"height"`
+	// LiveURL is a 实况 picture's clip, a silent MP4 of LiveMs, for as long
+	// as the session lives; "" for a picture that is still (#1761).
+	LiveURL string `json:"liveUrl,omitempty"`
+	LiveMs  int    `json:"liveMs,omitempty"`
 }
 
 // DramaInfo is a drama's place among its seasons, SeasonCount 0 for one of
@@ -516,8 +545,13 @@ type SearchSection struct {
 	Items     []MediaCard `json:"items"`
 	Error     string      `json:"error"`
 	ErrorCode string      `json:"errorCode,omitempty"`
+	// Verify is an Error's, with ErrorCode need_verify (#1748).
+	Verify *VerifyChallenge `json:"verify,omitempty"`
 	// NextCursor pages a single-mode search; "" when there is no more.
-	NextCursor   string   `json:"nextCursor,omitempty"`
+	NextCursor string `json:"nextCursor,omitempty"`
+	// RestCursor fetches the search's other sections, which a client that asked
+	// with staged=1 gets after these (#1690).
+	RestCursor   string   `json:"restCursor,omitempty"`
 	LocalType3   []string `json:"localType3,omitempty"`
 	SkippedType3 []string `json:"skippedType3,omitempty"`
 	// Filters are what a single-mode search can be narrowed by, as a feed's
@@ -613,7 +647,7 @@ type DownloadItem struct {
 	EpisodeIndex int     `json:"episodeIndex"`
 	EpisodeID    string  `json:"episodeId"`
 	Quality      string  `json:"quality"`
-	MediaType    string  `json:"mediaType"`  // video audio
+	MediaType    string  `json:"mediaType"`  // video audio comic
 	StreamType   string  `json:"streamType"` // progressive hls
 	Status       string  `json:"status"`
 	Progress     float64 `json:"progress"`
@@ -621,9 +655,23 @@ type DownloadItem struct {
 	BytesTotal   int64   `json:"bytesTotal"`
 	FilePath     string  `json:"filePath"`
 	FileURL      string  `json:"fileUrl"`
-	Error        string  `json:"error"`
-	CreatedAt    string  `json:"createdAt"`
-	UpdatedAt    string  `json:"updatedAt"`
+	// DanmakuEndpoint serves the danmaku saved with the file, as a
+	// session's DanmakuInfo.Endpoint does; "" when there are none.
+	DanmakuEndpoint string `json:"danmakuEndpoint"`
+	// TotalEpisodes counts the title's episodes, downloaded or not; 0 unknown.
+	TotalEpisodes int `json:"totalEpisodes"`
+	// PositionSec is where the episode was left, 0 at its start or once
+	// Watched, that is played through.
+	PositionSec int  `json:"positionSec"`
+	DurationSec int  `json:"durationSec"`
+	Watched     bool `json:"watched"`
+	// SkipIntroSec, SkipOutroSec and CanSetSkip are a PlaySession's.
+	SkipIntroSec int    `json:"skipIntroSec"`
+	SkipOutroSec int    `json:"skipOutroSec"`
+	CanSetSkip   bool   `json:"canSetSkip,omitempty"`
+	Error        string `json:"error"`
+	CreatedAt    string `json:"createdAt"`
+	UpdatedAt    string `json:"updatedAt"`
 }
 
 type DownloadList struct {

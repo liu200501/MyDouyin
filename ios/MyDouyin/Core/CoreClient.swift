@@ -20,6 +20,14 @@ enum CoreClientError: Error, Sendable, Equatable, LocalizedError {
     }
 }
 
+extension Error {
+    /// The verification this failure asks for, which this device can show itself (#761, #1748).
+    var verifyChallenge: CoreVerifyChallenge? {
+        guard case .server(_, let detail)? = self as? CoreClientError else { return nil }
+        return detail.verify
+    }
+}
+
 /// The files the desktop and the phones carry MyLive's follows and 红果's 追剧 in (#1110): the core
 /// writes and reads the desktop's own format, so a file from one opens on the other.
 enum BackupFile: CaseIterable, Sendable {
@@ -163,6 +171,11 @@ final class CoreClient: Sendable {
         try await (get(["modes", mode.rawValue, "channels"]) as CoreChannelsResponse).channels
     }
 
+    /// The mode's tabs, hidden ones too; only 抖音 lists them.
+    func allChannels(mode: ModeID) async throws -> [CoreChannelTab] {
+        try await (get(["modes", mode.rawValue, "channels"]) as CoreChannelsResponse).all
+    }
+
     func feed(mode: ModeID, channel: String, cursor: String = "", filter: [String: String] = [:]) async throws -> CoreFeedPage {
         try await get(["modes", mode.rawValue, "feed"], query: [
             "channel": channel, "cursor": cursor, "filter": Self.encodeFilter(filter),
@@ -170,7 +183,8 @@ final class CoreClient: Sendable {
     }
 
     /// `episodesOnly` asks for what a player needs, the episodes and where to resume (#1148).
-    func detail(card: CoreMediaCard, episodesOnly: Bool = false) async throws -> CoreDetail {
+    /// `refresh` asks the core to bypass cached catalog/metadata where supported (#1319).
+    func detail(card: CoreMediaCard, episodesOnly: Bool = false, refresh: Bool = false) async throws -> CoreDetail {
         var extraJSON = ""
         if !card.extra.isEmpty {
             extraJSON = String(decoding: try CoreJSON.encoder().encode(card.extra), as: UTF8.self)
@@ -181,6 +195,7 @@ final class CoreClient: Sendable {
             "extra": extraJSON,
         ]
         if episodesOnly { query["episodesOnly"] = "1" }
+        if refresh { query["refresh"] = "1" }
         return try await get(["modes", card.source.rawValue, "detail"], query: query)
     }
 
@@ -206,6 +221,13 @@ final class CoreClient: Sendable {
         ))
     }
 
+    func translateTexts(mode: ModeID, texts: [String]) async throws -> [String] {
+        let translated: CoreCommentTranslation = try await send(
+            "POST", ["modes", mode.rawValue, "comments", "translate"], body: CoreCommentTranslation(texts: texts)
+        )
+        return translated.texts
+    }
+
     func emotePanel(mode: ModeID) async throws -> CoreEmotePanel {
         try await get(["modes", mode.rawValue, "emotes"], query: [:])
     }
@@ -213,8 +235,9 @@ final class CoreClient: Sendable {
     // MARK: - Search
 
     /// `mode` nil searches every mode.
+    /// A new search takes the first sections as soon as they are there, the others by `restCursor` (#1690).
     func search(query: String, mode: ModeID?, cursor: String = "") async throws -> CoreSearchResponse {
-        try await get(["search"], query: ["q": query, "mode": mode?.rawValue ?? "all", "cursor": cursor])
+        try await get(["search"], query: ["q": query, "mode": mode?.rawValue ?? "all", "cursor": cursor, "staged": "1"])
     }
 
     func suggest(query: String, mode: ModeID) async throws -> CoreSuggestResponse {
@@ -240,6 +263,13 @@ final class CoreClient: Sendable {
     /// Installs the market's plugin, or updates it when installed.
     func installMarketPlugin(id: String) async throws {
         try await send("POST", ["plugins", "market", id, "install"], body: [String: String]())
+    }
+
+    /// Installs the plugin package at `file`, a .zip or .mdp (#1215).
+    func installPlugin(at file: URL) async throws -> CoreInstalledPlugin {
+        var upload = request(try url(["plugins"]), method: "POST", body: try Data(contentsOf: file, options: .mappedIfSafe))
+        upload.setValue("application/zip", forHTTPHeaderField: "Content-Type")
+        return try (decode(try await execute(upload)) as CorePluginInstallResult).plugin
     }
 
     func removePlugin(id: String) async throws {
@@ -272,12 +302,28 @@ final class CoreClient: Sendable {
         try await send("DELETE", ["play", sessionId])
     }
 
+    func castDevices() async throws -> CoreCastStatus {
+        try await get(["cast", "devices"])
+    }
+
+    func cast(_ request: CoreCastRequest) async throws -> CoreCastSession {
+        try await send("POST", ["cast"], body: request)
+    }
+
+    func stopCast() async throws {
+        try await send("DELETE", ["cast"])
+    }
+
     func reportProgress(_ report: CoreProgressReport) async throws {
         try await send("POST", ["play", "progress"], body: report)
     }
 
     func interact(_ interaction: CoreInteraction) async throws -> CorePlayActions {
         try await send("POST", ["play", "interact"], body: interaction)
+    }
+
+    func removeFanqieRecent(bookId: String) async throws {
+        _ = try await interactRaw(source: .fanqie, id: bookId, authorId: "", action: "removeRecent", on: true)
     }
 
     func interactRaw(source: ModeID, id: String, authorId: String, action: String, on: Bool) async throws -> CorePlayActions {
@@ -314,12 +360,28 @@ final class CoreClient: Sendable {
 
     // MARK: - History
 
-    func history(limit: Int = 60) async throws -> [CoreMediaCard] {
-        try await (get(["hub", "history"], query: ["limit": String(limit)]) as CoreHistoryResponse).items
+    /// The newest records with the sites' own; without `remote`, those of this device alone, which wait for no site.
+    func history(limit: Int = 60, remote: Bool = true) async throws -> [CoreMediaCard] {
+        var query = ["limit": String(limit)]
+        if !remote { query["remote"] = "false" }
+        return try await (get(["hub", "history"], query: query) as CoreHistoryResponse).items
     }
 
     func deleteHistory(source: ModeID, id: String) async throws {
         try await send("DELETE", ["hub", "history"], query: ["source": source.rawValue, "id": id])
+    }
+
+    /// 本地收藏, kept on this device.
+    func bookmarks() async throws -> [CoreMediaCard] {
+        try await get(["hub", "bookmarks"])
+    }
+
+    func setBookmark(_ card: CoreMediaCard, saved: Bool) async throws {
+        if saved {
+            try await send("PUT", ["hub", "bookmarks"], body: card)
+        } else {
+            try await send("DELETE", ["hub", "bookmarks"], query: ["source": card.source.rawValue, "id": card.id])
+        }
     }
 
     // MARK: - Offline downloads
@@ -374,9 +436,11 @@ final class CoreClient: Sendable {
     // MARK: - Fanqie & Hongguo
 
     /// A reader mode's chapter (番茄, or a plugin declaring `reader`). An empty `item` is where
-    /// the book was left, else its first chapter.
-    func readChapter(mode: ModeID, book: String, item: String = "") async throws -> CoreReadChapter {
-        try await get(["modes", mode.rawValue, "chapter"], query: ["book": book, "item": item])
+    /// the book was left, else its first chapter. Pass `refresh: true` to force a live catalog check (#1319).
+    func readChapter(mode: ModeID, book: String, item: String = "", refresh: Bool = false) async throws -> CoreReadChapter {
+        var query = ["book": book, "item": item]
+        if refresh { query["refresh"] = "1" }
+        return try await get(["modes", mode.rawValue, "chapter"], query: query)
     }
 
     func saveReadProgress(mode: ModeID, _ progress: CoreReadProgress) async throws {
@@ -500,6 +564,24 @@ final class CoreClient: Sendable {
         try await (send("POST", ["modes", mode.rawValue, "comic", "shelf", "check-updates"], body: [String: String]()) as CoreComicShelfResponse).items
     }
 
+    /// 番茄's 自定义书源 (#1652); each call answers with the list as it is then.
+    func fanqieSources() async throws -> CoreFanqieSources {
+        try await get(["fanqie", "sources"])
+    }
+
+    /// `text` is a source's JSON, a list of them, or a link to either.
+    func importFanqieSources(_ text: String) async throws -> CoreFanqieSources {
+        try await send("POST", ["fanqie", "sources"], body: ["text": text])
+    }
+
+    func setFanqieSource(_ id: String, enabled: Bool) async throws -> CoreFanqieSources {
+        try await send("PUT", ["fanqie", "sources", id], body: ["enabled": enabled])
+    }
+
+    func deleteFanqieSource(_ id: String) async throws -> CoreFanqieSources {
+        try decode(try await execute(request(try url(["fanqie", "sources", id]), method: "DELETE")))
+    }
+
     func fanqieAudioTones(book: String) async throws -> CoreFanqieAudioTones {
         try await get(["fanqie", "audio", "tones"], query: ["book": book])
     }
@@ -516,12 +598,38 @@ final class CoreClient: Sendable {
         try await send("POST", ["fanqie", "audio", "stream"], body: request)
     }
 
+    /// Puts a .txt or .epub file on 番茄's shelf under its name (#1478); answers its card.
+    func importBook(at file: URL) async throws -> CoreMediaCard {
+        var upload = request(
+            try url(["fanqie", "books"], query: ["name": file.lastPathComponent]), method: "POST",
+            body: try Data(contentsOf: file, options: .mappedIfSafe), timeout: 300
+        )
+        upload.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+        return try decode(try await execute(upload))
+    }
+
     func exportBackup(_ file: BackupFile) async throws -> Data {
         try await execute(request(try url(file.path), method: "GET"))
     }
 
     func importBackup(_ file: BackupFile, data: Data) async throws -> CoreBackupImportResult {
         try decode(try await execute(request(try url(file.path), method: "POST", body: data)))
+    }
+
+    func webdav() async throws -> CoreWebDAVView {
+        try await get(["webdav"])
+    }
+
+    func saveWebDAV(_ patch: CoreWebDAVPatch) async throws -> CoreWebDAVView {
+        try await send("PUT", ["webdav"], body: patch)
+    }
+
+    func testWebDAV() async throws {
+        try await send("POST", ["webdav", "test"], body: [String: String](), timeout: 60)
+    }
+
+    func syncWebDAV(resumed: Bool = false) async throws -> CoreWebDAVView {
+        try await send("POST", ["webdav", "sync"], body: CoreWebDAVSyncRequest(resumed: resumed), timeout: 60)
     }
 
     func followLive(input: String) async throws -> CoreLiveFollowResult {
@@ -538,6 +646,37 @@ final class CoreClient: Sendable {
         try await send("POST", ["hongguo", "sync"], body: [String: String]())
     }
 
+    func checkHongguoUpdates() async throws -> CoreHongguoUpdates {
+        try await send("POST", ["hongguo", "check-updates"], body: [String: String](), timeout: 60)
+    }
+
+    // MARK: - Douyin share to friends
+
+    func douyinShareFriends() async throws -> [CoreDouyinShareFriend] {
+        try await (get(["douyin", "share", "friends"]) as CoreDouyinShareFriendsResponse).friends
+    }
+
+    /// Sends a Douyin video or live room card to a friend or group chat; uses an extended timeout
+    /// because Go's `ShareTo` drives the site's share panel via the native WebView bridge.
+    func shareDouyinVideo(_ request: CoreDouyinShareRequest) async throws -> CoreDouyinShareResult {
+        try await send("POST", ["douyin", "share"], body: request, timeout: 110)
+    }
+
+    func dmInbox(refresh: Bool = false) async throws -> CoreDMInbox {
+        try await get(["douyin", "dms"], query: refresh ? ["refresh": "1"] : [:])
+    }
+
+    /// Conversation `id`'s messages; reading them marks it read.
+    func dmThread(id: String, refresh: Bool = false) async throws -> CoreDMThread {
+        try await get(["douyin", "dms", id], query: refresh ? ["refresh": "1"] : [:])
+    }
+
+    /// Sends `text` once, through the site's own page as a share goes, and answers with the
+    /// conversation holding it.
+    func sendDM(id: String, text: String) async throws -> CoreDMThread {
+        try await send("POST", ["douyin", "dms", id], body: ["text": text], timeout: 110)
+    }
+
     // MARK: - Accounts
 
     func authStatus() async throws -> CoreAuthStatus {
@@ -552,13 +691,23 @@ final class CoreClient: Sendable {
         try await get(["auth", mode.rawValue, "qr", "poll"], query: ["sessionId": sessionId])
     }
 
-    /// Hands a web login's cookies to the mode.
-    func importAuth(mode: ModeID, payload: [CoreCookie]) async throws -> CoreAuthState {
+    /// Hands a web login's cookies, or its token, to the mode.
+    func importAuth(mode: ModeID, payload: some Encodable) async throws -> CoreAuthState {
         try await send("POST", ["auth", mode.rawValue, "import"], body: payload)
     }
 
     func logout(mode: ModeID) async throws {
         try await send("POST", ["auth", mode.rawValue, "logout"], body: [String: String]())
+    }
+
+    /// Keeps how much of each episode of a title is skipped (#1745).
+    func setSkip(mode: ModeID, rule: CoreSkipRule) async throws -> CoreSkipRule {
+        try await send("POST", ["modes", mode.rawValue, "skip"], body: rule)
+    }
+
+    /// Tells the core the user passed a local verification challenge (`POST /api/v1/auth/{mode}/verified`).
+    func verified(mode: ModeID) async throws {
+        try await send("POST", ["auth", mode.rawValue, "verified"], body: [String: String]())
     }
 
     // MARK: - Settings & native
@@ -696,6 +845,8 @@ final class CoreClient: Sendable {
         }
         if isCoreURL(url) {
             request.setValue("Bearer \(endpoint.token)", forHTTPHeaderField: "Authorization")
+            // The core lists and plays 图文 posts only for a client that says it shows them (#1388).
+            request.setValue("1", forHTTPHeaderField: "X-MyDouyin-Photos")
         }
         if let body {
             request.httpBody = body

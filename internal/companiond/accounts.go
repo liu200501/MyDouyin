@@ -34,6 +34,7 @@ import (
 	"douyin/internal/live/huya"
 	"douyin/internal/plugin"
 	"douyin/internal/rr"
+	"douyin/internal/securestore"
 	"douyin/internal/tiktok"
 	"douyin/internal/xm"
 	"douyin/internal/yt"
@@ -93,11 +94,12 @@ type platformSpec struct {
 }
 
 type pluginCookieRule struct {
-	matchDomains   []string
-	persistDomains []string
-	requiredKeys   []string
-	missingHint    string
-	cookieHint     string
+	matchDomains    []string
+	persistDomains  []string
+	requiredKeys    []string
+	anyRequiredKeys []string
+	missingHint     string
+	cookieHint      string
 }
 
 var builtinPluginCookieRules = map[string]pluginCookieRule{
@@ -140,6 +142,13 @@ var builtinPluginCookieRules = map[string]pluginCookieRule{
 		matchDomains:   []string{"dongpian.ai"},
 		persistDomains: []string{"www.dongpian.ai"},
 	},
+	"reddit": {
+		matchDomains:    []string{"reddit.com"},
+		persistDomains:  []string{"reddit.com"},
+		anyRequiredKeys: []string{"reddit_session", "token_v2"},
+		missingHint:     "未检测到 Reddit 登录凭据（需包含 reddit_session 或 token_v2，请在已登录的 reddit.com 页面复制完整 Cookie）",
+		cookieHint:      "请在已登录的 reddit.com 页面复制完整 Cookie（需包含 reddit_session 或 token_v2），支持请求头 Cookie、Copy as cURL、Cookie-Editor JSON、Netscape cookies.txt 或 reddit-session.json。",
+	},
 }
 
 func pluginAccountDisplayLabel(id, label, name string) string {
@@ -168,7 +177,7 @@ var allPlatforms = []platformSpec{
 	{id: "tiktok", label: "TikTok", supportsQR: false, supportsCookie: true, relSessionPath: "TikTok/cookies.json"},
 	{id: "fanqie", label: "番茄小说", supportsQR: false, supportsCookie: true, relSessionPath: "Douyin/fanqie/fanqie-session.json"},
 	{id: "youtube", label: "YouTube", supportsQR: true, supportsCookie: true, relSessionPath: "Douyin/youtube-session.json"},
-	{id: "hongguo", label: "红果短剧", supportsQR: true, supportsCookie: true, relSessionPath: "Douyin/hongguo-session.json"},
+	{id: "hongguo", label: "红果", supportsQR: true, supportsCookie: true, relSessionPath: "Douyin/hongguo-session.json"},
 	{id: "renren", label: "人人视频", supportsQR: true, supportsCookie: true, relSessionPath: "Douyin/renren-session.json"},
 }
 
@@ -399,7 +408,7 @@ func (m *accountManager) inspectAccount(spec platformSpec) AccountView {
 		CookieHint:     spec.cookieHint,
 	}
 	path := m.sessionAbsPath(spec)
-	raw, err := os.ReadFile(path)
+	raw, err := securestore.ReadFile(path)
 	if err != nil || len(bytes.TrimSpace(raw)) == 0 {
 		return view
 	}
@@ -573,11 +582,11 @@ func (m *accountManager) IsSessionExportable(relPath string) bool {
 		}
 	}
 	if id, ok := companion.PluginSessionIDFromPath(relPath); ok {
-		raw, err := os.ReadFile(filepath.Join(m.dataDir, filepath.FromSlash(relPath)))
+		raw, err := securestore.ReadFile(filepath.Join(m.dataDir, filepath.FromSlash(relPath)))
 		return err == nil && companion.InspectPluginSession(id, raw).LoggedIn
 	}
 	if _, ok := companion.PluginSecretsIDFromPath(relPath); ok {
-		raw, err := os.ReadFile(filepath.Join(m.dataDir, filepath.FromSlash(relPath)))
+		raw, err := securestore.ReadFile(filepath.Join(m.dataDir, filepath.FromSlash(relPath)))
 		return err == nil && companion.HasPluginSecrets(raw)
 	}
 	return true
@@ -1176,6 +1185,22 @@ func (m *accountManager) importPluginCookie(spec platformSpec, trimmed string) e
 			msg := rule.missingHint
 			if msg == "" {
 				msg = spec.label + " 缺少必需的登录 Cookie：" + reqKey
+			}
+			return errBadInput(msg)
+		}
+	}
+	if len(rule.anyRequiredKeys) > 0 {
+		matched := false
+		for _, reqKey := range rule.anyRequiredKeys {
+			if cookieVal(cs, reqKey) != "" {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			msg := rule.missingHint
+			if msg == "" {
+				msg = spec.label + " 缺少必需的登录 Cookie（至少包含其一）：" + strings.Join(rule.anyRequiredKeys, " / ")
 			}
 			return errBadInput(msg)
 		}

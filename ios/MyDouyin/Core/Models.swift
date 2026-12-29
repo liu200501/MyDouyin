@@ -30,6 +30,7 @@ enum ChannelKind: String, Hashable, Sendable {
     case books
     case audio
     case sources
+    case inbox
 
     var isImmersiveSwipe: Bool {
         self == .shortFeed || self == .dramaFeed
@@ -39,6 +40,8 @@ enum ChannelKind: String, Hashable, Sendable {
 enum SwipeFeedKind: Sendable {
     case shortVideo
     case dramaRecommend
+    /// A 抖音 合集, one short video per episode; 自动连播 goes on to the next (#1389).
+    case mix(DouyinMix)
     /// Without a `detail` the player opens at once on the card and loads its episodes (#1148);
     /// without a `startEpisode` it starts where the series was left off.
     case dramaBinge(card: MediaCard, detail: MediaDetailData?, startEpisode: Int?)
@@ -108,6 +111,12 @@ struct MediaCard: Hashable, Sendable {
     var extra: [String: JSONValue] = [:]
     var authorAvatarURL: URL? = nil
 
+    /// What a followed 红果 drama or 出品方 has new since the user last opened it: "有新季", "更新至45集" (#1578), "上新2部" (#1707).
+    var updateText: String { extra["update"]?.stringValue ?? "" }
+
+    /// A work of the same IP, as 红果 lists them (#1626).
+    var isSameIP: Bool { extra["adaptationKind"]?.stringValue == "same_ip" }
+
     var progressFraction: CGFloat {
         guard durationSec > 0, progressSec > 0 else { return 0 }
         return min(max(CGFloat(progressSec) / CGFloat(durationSec), 0), 1)
@@ -124,9 +133,25 @@ struct MediaCard: Hashable, Sendable {
         return String(format: "%02d:%02d", m, s)
     }
 
+    /// `badge`, unless it is the video's length, which the cover's bottom right corner shows (#1664).
+    var coverBadge: String {
+        durationSec > 0 && badge.range(of: #"^\d+(:\d{2}){1,2}$"#, options: .regularExpression) != nil ? "" : badge
+    }
+
+    /// The 第六季 a 红果 title names, which tells one work of a series from the next and goes first when the title is cut (#1753).
+    var titleSeason: String {
+        guard source == .hongguo,
+              let match = Self.seasonPattern.matches(in: title, range: NSRange(title.startIndex..., in: title)).last
+        else { return "" }
+        return (title as NSString).substring(with: match.range)
+    }
+
+    private static let seasonPattern = try! NSRegularExpression(pattern: #"第\s*[0-9一二三四五六七八九十百零两]+\s*[季部期辑]"#)
+
     /// Where a tap on the card goes. Anything playable plays at once; the detail page is reached
     /// from its long-press menu, and episodes and seasons are picked inside the player.
     var destination: CardDestination {
+        if isFolder { return .folder }
         let kind = extra["kind"]?.stringValue
         if kind == "user" || id.hasPrefix("user:") { return .creator }
         if source.isTimelineLayout {
@@ -150,7 +175,7 @@ struct MediaCard: Hashable, Sendable {
         case .reader, .feed: return extra["contentKind"]?.stringValue == "video" ? .longPlayer : .reader
         case .audio: return .audio
         case .comic: return .comic
-        case .video: return .longPlayer
+        case .video: return source.player.playsVertically && !isLive ? .shortFeed : .longPlayer
         }
     }
 
@@ -164,8 +189,21 @@ struct MediaCard: Hashable, Sendable {
         return measured > 0 ? CGFloat(min(max(measured, 0.5), 2)) : aspect.widthToHeight
     }
 
+    /// A book imported from a file (#1478); the core's `fq.BookRef` names them so. 番茄's voices
+    /// do not read it.
+    var isLocalBook: Bool { source == .fanqie && id.hasPrefix("src:local-txt:") }
+
+    /// A 抖音 图文 post, which the short feed shows (#1388).
+    var isPhotoPost: Bool { extra["photoCount"] != nil }
+
     /// A plugin's photo note (contentKind "gallery"), read through the detail's post body.
     var isGalleryNote: Bool { extra["contentKind"]?.stringValue == "gallery" }
+
+    /// A folder of a drive: it lists cards rather than playing.
+    var isFolder: Bool { extra["folder"]?.boolValue == true }
+
+    /// A timeline post (推特) with a video, which its 刷视频 tab can play.
+    var isTweetVideo: Bool { source.isTimelineLayout && extra["playable"]?.boolValue == true }
 
     /// The plugin's token for this card's author, which its author page needs.
     var authorToken: String { extra["authorToken"]?.stringValue ?? "" }
@@ -235,11 +273,25 @@ enum CardPresentation: Equatable {
 
 extension MediaCard {
     var presentation: CardPresentation { .of(source, aspect: aspect) }
+
+    /// What to search for more like this short video, the likeliest first: Douyin's words, its tags, its author (#1491).
+    var relatedSearches: [String] {
+        (extra["relatedSearches"]?.arrayValue ?? []).compactMap(\.stringValue)
+    }
+
+    /// When and where a short video was posted, "2026-12-13 · 广东"; what is unknown is left out (#1467).
+    var postedText: String {
+        [publishedText, extra["ipLabel"]?.stringValue ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    /// 抖音's words that AI made a video or may have, as "作者声明：内容由 AI 生成"; "" for none (#1685).
+    var aiNotice: String { extra["aiNotice"]?.stringValue ?? "" }
 }
 
 enum CardDestination: Equatable {
     case player(PlayerKind)
     case creator
+    case folder
     case post
     /// A drama announced but not out: nothing to play yet.
     case upcoming
@@ -269,6 +321,24 @@ struct MediaShelf: Hashable, Sendable {
     let subtitle: String
     let aspect: MediaAspect
     let items: [MediaCard]
+
+    /// The next page's shelves after `shown`: one there already takes the new cards, the rest go below.
+    static func merging(_ next: [MediaShelf], into shown: [MediaShelf]) -> [MediaShelf] {
+        var merged = shown
+        for shelf in next {
+            guard let index = merged.firstIndex(where: { $0.id == shelf.id && $0.title == shelf.title }) else {
+                merged.append(shelf)
+                continue
+            }
+            let base = merged[index]
+            let seen = Set(base.items.map { "\($0.source.rawValue)/\($0.id)" })
+            let fresh = shelf.items.filter { !seen.contains("\($0.source.rawValue)/\($0.id)") }
+            merged[index] = MediaShelf(
+                id: base.id, title: base.title, subtitle: base.subtitle, aspect: base.aspect, items: base.items + fresh
+            )
+        }
+        return merged
+    }
 }
 
 struct FeedSnapshot: Hashable, Sendable {
@@ -287,6 +357,12 @@ struct EpisodeItem: Hashable, Sendable {
     let durationSec: Int
     let isCurrent: Bool
     let badge: String
+    /// A plugin's episode as the core words it, 第2季 第1集, and without its season; "" where it has none.
+    var label: String = ""
+    var shortTitle: String = ""
+
+    /// The number alone does not say which episode this is: its season counts from 1 again.
+    var hasSeason: Bool { label != shortTitle }
 }
 
 struct MediaRoute: Hashable, Sendable {
@@ -325,6 +401,13 @@ struct CastMember: Hashable, Sendable {
     var followed: Bool
 }
 
+struct DetailProducer: Hashable, Sendable {
+    /// Leads a 出品方's author id.
+    static let idPrefix = "producer:"
+    let id: String
+    let name: String
+}
+
 struct MediaDetailData: Hashable, Sendable {
     let card: MediaCard
     let seriesTitle: String
@@ -349,6 +432,8 @@ struct MediaDetailData: Hashable, Sendable {
     let comments: [CommentItem]
     /// A post's readable body (a plugin's photo note, a Bilibili article); nil for videos.
     var postBody: MediaPostBody? = nil
+    /// The 出品方 of a 红果 drama, whose page is a creator feed (#1651).
+    var producer: DetailProducer? = nil
 
     /// The card that plays `season`: this detail's own when the season is the one it describes.
     func card(for season: SeasonItem) -> MediaCard {
@@ -394,7 +479,7 @@ struct CreatorProfile: Hashable, Sendable {
     let followed: Bool
     let liveRoomCard: MediaCard?
     let artworkMood: ArtworkMood
-    let works: [MediaCard]
+    var works: [MediaCard]
     var followingText: String = ""
 }
 
@@ -411,6 +496,7 @@ struct CommentReplyItem: Hashable, Sendable {
     var liked: Bool = false
     var imageURLs: [URL] = []
     var segments: [CommentSegment] = []
+    var translatable: Bool = false
 }
 
 /// A run of a comment's text as the site marks it up; a comment without any keeps `segments` empty
@@ -462,6 +548,7 @@ struct CommentItem: Hashable, Sendable {
     var replyTo: String = ""
     var score: String = ""
     var segments: [CommentSegment] = []
+    var translatable: Bool = false
 }
 
 struct ReadChapterImage: Hashable, Sendable {
@@ -490,6 +577,8 @@ struct ReadChapterData: Hashable, Sendable {
     var locked: Bool = false
     var notice: String = ""
     var images: [ReadChapterImage] = []
+    /// "已完结" or "连载中" when the source reports it; empty when unknown (#1319).
+    var bookStatus: String = ""
 }
 
 struct AudioTrackState: Hashable, Sendable {
@@ -519,7 +608,11 @@ struct SearchSectionData: Hashable, Sendable {
     /// Why this mode's search failed; empty when it did not.
     var errorMessage: String = ""
     var errorCode: String = ""
+    /// The verification the error asks for, which this device can show itself (#1748).
+    var verify: CoreVerifyChallenge?
     var nextCursor: String = ""
+    /// Fetches the search's other sections, which come after these (#1690).
+    var restCursor: String = ""
 }
 
 struct TvboxSourceItem: Hashable, Sendable {
@@ -560,6 +653,10 @@ struct PagedFeedResult: Hashable, Sendable {
     let filters: [FilterGroupItem]
     let nextCursor: String
     let hasMore: Bool
+    /// Reads the items before these, in a list opened part way down; "" at its top.
+    var prevCursor: String = ""
+    /// Why the items did not come when the hero did.
+    var itemsError: CoreErrorDetail?
 }
 
 struct PagedCommentResult: Hashable, Sendable {
@@ -568,6 +665,7 @@ struct PagedCommentResult: Hashable, Sendable {
     let hasMore: Bool
     var canPost: Bool = false
     var totalCount: Int = 0
+    var searchWord: String = ""
 }
 
 struct LiveChannelItem: Hashable, Sendable {
@@ -603,6 +701,8 @@ struct PlayOptionItem: Hashable, Sendable {
     let id: String
     let label: String
     let active: Bool
+    /// On a 合集 route, the playing video's number in it, 0 for unknown (#1687).
+    var episode = 0
 }
 
 struct SubtitleTrackItem: Hashable, Sendable {
@@ -678,7 +778,7 @@ enum PlayAction: String, Codable, Sendable, CaseIterable {
         case .follow: on ? "已关注" : "已取消关注"
         case .coin: "已投 1 枚硬币"
         case .triple: "已一键三连"
-        case .dislike: "将减少此类推荐"
+        case .dislike: "已隐藏这条视频，作者的其他视频仍会出现"
         }
     }
 }
@@ -696,8 +796,10 @@ struct PlaySessionData: Hashable, Sendable {
     let aspectRatio: CGFloat
     let durationSec: Int
     let resumePositionSec: Int
-    let skipIntroSec: Int
-    let skipOutroSec: Int
+    var skipIntroSec: Int
+    var skipOutroSec: Int
+    /// The user sets the two for the title (#1745).
+    var canSetSkip = false
     let qualities: [PlayOptionItem]
     let audioQualities: [PlayOptionItem]
     var audioTracks: [PlayOptionItem] = []
@@ -709,6 +811,10 @@ struct PlaySessionData: Hashable, Sendable {
     let danmaku: DanmakuSourceInfo
     var actions: PlayActionState
     let nextCard: MediaCard?
+    /// A 图文 post's pictures (#1388); the stream is the music under them.
+    var photoURLs: [URL] = []
+    /// What 空降助手 may skip or color (#1716).
+    var skipSegments: [CoreSkipSegment] = []
 }
 
 struct CompanionStatusSnapshot: Hashable, Sendable {
@@ -770,6 +876,11 @@ enum VideoScaleOption: String, CaseIterable, Sendable {
     case fitTop = "置顶自适应"
     case cropZoom = "铺满裁剪"
     case stretchFill = "拉伸填满"
+
+    /// How a feed shows a video under this setting: 铺满裁剪 is for portrait ones, and cuts most of a landscape one away (#1461).
+    func applied(toLandscape landscape: Bool) -> VideoScaleOption {
+        self == .cropZoom && landscape ? .fitCenter : self
+    }
 }
 
 enum ReaderPaperTheme: String, CaseIterable, Sendable {
@@ -784,15 +895,95 @@ enum LiveGridLayout: String, CaseIterable, Sendable {
     case quad = "2×2 四宫格"
 }
 
+/// 跳过广告带货 (#1373), as the desktop has it: whether 推荐 and App 推荐 leave out ads, shopping and sponsored
+/// videos too, and whether 精选 does as well. 屏蔽关键词 (#1479) go for all three, whatever the rest says.
+struct DouyinAdRules: Hashable, Sendable {
+    var skips = false
+    var enhanced = false
+    var inPicks = false
+    var keywords: [String] = []
+    /// 过滤图文 (#1681).
+    var skipsPhotos = false
+
+    /// Adds what was typed, one word or several with commas between them, as the core's CleanKeywords does.
+    mutating func addKeywords(_ typed: String) {
+        for word in typed.components(separatedBy: CharacterSet(charactersIn: ",，、;；\r\n")).map({ $0.trimmingCharacters(in: .whitespaces) })
+        where !word.isEmpty && !keywords.contains(where: { $0.caseInsensitiveCompare(word) == .orderedSame }) {
+            keywords.append(word)
+        }
+    }
+
+    /// Whether the 抖音 list `channelId` leaves `card` out, by its words and the marks the core put on it.
+    func leavesOut(_ card: MediaCard, of channelId: String) -> Bool {
+        guard card.source == .douyin, ["recommend", "app", "picks"].contains(channelId) else { return false }
+        if keywords.contains(where: { card.title.range(of: $0, options: .caseInsensitive) != nil || card.author.range(of: $0, options: .caseInsensitive) != nil }) {
+            return true
+        }
+        if skipsPhotos, channelId != "picks", card.isPhotoPost { return true }
+        guard skips, inPicks || channelId != "picks" else { return false }
+        return card.extra["ad"]?.boolValue == true || enhanced && card.extra["commerce"]?.boolValue == true
+    }
+}
+
+/// 推荐画幅 (#1583): which shape of video 抖音's 推荐 and App 推荐 keep.
+enum DouyinOrient: String, CaseIterable, Sendable {
+    case all, portrait, landscape
+
+    var title: String {
+        switch self {
+        case .all: return "不限"
+        case .portrait: return "仅竖屏"
+        case .landscape: return "仅横屏"
+        }
+    }
+
+    /// A live room, a square video and one of no known size always stay.
+    func leavesOut(_ card: MediaCard, of channelId: String) -> Bool {
+        guard self != .all, card.source == .douyin, ["recommend", "app"].contains(channelId), !card.isLive,
+              let width = card.extra["videoWidth"]?.intValue, let height = card.extra["videoHeight"]?.intValue else { return false }
+        return self == .portrait ? width > height : height > width
+    }
+}
+
+/// 默认清晰度 (#1577): the quality videos and live rooms start in. The raw value is the label the core matches, "" for
+/// each platform's own pick.
+enum DefaultQuality: String, CaseIterable, Sendable {
+    case automatic = ""
+    case high = "1080P"
+    case medium = "720P"
+    case low = "480P"
+
+    var title: String {
+        switch self {
+        case .automatic: return "自动"
+        case .high: return "高（1080P）"
+        case .medium: return "中（720P）"
+        case .low: return "低（480P）"
+        }
+    }
+}
+
 struct AppSettings: Hashable, Sendable {
     var appearance: AppAppearanceMode = .system
     var oledAmbientGlow: Bool = true
     var shortVideoScale: VideoScaleOption = .fitCenter
+    /// Picture rotation and mirror for this device's player; kept by the app, not the core.
+    var videoRotation: VideoRotation = .normal
+    var videoMirror: VideoMirror = .none
+    /// The swipe feed leaves out the author, date and title, its right rail staying (#1673). Kept by the app, not the core.
+    var hidesShortCaption: Bool = false
+    /// 红果隐藏进度条: no progress bar over a drama but while it is paused (#1711). Kept by the app, not the core.
+    var hidesHongguoProgress: Bool = false
+    /// 左滑进入作者主页 over 抖音's videos; off, sideways drags there scrub (#1689). Kept by the app, not the core.
+    var leftSwipeOpensAuthor: Bool = true
     var defaultMode: ModeID = .douyin
     var autoplayNext: Bool = true
+    /// 随机连播: `autoplayNext` picks the next B 站 or YouTube video of a list at random, not in order (#1742).
+    var autoNextShuffle: Bool = false
     var skipIntroOutro: Bool = true
     var loudnessNorm: Bool = true
     var defaultSpeed: Float = 1.0
+    var defaultQuality: DefaultQuality = .automatic
     var sleepTimerMinutes: Int? = nil
 
     var danmakuEnabled: Bool = true
@@ -800,6 +991,10 @@ struct AppSettings: Hashable, Sendable {
     var danmakuFontScale: Float = 1.0
     var danmakuOpacity: Float = 0.85
     var danmakuArea: Float = 0.35
+    /// 弹幕位置 (#1639, #1700): 推荐's danmaku start at the top of the screen, behind the top tabs, rather than under them.
+    var danmakuBehindHeader: Bool = false
+    /// 抖音's notice that AI made a video shows under its caption (#1698).
+    var showsAINotice: Bool = false
 
     var subtitlesEnabled: Bool = true
     var subtitlesBilingual: Bool = true
@@ -807,8 +1002,40 @@ struct AppSettings: Hashable, Sendable {
 
     var preferredQuality: String = "智能"
     var biliAudioTier: String = "无损（跳过杜比）"
+    /// B站空降助手 (#1716), its server, and the `SponsorPolicy` picked by `SponsorCategory`.
+    var biliSponsor: Bool = false
+    var biliSponsorServer: String = ""
+    var biliSponsorPolicy: [String: String] = [:]
+    /// 播放时携带 YouTube 登录态 (#1349).
+    var youtubeSignedPlay: Bool = true
+    /// TikTok's and YouTube's captions and comments show in Chinese without a tap on each (#1651).
+    var autoTranslate: Bool = false
+    static let translatedModes: Set<ModeID> = [.tiktok, .youtube]
+
+    func autoTranslates(_ mode: ModeID) -> Bool { autoTranslate && Self.translatedModes.contains(mode) }
+    /// 无痕模式 (#1645): plays leave no record and 继续观看 hides what is there until it is off again.
+    var incognito: Bool = false
+    /// The platforms, by mode ID, where 无痕模式 differs from `incognito`; change one with `setIncognito`.
+    var incognitoSources: [String: Bool] = [:]
+
+    func isIncognito(_ mode: ModeID) -> Bool { incognitoSources[mode.rawValue] ?? incognito }
+
+    /// Switches 无痕模式 for `mode` alone. Back at the main switch's state, it follows that again.
+    mutating func setIncognito(_ on: Bool, for mode: ModeID) {
+        incognitoSources[mode.rawValue] = on == incognito ? nil : on
+    }
     var skipLiveInShortFeed: Bool = false
-    var hideDouyinPicks: Bool = false
+    /// 抖音's top tabs left out, by channel ID; one always stays (#1342).
+    var hiddenDouyinChannels: [String] = []
+    /// 抖音's top tabs as the user arranged them, 私信 too, and whether 私信 is left out (#1708). Kept by the app,
+    /// not the core, which knows no such tab.
+    var douyinTabOrder: [String] = []
+    var hidesDouyinInbox: Bool = false
+    /// Authors 推荐 and App 推荐 leave out (#1373).
+    var douyinBlockedAuthors: [CoreBlockedAuthor] = []
+    var douyinAds = DouyinAdRules()
+    /// Kept by the app, not the core.
+    var douyinOrient: DouyinOrient = .all
     var tiktokRegion: String = "US"
     var overseasProxyURL: String = "http://127.0.0.1:7890"
     var tvboxUseProxy: Bool = false
@@ -820,6 +1047,24 @@ struct AppSettings: Hashable, Sendable {
     var readerPaperTheme: ReaderPaperTheme = .warmPaper
     var readerFontSize: CGFloat = 18
     var readerAutoScrollWPM: Int = 0
+
+    /// 小红书's note and comment text, in percent of the app's own size (#1450).
+    var xhsTextPercent: Int = 100
+    static let xhsTextPercents = 80...200
+
+    /// How much larger than usual `mode`'s notes and comments are written; 1 for a mode without the setting.
+    func textScale(for mode: ModeID) -> CGFloat {
+        mode.hasTextSize ? CGFloat(xhsTextPercent) / 100 : 1
+    }
+
+    /// 小红书's 发现 cards, in percent of their usual size (#1450).
+    var xhsBrowsePercent: Int = 100
+    static let xhsBrowsePercents = 50...200
+
+    /// How much larger than usual `mode`'s waterfall shows its cards, with fewer columns to match; 1 for a mode without the setting.
+    func browseScale(for mode: ModeID) -> CGFloat {
+        mode.hasTextSize ? CGFloat(xhsBrowsePercent) / 100 : 1
+    }
 }
 
 // MARK: - Formatting Helpers

@@ -193,11 +193,46 @@ class NativeReverseBridgeTest {
         evalAs(restarted, "another")
         assertEquals("an account switched to in the core still takes over", listOf("sessionid=another"), held())
 
-        manager.setCookie("https://www.douyin.com/", "sessionid=unfinished; Domain=.douyin.com; Path=/")
+        manager.setCookie("https://www.douyin.com/", "sessionid=signedIn; Domain=.douyin.com; Path=/")
         restarted.signingInToDouyin = { true }
         evalAs(restarted, "another")
-        assertEquals("a login under way is not a renewed one", listOf("sessionid=another"), held())
+        assertEquals("the login just made waits for the app to read it (#1590)", listOf("sessionid=signedIn"), held())
+        restarted.signingInToDouyin = { false }
+        evalAs(restarted, "another")
+        assertEquals("one given up is not a renewed one", listOf("sessionid=another"), held())
         restarted.stop()
+        shadowOf(Looper.getMainLooper()).idle()
+    }
+
+    @Test
+    fun aSignInGivenUpLeavesTheLoginThePageRenewed1762() = runBlocking {
+        // 本机重新登录 empties the WebViews at once. Closed without signing in, the core seeded the login it had
+        // saved, dead since the page renewed it: likes, comments and replies all failed, the app still signed in.
+        val manager = CookieManager.getInstance()
+        fun held() = manager.getCookie("https://www.douyin.com/").orEmpty().split("; ").filter { it.startsWith("sessionid=") && it != "sessionid=" }
+        fun pageSets(session: String) = manager.setCookie("https://www.douyin.com/", "sessionid=$session; Domain=.douyin.com; Path=/")
+        val bridge = NativeReverseBridge(RuntimeEnvironment.getApplication(), CoreClient(CoreEndpoint("http://localhost/", "")), this)
+        evalAs(bridge, "saved")
+        pageSets("renewed")
+
+        bridge.signingInToDouyin = { true }
+        bridge.forgetDouyinWebLogin()
+        assertEquals("the login page asks for a login", emptyList<String>(), held())
+        evalAs(bridge, "saved")
+        assertEquals("a call meanwhile does not sign it in", emptyList<String>(), held())
+        bridge.signingInToDouyin = { false }
+        evalAs(bridge, "saved")
+        assertEquals(listOf("sessionid=renewed"), held())
+
+        bridge.forgetDouyinWebLogin()
+        evalAs(bridge, "switched")
+        assertEquals("an account switched to in the core takes over", listOf("sessionid=switched"), held())
+
+        bridge.forgetDouyinWebLogin()
+        pageSets("another")
+        evalAs(bridge, "another")
+        assertEquals("one made instead stays", listOf("sessionid=another"), held())
+        bridge.stop()
         shadowOf(Looper.getMainLooper()).idle()
     }
 
@@ -264,7 +299,7 @@ class NativeReverseBridgeTest {
         assertSame(first, bridge.loadedPage(feed))
         assertEquals("a read runs again in the page already open", listOf(feed), CountingWebView.loads.toList())
 
-        bridge.reloadDouyinPage()
+        bridge.reloadPage(WebLoginSite.DOUYIN)
         assertSame(first, bridge.loadedPage(feed))
         assertEquals(listOf(feed, feed), CountingWebView.loads.toList())
         assertSame(first, bridge.loadedPage(feed))
@@ -307,9 +342,12 @@ class NativeReverseBridgeTest {
         val bridge = NativeReverseBridge(RuntimeEnvironment.getApplication(), CoreClient(CoreEndpoint("http://localhost/", "")), this)
         val tiktok = WebLoginSite.TIKTOK.loginUrl
         bridge.loadedPage(tiktok)
-        bridge.reloadDouyinPage()
+        bridge.reloadPage(WebLoginSite.DOUYIN)
         bridge.loadedPage(tiktok)
         assertEquals(listOf(tiktok), CountingWebView.loads.toList())
+        bridge.reloadPage(WebLoginSite.TIKTOK) // its own verification passed (#1616)
+        bridge.loadedPage(tiktok)
+        assertEquals(listOf(tiktok, tiktok), CountingWebView.loads.toList())
         bridge.stop()
         shadowOf(Looper.getMainLooper()).idle()
     }

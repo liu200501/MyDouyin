@@ -110,7 +110,7 @@ func (a *app) resetAccount() {
 			}
 		}
 		a.pages, a.mineFrom, a.sheet, a.notes, a.dms = []*page{r}, nil, nil, nil, nil
-		for _, p := range []*page{a.feed, a.follow, a.friends, a.live, a.drama} {
+		for _, p := range []*page{a.feed, a.appFeed, a.nearby, a.follow, a.friends, a.live, a.drama} {
 			if p != nil {
 				a.empty(p)
 			}
@@ -121,7 +121,9 @@ func (a *app) resetAccount() {
 	}
 	a.me, a.follows, a.followMsg, a.shareFriends, a.mine, a.mineTab, a.later, a.stacks = dy.User{}, nil, "", nil, nil, "", nil, nil
 	a.followLive, a.followLiveSync = nil, syncGate{}
+	a.authorLive = authorLiveState{}
 	a.followState, a.followBusy = nil, nil
+	a.forgetMusicAccount()
 	a.guess = dyGuess{gen: a.guess.gen + 1}
 	a.videoFeedback, a.feedbackNotice = nil, nil
 	a.unread, a.rawUnread, a.notesOpened, a.notesReadSynced, a.dySync = 0, 0, false, false, accountSync{}
@@ -139,6 +141,9 @@ func (a *app) resetAccount() {
 // rememberAccount keeps me as the account of the session in use, the
 // login from before accounts the first time it loads.
 func (a *app) rememberAccount(me dy.User) {
+	if a.host != nil {
+		return // the first window did
+	}
 	for _, s := range a.accounts.Remember(me) {
 		go clearDouyinSession(s) // the same account, logged in again elsewhere
 	}

@@ -1,7 +1,11 @@
 package core
 
 import (
+	"bytes"
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -11,10 +15,13 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"douyin/internal/bili"
+	"douyin/internal/hg"
+	"douyin/internal/tvbox"
 )
 
 // streamBili is B站 whose every video plays streamURL.
@@ -262,5 +269,291 @@ func TestDownloadCancelRetryAndRestart(t *testing.T) {
 	}
 	if body := httpGet(t, it.FileURL); body != "SLOWDONE" {
 		t.Fatalf("saved %q", body)
+	}
+}
+
+// muteHG is Hongguo whose danmaku can fail, for an episode of two segments.
+type muteHG struct {
+	fakeHG
+	fail atomic.Bool
+}
+
+func (f *muteHG) ResolvePlayback(ctx context.Context, ep string) (hg.Playback, error) {
+	pb, err := f.fakeHG.ResolvePlayback(ctx, ep)
+	pb.Duration = 7 * time.Minute
+	return pb, err
+}
+
+func (f *muteHG) ListDanmaku(ctx context.Context, series, ep string, startMs int64, cursor string) (hg.DanmakuPage, error) {
+	if f.fail.Load() {
+		return hg.DanmakuPage{}, errors.New("site down")
+	}
+	return f.fakeHG.ListDanmaku(ctx, series, ep, startMs, cursor)
+}
+
+// TestDownloadHongguoKeepsDanmaku: an episode's danmaku are saved with it and
+// served by segment without the site (#1536); it is kept without them when
+// they cannot be had, and deleting it takes them along.
+func TestDownloadHongguoKeepsDanmaku(t *testing.T) {
+	cdn := fakeCDN(t)
+	site := &muteHG{fakeHG: fakeHG{cdn: cdn.URL}}
+	swap(t, &newHGService, func(hg.Config) (hg.Service, error) { return site, nil })
+	c := startCore(t, Config{})
+	download := func(ep int) DownloadItem {
+		t.Helper()
+		var it DownloadItem
+		if code := call(t, c, "POST", "/api/v1/downloads", DownloadRequest{Source: ModeHongguo, ID: "s1", EpisodeIndex: ep}, &it); code != http.StatusOK {
+			t.Fatalf("add HTTP %d", code)
+		}
+		return waitOffline(t, c, it.JobID)
+	}
+
+	it := download(0)
+	site.fail.Store(true) // from here on only what was saved can answer
+	if it.Status != DownloadCompleted || it.DanmakuEndpoint == "" {
+		t.Fatalf("item = %+v", it)
+	}
+	for seg, want := range []float64{2, 362} {
+		var dm danmakuPage
+		call(t, c, "GET", fmt.Sprintf("%s?seg=%d", it.DanmakuEndpoint, seg), nil, &dm)
+		if len(dm.Items) != 1 || dm.Items[0].TimeSec != want || dm.Items[0].Text != "上头" {
+			t.Fatalf("segment %d = %+v", seg, dm.Items)
+		}
+	}
+
+	if bare := download(1); bare.Status != DownloadCompleted || bare.DanmakuEndpoint != "" {
+		t.Fatalf("without danmaku = %+v", bare)
+	}
+
+	call(t, c, "DELETE", "/api/v1/downloads/"+it.JobID, nil, nil)
+	if left, _ := filepath.Glob(filepath.Join(filepath.Dir(it.FilePath), it.JobID+"*")); len(left) != 0 {
+		t.Fatalf("left after delete: %v", left)
+	}
+}
+
+// TestDownloadPlaysOnFromWhereItWasLeft: a finished MyTV download knows its
+// drama's name and length, where it was left, and what to skip (#1542).
+func TestDownloadPlaysOnFromWhereItWasLeft(t *testing.T) {
+	cdn := fakeCDN(t)
+	c := startCore(t, Config{})
+	c.modes[ModeTVBox] = &lazyMode{a: &stubLiveAdapter{
+		playFn: func(_ context.Context, _ *PlayScope, req PlayRequest) (PlaySession, error) {
+			return PlaySession{StreamURL: cdn.URL + "/ok/movie.mp4", CurrentEpisodeIndex: req.EpisodeIndex, Episodes: make([]Episode, 3)}, nil
+		},
+	}}
+	const id = "cms::42"
+	add := func(ep int) string {
+		t.Helper()
+		var job DownloadItem
+		call(t, c, "POST", "/api/v1/downloads", DownloadRequest{Source: ModeTVBox, ID: id, EpisodeIndex: ep}, &job)
+		return waitOffline(t, c, job.JobID).JobID
+	}
+	first, second := add(0), add(1)
+	item := func(job string) DownloadItem {
+		t.Helper()
+		for _, it := range listDownloads(t, c) {
+			if it.JobID == job {
+				return it
+			}
+		}
+		t.Fatalf("no download %s", job)
+		return DownloadItem{}
+	}
+	report := func(ep, pos int, finished bool) {
+		t.Helper()
+		p := ProgressReport{Source: ModeTVBox, ID: id, EpisodeIndex: ep, PositionSec: pos, DurationSec: 2700, Finished: finished, Card: MediaCard{Title: "剧名"}}
+		if code := call(t, c, "POST", "/api/v1/play/progress", p, nil); code != http.StatusOK {
+			t.Fatalf("progress HTTP %d", code)
+		}
+	}
+
+	if it := item(first); it.TotalEpisodes != 3 || it.PositionSec != 0 || it.Watched {
+		t.Fatalf("fresh = %+v", it)
+	}
+	report(0, 600, false)
+	if it := item(first); it.PositionSec != 600 || it.DurationSec != 2700 || it.Watched || it.Title != "剧名" {
+		t.Fatalf("left midway = %+v", it)
+	}
+	if it := item(second); it.PositionSec != 0 {
+		t.Fatalf("the other episode = %+v", it)
+	}
+	report(0, 2698, false) // within the tail that counts as watched
+	if it := item(first); it.PositionSec != 0 || !it.Watched {
+		t.Fatalf("played through = %+v", it)
+	}
+	report(0, 0, false) // closed before it started
+	report(0, 30, false)
+	if it := item(first); it.PositionSec != 30 || !it.Watched {
+		t.Fatalf("watched again = %+v", it)
+	}
+
+	c.modes[ModeTVBox] = &lazyMode{mode: ModeTVBox}
+	rule := SkipRule{ID: id, IntroSec: 90, OutroSec: 60}
+	if code := call(t, c, "POST", "/api/v1/modes/tvbox/skip", rule, nil); code != http.StatusOK {
+		t.Fatalf("skip HTTP %d", code)
+	}
+	for _, job := range []string{first, second} {
+		if it := item(job); it.SkipIntroSec != 90 || it.SkipOutroSec != 60 {
+			t.Fatalf("skip = %+v", it)
+		}
+	}
+	a, err := c.modeLocked(ModeTVBox)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := a.(*tvboxMode).store.GetSkipRule("cms", "42"); got.IntroSec != 90 || got.OutroSec != 60 {
+		t.Fatalf("stored rule = %+v", got)
+	}
+}
+
+// TestTVBoxOfflineReportKeepsTheLine: a downloaded episode played offline
+// does not lose the line the film was last streamed on.
+func TestTVBoxOfflineReportKeepsTheLine(t *testing.T) {
+	c := startCore(t, Config{})
+	a, err := c.modeLocked(ModeTVBox)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := a.(*tvboxMode)
+	_ = m.store.SaveHistory(tvbox.HistoryEntry{SiteKey: "cms", VodID: "42", RouteFlag: "蓝光", EpisodeName: "第1集"})
+	if err := m.Report(t.Context(), ProgressReport{ID: "cms::42", EpisodeIndex: 1, PositionSec: 60, Card: MediaCard{Subtitle: "第2集"}}); err != nil {
+		t.Fatal(err)
+	}
+	if h, _ := m.store.LookupHistory("cms", "42"); h.RouteFlag != "蓝光" || h.EpisodeIdx != 1 || h.EpisodeName != "第2集" {
+		t.Fatalf("history = %+v", h)
+	}
+}
+
+// flakyCDN serves files whole but the first time breaks off path after cut
+// bytes, and records every request as "path range".
+func flakyCDN(t *testing.T, files map[string]string, breaks string, cut int) (*httptest.Server, func() []string) {
+	t.Helper()
+	var mu sync.Mutex
+	var seen []string
+	broke := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, ok := files[r.URL.Path]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		mu.Lock()
+		seen = append(seen, strings.TrimSpace(r.URL.Path+" "+r.Header.Get("Range")))
+		breaking := r.URL.Path == breaks && !broke
+		broke = broke || breaking
+		mu.Unlock()
+		if breaking {
+			w.Header().Set("Content-Length", fmt.Sprint(len(body)))
+			fmt.Fprint(w, body[:cut])
+			w.(http.Flusher).Flush()
+			panic(http.ErrAbortHandler)
+		}
+		http.ServeContent(w, r, path.Base(r.URL.Path), time.Time{}, strings.NewReader(body))
+	}))
+	t.Cleanup(srv.Close)
+	return srv, func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		out := seen
+		seen = nil
+		return out
+	}
+}
+
+// startDirectCore starts a core whose MyTV plays streamURL straight from the
+// site: the loopback proxy would mend a broken transfer by itself.
+func startDirectCore(t *testing.T, dataDir string, streamURL func() string) (*Core, func()) {
+	t.Helper()
+	c, err := Start(dataDir, t.TempDir(), Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop := sync.OnceFunc(c.Stop)
+	t.Cleanup(stop)
+	c.modes[ModeTVBox] = &lazyMode{a: &stubLiveAdapter{
+		playFn: func(context.Context, *PlayScope, PlayRequest) (PlaySession, error) {
+			return PlaySession{StreamURL: streamURL()}, nil
+		},
+	}}
+	return c, stop
+}
+
+func addFilm(t *testing.T, c *Core) DownloadItem {
+	t.Helper()
+	var it DownloadItem
+	if code := call(t, c, "POST", "/api/v1/downloads", DownloadRequest{Source: ModeTVBox, ID: "cms::1", Title: "片名"}, &it); code != http.StatusOK {
+		t.Fatalf("add HTTP %d", code)
+	}
+	return waitOffline(t, c, it.JobID)
+}
+
+// TestDownloadGoesOnFromWhereItBroke: a file cut off is asked for from its
+// last byte, after a restart too, and one that changed meanwhile from the
+// start (#1781).
+func TestDownloadGoesOnFromWhereItBroke(t *testing.T) {
+	files := map[string]string{"/a.mp4": "0123456789", "/b.mp4": "another film"}
+	for _, tc := range []struct{ retry, want string }{
+		{"/a.mp4", "/a.mp4 bytes=4-"},
+		{"/b.mp4", "/b.mp4 bytes=4-,/b.mp4"},
+	} {
+		cdn, seen := flakyCDN(t, files, "/a.mp4", 4)
+		data, film := t.TempDir(), "/a.mp4"
+		url := func() string { return cdn.URL + film }
+		c, stop := startDirectCore(t, data, url)
+		job := addFilm(t, c)
+		if job.Status != DownloadFailed || job.BytesDone != 4 {
+			t.Fatalf("cut off = %+v", job)
+		}
+		stop()
+		seen()
+		film = tc.retry
+		c, _ = startDirectCore(t, data, url)
+		it := addFilm(t, c) // adding it again is a retry
+		if it.JobID != job.JobID || it.Status != DownloadCompleted || httpGet(t, it.FileURL) != files[tc.retry] {
+			t.Fatalf("retried = %+v", it)
+		}
+		if got := strings.Join(seen(), ","); got != tc.want {
+			t.Fatalf("asked for %q, want %q", got, tc.want)
+		}
+	}
+}
+
+// TestDownloadKeepsWholeSegments: a retry fetches only the segments that are
+// not whole yet, and the film then exports as one decrypted TS (#1781).
+func TestDownloadKeepsWholeSegments(t *testing.T) {
+	key := "0123456789abcdef"
+	seal := func(seq int, plain string) string {
+		pad := aes.BlockSize - len(plain)%aes.BlockSize
+		data := append([]byte(plain), bytes.Repeat([]byte{byte(pad)}, pad)...)
+		iv := make([]byte, aes.BlockSize)
+		iv[aes.BlockSize-1] = byte(seq)
+		block, _ := aes.NewCipher([]byte(key))
+		cipher.NewCBCEncrypter(block, iv).CryptBlocks(data, data)
+		return string(data)
+	}
+	cdn, seen := flakyCDN(t, map[string]string{
+		"/index.m3u8": "#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:7\n#EXT-X-KEY:METHOD=AES-128,URI=\"k.key\"\n#EXTINF:4,\n1.ts\n#EXTINF:4,\n2.ts\n#EXTINF:4,\n3.ts\n#EXT-X-ENDLIST\n",
+		"/k.key":      key,
+		"/1.ts":       seal(7, "first."),
+		"/2.ts":       seal(8, "second, a little longer."),
+		"/3.ts":       seal(9, "third."),
+	}, "/2.ts", 5)
+	c, _ := startDirectCore(t, t.TempDir(), func() string { return cdn.URL + "/index.m3u8" })
+	job := addFilm(t, c)
+	if job.Status != DownloadFailed {
+		t.Fatalf("cut off = %+v", job)
+	}
+	seen()
+	var it DownloadItem
+	call(t, c, "POST", "/api/v1/downloads/"+job.JobID+"/retry", nil, &it)
+	if it = waitOffline(t, c, job.JobID); it.Status != DownloadCompleted {
+		t.Fatalf("retried = %+v", it)
+	}
+	if got := strings.Join(seen(), ","); got != "/index.m3u8,/2.ts,/3.ts" {
+		t.Fatalf("asked for %q", got)
+	}
+	export := c.env.apiBase + "/api/v1/downloads/" + job.JobID + "/export?token=" + url.QueryEscape(c.env.token)
+	if got := httpGet(t, export); got != "first.second, a little longer.third." {
+		t.Fatalf("exported %q", got)
 	}
 }

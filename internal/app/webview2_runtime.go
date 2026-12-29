@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"log"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -17,8 +16,6 @@ const (
 )
 
 var (
-	webview2Mu            sync.Mutex
-	webview2States        = map[*app]*webview2RuntimeUIState{}
 	webview2OpenURLFn     = mygo.Shell.OpenExternal
 	webview2CopyTextFn    = copyText
 	webview2OpenSessionFn = func(a *app) { a.openSessionVaultImportPicker() }
@@ -34,23 +31,10 @@ type webview2RuntimeUIState struct {
 	bgSuppressed int
 }
 
-func (a *app) webview2State() *webview2RuntimeUIState {
-	webview2Mu.Lock()
-	defer webview2Mu.Unlock()
-	if webview2States[a] == nil {
-		webview2States[a] = &webview2RuntimeUIState{}
-	}
-	return webview2States[a]
-}
+func (a *app) webview2State() *webview2RuntimeUIState { return &a.webview2 }
 
 func (a *app) webview2ModalOpen() bool {
-	if a == nil {
-		return false
-	}
-	webview2Mu.Lock()
-	st := webview2States[a]
-	webview2Mu.Unlock()
-	return st != nil && st.open
+	return a != nil && a.webview2.open
 }
 
 func (st *webview2RuntimeUIState) close() {
@@ -153,21 +137,21 @@ func (a *app) webview2RuntimeDialog(c *ui.Context) {
 			Border(1, pal.popoverBd).Shadow(0, 10, 30, -6, pal.cardShadow).Label(tl("缺少 Microsoft Edge WebView2 运行时"))
 
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, tl("缺少 Microsoft Edge WebView2 运行时")).FontSize(16).FontWeight(700).TextColor(pal.strong).Grow(1)
+			ui.Text(c, tl("缺少 Microsoft Edge WebView2 运行时")).FontSize(16).FontWeight(boldWeight(700)).TextColor(pal.strong).Grow(1)
 			if iconButton(c.Key("close-webview2-dialog"), iconClose, 16, pal.muted, "关闭 WebView2 提示窗口").Clicked() {
 				st.close()
 			}
 		})
 
 		if st.actionLabel != "" {
-			ui.Text(c, tl(fmt.Sprintf("当前操作：%s", st.actionLabel))).FontSize(12).FontWeight(600).TextColor(pal.accent)
+			ui.Text(c, tl(fmt.Sprintf("当前操作：%s", st.actionLabel))).FontSize(12).FontWeight(boldWeight(600)).TextColor(pal.accent)
 		}
 
 		ui.Text(c, tl("当前 Windows 系统未安装微软 Edge WebView2 运行时（常见于精简版 / LTSC 系统），因此无法在软件内打开网页扫码或网页登录窗口；安装后无需重装软件即可直接登录。")).
 			FontSize(13).TextColor(pal.text)
 
 		ui.Column(c).Padding(10, 12).Gap(4).Radius(10).Background(pal.hover).Border(1, pal.hairline).Children(func() {
-			ui.Text(c, tl("微软官方下载链接（Evergreen 引导安装程序）")).FontSize(11.5).FontWeight(600).TextColor(pal.muted)
+			ui.Text(c, tl("微软官方下载链接（Evergreen 引导安装程序）")).FontSize(11.5).FontWeight(boldWeight(600)).TextColor(pal.muted)
 			ui.Text(c, rawStr(webview2DownloadURL)).FontSize(12.5).TextColor(pal.strong).MaxLines(3)
 		})
 

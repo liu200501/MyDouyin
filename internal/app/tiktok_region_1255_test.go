@@ -44,6 +44,7 @@ func TestTikTokRegionNormalizeAndPresets(t *testing.T) {
 }
 
 func TestTikTokRegionCustomCodeUIPersistenceAndValidation(t *testing.T) {
+	t.Parallel()
 	file := filepath.Join(t.TempDir(), "settings.json")
 	a := withRoots(&app{pages: []*page{stub("推荐", 1)}, settingsOpen: true})
 	a.loadSettings(file)
@@ -68,6 +69,10 @@ func TestTikTokRegionCustomCodeUIPersistenceAndValidation(t *testing.T) {
 	// Switch to custom region code entry.
 	tvClickScrolled(t, a, tt, "TikTok 区域选择")
 	tt.Frame()
+	if r, ok := tt.Find("DE - 德国"); ok { // the list's last choice may be below its edge
+		tt.Scroll(r.X+r.W/2, r.Y+r.H/2, 0, 2000)
+		tt.Frame()
+	}
 	if err := tt.Click(tiktokRegionCustomChoice); err != nil {
 		t.Fatalf("click custom choice: %v", err)
 	}

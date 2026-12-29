@@ -7,10 +7,10 @@ import (
 	"strings"
 )
 
-// Followings reads one page of the signed-in user's complete following list
+// FollowingList reads one page of the signed-in user's complete following list
 // (关注博主) from /x/relation/followings. page is 1-based, ps caps at 50, and
 // order is "desc" (most recently followed first, the web default) or "asc".
-func (c *Client) Followings(ctx context.Context, page, ps int, order string) (FollowingPage, error) {
+func (c *Client) FollowingList(ctx context.Context, page, ps int, order string) (FollowingPage, error) {
 	if err := c.requireLogin(); err != nil {
 		return FollowingPage{}, err
 	}

@@ -27,7 +27,7 @@ const (
 	DefaultMarketURL = "https://raw.githubusercontent.com/margbug01/mydouyin-plugins/main/index.json"
 
 	maxMarketIndexBytes = 2 << 20 // 2 MiB
-	marketFetchTimeout  = 15 * time.Second
+	marketFetchTimeout  = 20 * time.Second
 )
 
 // MarketItem describes one plugin card in the Plugin Market catalog.
@@ -193,6 +193,42 @@ func SeedMarketItems() []MarketItem {
 			}
 		}
 	}
+	var davPNG []byte
+	var davCaps []string
+	davVer := "0.1.0"
+	if sub, err := fs.Sub(builtinFS, "builtin/webdav"); err == nil {
+		if m, merr := readManifestFromFS(sub, true, ""); merr == nil {
+			davPNG = m.PNGBytes
+			davCaps = slices.Clone(m.Capabilities)
+			if strings.TrimSpace(m.Version) != "" {
+				davVer = strings.TrimSpace(m.Version)
+			}
+		}
+	}
+	var rdPNG []byte
+	var rdCaps []string
+	rdVer := "0.1.0"
+	if sub, err := fs.Sub(builtinFS, "builtin/reddit"); err == nil {
+		if m, merr := readManifestFromFS(sub, true, ""); merr == nil {
+			rdPNG = m.PNGBytes
+			rdCaps = slices.Clone(m.Capabilities)
+			if strings.TrimSpace(m.Version) != "" {
+				rdVer = strings.TrimSpace(m.Version)
+			}
+		}
+	}
+	var acfunPNG []byte
+	var acfunCaps []string
+	acfunVer := "0.1.0"
+	if sub, err := fs.Sub(builtinFS, "builtin/acfun"); err == nil {
+		if m, merr := readManifestFromFS(sub, true, ""); merr == nil {
+			acfunPNG = m.PNGBytes
+			acfunCaps = slices.Clone(m.Capabilities)
+			if strings.TrimSpace(m.Version) != "" {
+				acfunVer = strings.TrimSpace(m.Version)
+			}
+		}
+	}
 	return []MarketItem{
 		{
 			ID:            "dongpian",
@@ -232,18 +268,18 @@ func SeedMarketItems() []MarketItem {
 		},
 		{
 			ID:            "cctv",
-			Name:          "MyCCTV",
-			Label:         "央视直播",
-			LabelEn:       "CCTV Live",
+			Name:          "MyTVLive",
+			Label:         "电视直播",
+			LabelEn:       "Live TV",
 			Version:       cctvVer,
 			Author:        "MyDouyin Official",
-			Description:   "21 路央视官方电视直播（CCTV-1 至 CCTV-17、中文国际欧美版与 CCTV-4K），含 EPG 节目单、正在播出提示、多云 CDN 多线路多码率切换与纯伴音线路",
-			DescriptionEn: "21 official CCTV live TV channels with EPG program guide, multi-CDN redundant lines, bitrate variants, and audio-only companion streams",
+			Description:   "央视官方直播、全国卫视（央视频官方源）与荔枝网广东地方台/广播，含 EPG 节目单、正在播出提示、多清晰度线路与实时节目搜索",
+			DescriptionEn: "Official CCTV channels, national satellite TV via Yangshipin, and GDTV/Lizhi Guangdong TV and radio with EPG and multi-quality lines",
 			Group:         GroupLiveHub,
 			AccentColor:   "#C8281E",
 			Capabilities:  cctvCaps,
-			Tags:          []string{"官方精选", "电视直播", "央视", "EPG 节目单", "高清直播"},
-			TagsEn:        []string{"Official", "Live TV", "CCTV", "EPG Guide", "HD Streams"},
+			Tags:          []string{"官方精选", "电视直播", "央视", "卫视", "广东台", "EPG 节目单"},
+			TagsEn:        []string{"Official", "Live TV", "CCTV", "Satellite TV", "GDTV", "EPG Guide"},
 			DownloadURL:   "https://raw.githubusercontent.com/margbug01/mydouyin-plugins/main/dist/cctv-" + cctvVer + ".mdp",
 			Official:      true,
 			IconPNG:       cctvPNG,
@@ -392,20 +428,76 @@ func SeedMarketItems() []MarketItem {
 			Official:      true,
 			IconPNG:       jfPNG,
 		},
+		{
+			ID:            "webdav",
+			Name:          "MyWebDAV",
+			Label:         "网盘影视",
+			LabelEn:       "WebDAV",
+			Version:       davVer,
+			Author:        "MyDouyin Official",
+			Description:   "直接播放 Alist / OpenList 与任意 WebDAV 里的影视：多服务器、文件夹浏览与海报墙、按文件名自动整理剧集和电影、原片直连与 302 直链、同目录外挂字幕、继续观看、可选 TMDB 海报简介与弹弹play 弹幕，服务器不转码，低性能主机也流畅",
+			DescriptionEn: "Play films and series straight from Alist, OpenList or any WebDAV server: multiple servers, folder browsing and a poster wall organized from file names, DirectPlay with 302 links, sidecar subtitles, Continue Watching, optional TMDB metadata and Dandanplay danmaku, with no server-side transcoding",
+			Group:         GroupVODDrama,
+			AccentColor:   "#0D9488",
+			Capabilities:  davCaps,
+			Tags:          []string{"官方精选", "Alist", "WebDAV", "网盘影视", "原片直连", "弹幕"},
+			TagsEn:        []string{"Official", "Alist", "WebDAV", "Cloud Drive", "DirectPlay", "Danmaku"},
+			DownloadURL:   "https://raw.githubusercontent.com/margbug01/mydouyin-plugins/main/dist/webdav-" + davVer + ".mdp",
+			Official:      true,
+			IconPNG:       davPNG,
+		},
+		{
+			ID:            "reddit",
+			Name:          "MyReddit",
+			Label:         "Reddit",
+			LabelEn:       "Reddit",
+			Version:       rdVer,
+			Author:        "MyDouyin Official",
+			Description:   "Reddit 社区信息流与讨论：首页推荐、全站热门、分类与自选 Subreddit、多图图集、v.redd.it 音视频播放、跨站转发、外链卡片、多级嵌套评论排序与投票收藏互动，支持 Cookie 导入与可选 OAuth Token",
+			DescriptionEn: "Reddit feeds and discussions: Home, Popular, Explore and pinned Subreddits, full image galleries, v.redd.it HLS/MP4 videos, crossposts, link cards, nested comment trees with sorting, voting/saving/commenting, Cookie import and optional OAuth Bearer token",
+			Group:         GroupVideoCommunity,
+			AccentColor:   "#FF4500",
+			Capabilities:  rdCaps,
+			Tags:          []string{"官方精选", "Reddit", "社区讨论", "图集视频", "嵌套评论", "OAuth"},
+			TagsEn:        []string{"Official", "Reddit", "Communities", "Media & Video", "Threads", "OAuth"},
+			DownloadURL:   "https://raw.githubusercontent.com/margbug01/mydouyin-plugins/main/dist/reddit-" + rdVer + ".mdp",
+			Official:      true,
+			IconPNG:       rdPNG,
+		},
+		{
+			ID:            "acfun",
+			Name:          "MyAcFun",
+			Label:         "AcFun",
+			LabelEn:       "AcFun",
+			Version:       acfunVer,
+			Author:        "MyDouyin Official",
+			Description:   "AcFun 视频、分区、排行榜与直播，支持多清晰度 HLS/FLV 播放、弹幕、评论、搜索和 ac/直播链接直达",
+			DescriptionEn: "AcFun videos, categories, rankings and live rooms with multi-quality HLS/FLV playback, danmaku, comments, search and direct video/live links",
+			Group:         GroupVideoCommunity,
+			AccentColor:   "#FD4C5D",
+			Capabilities:  acfunCaps,
+			Tags:          []string{"官方精选", "AcFun", "A站", "视频", "直播", "弹幕", "评论"},
+			TagsEn:        []string{"Official", "AcFun", "A-Site", "Video", "Live", "Danmaku", "Comments"},
+			DownloadURL:   "https://raw.githubusercontent.com/margbug01/mydouyin-plugins/main/dist/acfun-" + acfunVer + ".mdp",
+			Official:      true,
+			IconPNG:       acfunPNG,
+		},
 	}
 }
 
 // NewMarketHTTPClient builds an HTTP client for market index and bundle pulls,
-// honoring optional proxyURL for non-loopback targets. The official plugins
-// come through the release mirrors.
+// honoring optional proxyURL, otherwise OS system proxy (Windows Internet
+// Settings, macOS scutil, Android runtime proxy) and HTTP(S)_PROXY env vars,
+// while bypassing loopback targets. The official plugins come through the
+// release mirrors.
 func NewMarketHTTPClient(proxyURL string) *http.Client {
 	trimmed := strings.TrimSpace(proxyURL)
-	var parsed *url.URL
+	if trimmed != "" && !strings.Contains(trimmed, "://") {
+		trimmed = "http://" + trimmed
+	}
+	var resolver netproxy.Resolver
 	if trimmed != "" {
-		if !strings.Contains(trimmed, "://") {
-			trimmed = "http://" + trimmed
-		}
-		parsed, _ = url.Parse(trimmed)
+		_ = resolver.Set(trimmed)
 	}
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.DialContext = (&net.Dialer{
@@ -418,10 +510,7 @@ func NewMarketHTTPClient(proxyURL string) *http.Client {
 		if req == nil || req.URL == nil || isLoopbackHost(req.URL.Hostname()) {
 			return nil, nil
 		}
-		if parsed != nil {
-			return parsed, nil
-		}
-		return http.ProxyFromEnvironment(req)
+		return resolver.Proxy(req)
 	}
 	return &http.Client{
 		Transport: netproxy.WithReleaseMirror(tr),
@@ -438,9 +527,19 @@ func marketHTTPClient(client *http.Client) *http.Client {
 
 // FetchMarket loads the official seed catalog and merges remote MarketIndex
 // entries from DefaultMarketURL and any user-configured extraSources.
-// Failure on DefaultMarketURL alone falls back cleanly to SeedMarketItems;
-// explicit extraSources return an error only when every requested extra source fails.
+// SeedMarketItems are always returned so the UI renders even offline, while
+// failures on DefaultMarketURL or extraSources are returned to the caller so
+// explicit user refreshes can surface the reason instead of silently faking
+// a successful refresh.
 func FetchMarket(ctx context.Context, client *http.Client, extraSources []string) ([]MarketItem, error) {
+	defaultURL := DefaultMarketURL
+	if testing.Testing() {
+		defaultURL = ""
+	}
+	return fetchMarketWithDefault(ctx, client, defaultURL, extraSources)
+}
+
+func fetchMarketWithDefault(ctx context.Context, client *http.Client, defaultURL string, extraSources []string) ([]MarketItem, error) {
 	hc := marketHTTPClient(client)
 	items := SeedMarketItems()
 	byID := make(map[string]int, len(items))
@@ -480,16 +579,19 @@ func FetchMarket(ctx context.Context, client *http.Client, extraSources []string
 		}
 	}
 
-	if !testing.Testing() {
-		if idx, err := FetchMarketIndex(ctx, hc, DefaultMarketURL); err == nil {
+	var defaultErr error
+	if src := strings.TrimSpace(defaultURL); src != "" {
+		if idx, err := FetchMarketIndex(ctx, hc, src); err == nil {
 			merge(idx.Plugins)
+		} else {
+			defaultErr = err
 		}
 	}
 
 	var firstExtraErr error
 	for _, src := range extraSources {
 		src = strings.TrimSpace(src)
-		if src == "" || src == DefaultMarketURL {
+		if src == "" || src == defaultURL || src == DefaultMarketURL {
 			continue
 		}
 		idx, err := FetchMarketIndex(ctx, hc, src)
@@ -500,6 +602,9 @@ func FetchMarket(ctx context.Context, client *http.Client, extraSources []string
 			continue
 		}
 		merge(idx.Plugins)
+	}
+	if defaultErr != nil {
+		return items, defaultErr
 	}
 	return items, firstExtraErr
 }

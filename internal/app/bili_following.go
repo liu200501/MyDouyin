@@ -108,7 +108,7 @@ func (a *app) biliLoadFollowing(reset bool) {
 	s.err = ""
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), biliRequestTimeout)
-		pg, err := svc.Followings(ctx, page, biliFollowingPageSize, order)
+		pg, err := svc.FollowingList(ctx, page, biliFollowingPageSize, order)
 		cancel()
 		a.post(func() {
 			if a.bili != b || s.gen != gen {
