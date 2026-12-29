@@ -4600,10 +4600,6 @@ func (a *app) syncWindowSize(win sizedWindow, w, h, z float32) {
 		a.minSize = least
 		win.SetMinimumSize(least[0], least[1])
 	}
-	if !videoOnly && small && normal {
-		size := zoomed(max(a.regularSize[0], minW), max(a.regularSize[1], minH))
-		win.SetContentSize(size[0], size[1])
-	}
 }
 
 // uiScales are 界面大小's steps (#37): the whole view zooms, text, icons

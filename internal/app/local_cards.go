@@ -90,14 +90,14 @@ func (a *app) localCardCover(c *ui.Context, hovered bool, s *slot, info localCar
 		if im == nil {
 			im = a.img
 		}
-		if !info.folder && im != nil {
+		if !info.folder {
 			var bmp *ui.Bitmap
 			if info.remote {
-				if s.v.Cover != "" {
+				if im != nil && s.v.Cover != "" {
 					bmp = im.getKeyed(info.key, s.v.Cover, thumbEdge)
 				}
 			} else {
-				bmp = im.getSized(localThumbURL(info.key), thumbEdge)
+				bmp = a.localCover(s.v)
 			}
 			if bmp != nil {
 				ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover)
